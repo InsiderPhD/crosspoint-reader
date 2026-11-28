@@ -10,8 +10,9 @@
 struct Rect;
 
 // Lists the current book's saved clippings. Up/Down scroll, Confirm opens a paged detail view
-// (Confirm again jumps to the clipping's location), Back exits, and holding Confirm asks to
-// delete the selected clipping. Returns a ClippingJumpResult when the user jumps.
+// (Confirm again jumps to the clipping's location, Left on its first page asks to delete it),
+// Back exits, and holding Confirm deletes the selected clipping from the list. Returns a
+// ClippingJumpResult when the user jumps.
 class EpubReaderClippingListActivity final : public Activity {
  public:
   // Holds a reference into the ClippingStore singleton rather than a copy: 64 clippings of up
@@ -76,6 +77,12 @@ class EpubReaderClippingListActivity final : public Activity {
   // The hold-Confirm delete, also fired by a Full Touch long tap on a row.
   // Returns true when a clipping was actually removed.
   bool deleteSelectedClipping();
+  // Detail view: Left is Delete on the first page (the Previous hint is free
+  // there, including on single-page clippings). On the X4 Pro the hint bar
+  // draws all four slots so the same label is a tap target.
+  bool canDeleteFromDetail() const { return detailMode && detailPage == 0; }
+  // Asks before deleting from the detail view; the list keeps its hold-Confirm.
+  void confirmDeleteSelectedClipping();
   void closeDetail();
   void jumpToSelectedClipping();
   void openSelectedDetail();

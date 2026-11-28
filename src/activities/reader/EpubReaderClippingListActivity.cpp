@@ -3,6 +3,7 @@
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <Logging.h>
+#include <Memory.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -12,6 +13,7 @@
 #include "MappedInputManager.h"
 #include "activities/ActivityManager.h"
 #include "activities/ActivityResult.h"
+#include "activities/util/ConfirmationActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/TouchListNav.h"
@@ -282,6 +284,31 @@ bool EpubReaderClippingListActivity::deleteSelectedClipping() {
   return true;
 }
 
+void EpubReaderClippingListActivity::confirmDeleteSelectedClipping() {
+  if (clippings.empty() || selectedIndex < 0 || selectedIndex >= static_cast<int>(clippings.size())) return;
+
+  // Heap: one small activity object and two strings, gone when the dialog
+  // closes. The body is the one-line snippet the list row shows, so the dialog
+  // names what is about to go.
+  std::string snippet;
+  buildOneLineSnippetText(clippings[selectedIndex].text, snippet);
+  auto confirm =
+      makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE) + std::string("?"), snippet);
+  if (!confirm) {
+    LOG_ERR("CLIP", "OOM: clipping delete confirmation");
+    return;
+  }
+  const int deleteIndex = selectedIndex;
+  startActivityForResult(std::move(confirm), [this, deleteIndex](const ActivityResult& result) {
+    // The Confirm that closed the dialog may still be held; it must not count
+    // toward the list's hold-to-delete or open the clipping on release.
+    waitForConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled || deleteIndex >= static_cast<int>(clippings.size())) return;
+    selectedIndex = deleteIndex;
+    deleteSelectedClipping();
+  });
+}
+
 void EpubReaderClippingListActivity::loop() {
   if (waitForConfirmRelease) {
     if (mappedInput.isPressed(MappedInputManager::Button::Confirm) ||
@@ -388,6 +415,12 @@ void EpubReaderClippingListActivity::loop() {
   if (detailMode) {
     rebuildDetailLayoutIfNeeded();
     const int detailPageCount = getDetailPageCount();
+    // Left is Delete on the first page (its hint reads Delete there); Up still
+    // pages back, and the X4 Pro's hint-bar Delete slot arrives as a Left release.
+    if (canDeleteFromDetail() && mappedInput.wasReleased(MappedInputManager::Button::Left)) {
+      confirmDeleteSelectedClipping();
+      return;
+    }
     buttonNavigator.onNextRelease([this, detailPageCount] {
       if (detailPage < detailPageCount - 1) {
         detailPage++;
@@ -486,9 +519,16 @@ void EpubReaderClippingListActivity::renderDetail() {
                       renderer.getScreenHeight() - 35, pageBuf);
   }
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), detailPage > 0 ? tr(STR_DIR_UP) : "",
-                                            detailPage < detailPageCount - 1 ? tr(STR_DIR_DOWN) : "");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  // First page: the Previous slot reads Delete (Left deletes, Up has nowhere to
+  // go). All four slots are drawn so the X4 Pro's hint bar gives Delete and the
+  // page controls their own tap targets; a tap on the text itself still opens.
+  // Delete names an action, not a direction, so it must stay under logical Left
+  // (directional = false) rather than follow the orientation label swap.
+  const bool deleteOnLeft = canDeleteFromDetail();
+  const char* previousLabel = deleteOnLeft ? tr(STR_DELETE) : (detailPage > 0 ? tr(STR_DIR_UP) : "");
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), previousLabel,
+                                            detailPage < detailPageCount - 1 ? tr(STR_DIR_DOWN) : "", !deleteOnLeft);
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, /*allSlots=*/true);
 }
 
 void EpubReaderClippingListActivity::render(RenderLock&&) {
