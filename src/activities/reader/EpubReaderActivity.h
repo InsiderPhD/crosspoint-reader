@@ -260,7 +260,19 @@ class EpubReaderActivity final : public Activity {
   static constexpr int MAX_CLIP_HIGHLIGHT_RECTS = 48;
   std::array<ClipHighlightRect, MAX_CLIP_HIGHLIGHT_RECTS> clipHighlightRects{};
   int clipHighlightRectCount = 0;
+  // A clipping's word span on the current page. byVisibleOrdinal: from/to count every
+  // non-blank word on the page (an offset re-anchor); otherwise they count the words
+  // startClipSelection numbers (non-blank and positive advance), the saved indices.
+  struct ClipWordRange {
+    uint16_t from, to;
+    bool byVisibleOrdinal;
+  };
   void computeClippingHighlights(const Page& page, int orientedMarginLeft, int orientedMarginTop);
+  // Places the clippings of this chapter whose page/word anchors belong to another layout by
+  // their visible-text offsets: the page's start offsets come from the section cache LUT and
+  // the words in between are positioned by their codepoint counts, scaled to the page's span.
+  // Appends at most `capacity` ranges to `out`; returns how many.
+  int anchorClippingsByOffset(const Page& page, uint16_t pageNum, ClipWordRange* out, int capacity) const;
   // BW framebuffer pass: a light grey background behind each highlight rect.
   void drawClippingHighlights() const;
   // Grayscale-plane pass: drops AA inside highlights so the BW highlight shows through intact.

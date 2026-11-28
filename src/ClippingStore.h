@@ -57,6 +57,12 @@ struct Clipping {
   std::string text;
 };
 
+// The clip carries a usable visible-text range [startOffset, endOffset).
+inline bool clippingHasContentOffsets(const Clipping& clip) {
+  return clip.offsetsResolved && clip.startOffset != UINT32_MAX && clip.endOffset != UINT32_MAX &&
+         clip.startOffset < clip.endOffset;
+}
+
 struct ClippedBookEntry {
   std::string bookTitle;
   std::string bookAuthor;

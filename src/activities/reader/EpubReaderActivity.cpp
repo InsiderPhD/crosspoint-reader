@@ -2599,32 +2599,134 @@ void EpubReaderActivity::handleClippingJump(const ClippingJumpResult& jump) {
   requestUpdate();
 }
 
+int EpubReaderActivity::anchorClippingsByOffset(const Page& page, const uint16_t pageNum, ClipWordRange* out,
+                                                const int capacity) const {
+  if (!section || capacity <= 0) return 0;
+  // The page's visible-text span, from the section cache LUT: one or two small SD reads per
+  // page draw, and only for a chapter that holds a clipping needing it.
+  const auto pageStart = section->getVisibleTextOffsetForPage(pageNum);
+  if (!pageStart) return 0;
+  std::optional<uint32_t> pageEnd;
+  if (pageNum + 1 < section->pageCount) pageEnd = section->getVisibleTextOffsetForPage(pageNum + 1);
+
+  // The chapter's clippings that are not placed by their word anchors and whose offsets
+  // touch this page. Bounded by the caller's range budget; 12 bytes each on the stack.
+  struct Candidate {
+    uint32_t start, end;
+    uint16_t from, to;
+  };
+  static constexpr int MAX_CANDIDATES = 8;
+  std::array<Candidate, MAX_CANDIDATES> candidates{};
+  int candidateCount = 0;
+  const int budget = std::min(capacity, MAX_CANDIDATES);
+  for (const auto& clip : CLIPPINGS.getClippings()) {
+    if (clip.spineIndex != currentSpineIndex) continue;
+    if (!clip.foreignAnchor && clip.pageCount == section->pageCount) continue;
+    if (!clippingHasContentOffsets(clip)) continue;
+    if (clip.endOffset <= *pageStart) continue;
+    if (pageEnd && clip.startOffset >= *pageEnd) continue;
+    if (candidateCount == budget) {
+      LOG_DBG("CLIP", "More than %d re-anchored clippings on page %u; placing the first %d", budget, pageNum, budget);
+      break;
+    }
+    candidates[candidateCount++] = {clip.startOffset, clip.endOffset, UINT16_MAX, 0};
+  }
+  if (candidateCount == 0) return 0;
+
+  // The parser counts source codepoints, whitespace included, and the cache keeps only each
+  // page's first one. The words in between are placed by their own codepoint counts plus one
+  // space per gap, scaled so the page's estimated length matches the LUT span when the next
+  // page's start is known: this spreads the collapsed whitespace and any hidden text evenly
+  // over the page. A word is a clipping's when its midpoint lands inside the clip's range, so
+  // an estimate a few characters off still picks the same words.
+  const auto wordCodepoints = [](const char* text) {
+    uint32_t n = 0;
+    for (const auto* p = reinterpret_cast<const unsigned char*>(text); *p; ++p) {
+      if ((*p & 0xC0) != 0x80) ++n;
+    }
+    return n;
+  };
+  const auto forEachVisibleWord = [&page](auto&& fn) {
+    for (const auto& element : page.elements) {
+      if (element->getTag() != TAG_PageLine) continue;
+      const auto& line = static_cast<const PageLine&>(*element);
+      if (!line.getBlock()) continue;
+      const auto& block = *line.getBlock();
+      const uint16_t count = block.wordCount();
+      for (uint16_t i = 0; i < count; ++i) {
+        const char* visible = clipVisibleText(block.wordText(i));
+        if (clipword::isBlank(visible)) continue;
+        fn(visible);
+      }
+    }
+  };
+  uint32_t total = 0;
+  forEachVisibleWord([&](const char* visible) {
+    if (total > 0) ++total;
+    total += wordCodepoints(visible);
+  });
+  if (total == 0) return 0;
+  const uint32_t span = pageEnd && *pageEnd > *pageStart ? *pageEnd - *pageStart : total;
+
+  uint32_t cum = 0;
+  uint16_t ordinal = 0;
+  forEachVisibleWord([&](const char* visible) {
+    if (cum > 0) ++cum;
+    const uint32_t len = wordCodepoints(visible);
+    const uint64_t twiceMid = (static_cast<uint64_t>(cum) * 2 + len) * span;
+    const uint32_t mid = *pageStart + static_cast<uint32_t>(twiceMid / (2 * static_cast<uint64_t>(total)));
+    cum += len;
+    for (int c = 0; c < candidateCount; ++c) {
+      auto& candidate = candidates[c];
+      if (mid < candidate.start || mid >= candidate.end) continue;
+      candidate.from = std::min(candidate.from, ordinal);
+      candidate.to = std::max(candidate.to, ordinal);
+    }
+    ++ordinal;
+  });
+
+  int written = 0;
+  for (int c = 0; c < candidateCount; ++c) {
+    if (candidates[c].from > candidates[c].to) continue;  // its words fell on a neighbouring page
+    out[written++] = {candidates[c].from, candidates[c].to, true};
+  }
+  return written;
+}
+
 void EpubReaderActivity::computeClippingHighlights(const Page& page, const int orientedMarginLeft,
                                                    const int orientedMarginTop) {
   clipHighlightRectCount = 0;
   if (!section || !CLIPPINGS.hasClippings()) return;
 
   // Word ranges of the clippings that touch this page, as indices into the page's selectable
-  // words. Clippings saved under a different layout (page count changed: font, margins,
-  // orientation) are skipped, since their page/word anchors no longer line up. So are clips
-  // synced in from another firmware's layout (foreignAnchor): a matching page count there
-  // is coincidence, not a guarantee the word indices mean the same words.
-  struct WordRange {
-    uint16_t from, to;
-  };
+  // words. A clipping saved under this very layout (same page count, saved here) is placed by
+  // its page/word anchors, which are exact. One saved under another layout (page count changed:
+  // font, margins, orientation) or synced in from another firmware's layout (foreignAnchor) has
+  // anchors that no longer mean the same words; it is re-anchored by its layout-independent
+  // visible-text offsets instead, see below (CrossInk 6ec5bc9677, without its per-word source
+  // ranges: the section cache format is unchanged, so the word positions are estimated).
+  using WordRange = ClipWordRange;
   static constexpr int MAX_RANGES = 8;
   std::array<WordRange, MAX_RANGES> ranges{};
   int rangeCount = 0;
+  bool anyOffsetAnchored = false;
   const auto pageNum = static_cast<uint16_t>(section->currentPage);
   for (const auto& clip : CLIPPINGS.getClippings()) {
-    if (clip.foreignAnchor || clip.spineIndex != currentSpineIndex || clip.pageCount != section->pageCount) continue;
+    if (clip.spineIndex != currentSpineIndex) continue;
+    if (clip.foreignAnchor || clip.pageCount != section->pageCount) {
+      anyOffsetAnchored = anyOffsetAnchored || clippingHasContentOffsets(clip);
+      continue;
+    }
     if (pageNum < clip.startPage || pageNum > clip.endPage) continue;
     if (rangeCount == MAX_RANGES) {
       LOG_DBG("CLIP", "More than %d clippings on page %u; highlighting the first %d", MAX_RANGES, pageNum, MAX_RANGES);
       break;
     }
     ranges[rangeCount++] = {clip.startPage == pageNum ? clip.startWordIndex : static_cast<uint16_t>(0),
-                            clip.endPage == pageNum ? clip.endWordIndex : static_cast<uint16_t>(UINT16_MAX)};
+                            clip.endPage == pageNum ? clip.endWordIndex : static_cast<uint16_t>(UINT16_MAX), false};
+  }
+  if (anyOffsetAnchored && rangeCount < MAX_RANGES) {
+    rangeCount += anchorClippingsByOffset(page, pageNum, ranges.data() + rangeCount, MAX_RANGES - rangeCount);
   }
   if (rangeCount == 0) return;
 
@@ -2634,6 +2736,7 @@ void EpubReaderActivity::computeClippingHighlights(const Page& page, const int o
   const int lineHeight = renderer.getLineHeight(readerFontId);
   const float lineCompression = SETTINGS.getReaderLineCompression();
   uint16_t wordIdx = 0;
+  uint16_t visibleOrdinal = 0;
   bool extendLast = false;
   for (const auto& element : page.elements) {
     if (element->getTag() != TAG_PageLine) continue;
@@ -2661,13 +2764,16 @@ void EpubReaderActivity::computeClippingHighlights(const Page& page, const int o
       const char* wordText = block.wordText(i);
       const char* visible = clipVisibleText(wordText);
       if (clipword::isBlank(visible)) continue;
+      const uint16_t ordinal = visibleOrdinal++;
       const auto textStyle = static_cast<EpdFontFamily::Style>(block.wordStyle(i) & ~EpdFontFamily::UNDERLINE);
       int wordWidth = renderer.getTextAdvanceX(wordFontId, wordText, textStyle, charSpacing);
       if (wordWidth <= 0) continue;
 
       const uint16_t idx = wordIdx++;
-      const bool clipped = std::any_of(ranges.begin(), ranges.begin() + rangeCount,
-                                       [idx](const WordRange& r) { return idx >= r.from && idx <= r.to; });
+      const bool clipped = std::any_of(ranges.begin(), ranges.begin() + rangeCount, [idx, ordinal](const WordRange& r) {
+        const uint16_t n = r.byVisibleOrdinal ? ordinal : idx;
+        return n >= r.from && n <= r.to;
+      });
       if (!clipped) {
         extendLast = false;
         continue;
