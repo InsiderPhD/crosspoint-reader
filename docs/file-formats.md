@@ -490,6 +490,32 @@ counts from 2000-01-01, 10 957 days after ours. A newer CrossInk format is left 
   (0-100, book progress when the session ended). Absent on sessions logged before it was
   recorded; no format version bump, older firmware ignores the key.
 
+## CrossPoint Sync session outbox: `/.crosspoint/kosync_sessions.jsonl`
+
+The reading-session journal for `PUT /api/v1/stats/sessions` (`src/sync/SessionJournal.cpp`):
+one JSON object per line, appended when a counted session ends while Sync Reading Stats is on
+and the server is CrossPoint/Other, drained by the next Sync Books (20 sessions per request, a
+line removed only once the server names its id in `accepted_session_ids`). Capped at 48 KB;
+a full outbox stops recording rather than growing. There is no version byte: a line is
+self-describing and a key a reader does not know is ignored, a key it does not find reads as
+unknown.
+
+| Key   | Value                                                                         |
+| ----- | ----------------------------------------------------------------------------- |
+| `id`  | `s<start epoch>-<first 8 hex of md5(path)>`, stable across upload retries     |
+| `path`| the book's card path; the document id is derived at upload time               |
+| `s`   | UTC start, Unix seconds                                                       |
+| `e`   | UTC end, Unix seconds                                                         |
+| `sec` | active reading seconds (>= 10, <= `e - s`)                                    |
+| `tz`  | signed local UTC offset at `e`, minutes                                       |
+| `sp`  | book progress at the session's first reading interval, permille 0-1000 (optional) |
+| `ep`  | book progress at the session's last reading interval, permille 0-1000 (optional)  |
+
+`sp` / `ep` go up as `start_progress_permille` / `end_progress_permille` (CrossInk
+d9b7322535's field names), as integers or JSON `null` when the line has no value. The
+reader keeps whole percents, so these are always multiples of 10 here; the end may precede
+the start when reading backwards. Lines written before the two keys existed upload as `null`.
+
 ## Library index: `/.crosspoint/library.clx`
 
 The `CLX1` index behind the Library screen and the Tags / Authors / Series browser when

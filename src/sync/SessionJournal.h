@@ -21,8 +21,14 @@ namespace SessionJournal {
 
 constexpr size_t OUTBOX_LIMIT = 48 * 1024;  // ~250 sessions
 
-// Called by ReadingStatsStore::endSession for a counted session.
-void record(const std::string& path, uint32_t startedAt, uint32_t activeMs);
+// Progress unknown to the reader (sent as JSON null).
+constexpr int16_t UNKNOWN_PROGRESS = -1;
+
+// Called by ReadingStatsStore::endSession for a counted session. The two
+// progress values are the book position in permille (0-1000) at the session's
+// first and last reading interval, or UNKNOWN_PROGRESS (CrossInk d9b7322535).
+void record(const std::string& path, uint32_t startedAt, uint32_t activeMs,
+            int16_t startProgressPermille = UNKNOWN_PROGRESS, int16_t endProgressPermille = UNKNOWN_PROGRESS);
 
 enum class Result : uint8_t { Ok, Unsupported, Failed };
 

@@ -1500,7 +1500,16 @@ void ReadingStatsStore::endSession(const bool allowBackgroundSync) {
     appendSessionLogEntry(dayOrdinal, sessionMs, book.bookId, book.lastProgressPercent);
     // Queued on the card for the next Sync Books (no-op unless Sync Reading
     // Stats is on); one small append per counted session, never a network call.
-    SessionJournal::record(book.path, activeSession.startedAtTimestamp, sessionMs);
+    // Positions in permille from the whole-percent figures the store keeps: the
+    // start is the session's rebased first position (the reader's restored
+    // place, see updateProgress), the end the book's latest.
+    const auto permille = [](const uint8_t percent) {
+      return percent <= 100 ? static_cast<int16_t>(percent * 10) : SessionJournal::UNKNOWN_PROGRESS;
+    };
+    SessionJournal::record(book.path, activeSession.startedAtTimestamp, sessionMs,
+                           activeSession.startProgressRebased ? permille(activeSession.startProgressPercent)
+                                                              : SessionJournal::UNKNOWN_PROGRESS,
+                           permille(book.lastProgressPercent));
   }
 
   lastSessionSnapshot.valid = true;

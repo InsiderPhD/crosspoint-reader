@@ -62,7 +62,8 @@ bool readLine(FsFile& f, std::string& out) {
 }
 }  // namespace
 
-void record(const std::string& path, const uint32_t startedAt, const uint32_t activeMs) {
+void record(const std::string& path, const uint32_t startedAt, const uint32_t activeMs,
+            const int16_t startProgressPermille, const int16_t endProgressPermille) {
   if (!KOREADER_STORE.getSyncStats() || !KOREADER_STORE.supportsSyncExtensions()) return;
   const uint32_t endedAt = TimeUtils::getCurrentValidTimestamp();
   const uint32_t seconds = activeMs / 1000;
@@ -98,6 +99,10 @@ void record(const std::string& path, const uint32_t startedAt, const uint32_t ac
   // Active time never exceeds the wall span (a clock step mid-session).
   doc["sec"] = std::min(seconds, endedAt - startedAt);
   doc["tz"] = utcOffsetMinutes(static_cast<time_t>(endedAt));
+  // Positions (permille) only when known: a line without them reads back as unknown, so
+  // lines written before this field and lines written now share the one format.
+  if (startProgressPermille >= 0 && startProgressPermille <= 1000) doc["sp"] = startProgressPermille;
+  if (endProgressPermille >= 0 && endProgressPermille <= 1000) doc["ep"] = endProgressPermille;
   std::string line;
   JsonText::write(doc, line);
   line += '\n';
@@ -207,6 +212,8 @@ Result upload(GfxRenderer& renderer, char* buffer, const size_t capacity, const 
     s.endedAt = rec["e"] | 0u;
     s.seconds = rec["sec"] | 0u;
     s.utcOffsetMinutes = rec["tz"] | 0;
+    s.startProgressPermille = rec["sp"] | UNKNOWN_PROGRESS;
+    s.endProgressPermille = rec["ep"] | UNKNOWN_PROGRESS;
     if (!batch.add(s)) {
       if (batch.count() == 0 || document.size() != 32) {
         // Invalid on its own (book gone under Binary matching, bad record): drop it.
