@@ -327,6 +327,7 @@ bool ClippingStore::loadForBook(const std::string& filePath, const std::string& 
   bookTitle = title;
   bookAuthor = author;
   dirty = false;
+  loaded = false;
   removeLegacyOnSave = false;
   clippings.clear();
   if (clippings.capacity() < INITIAL_CLIPPING_RESERVE) {
@@ -335,8 +336,11 @@ bool ClippingStore::loadForBook(const std::string& filePath, const std::string& 
 
   storeFilePath = storeFilePathForBook(filePath, bookType);
   if (Storage.exists(storeFilePath.c_str())) {
-    return readFromFile();
+    loaded = readFromFile();
+    if (!loaded) clippings.clear();
+    return loaded;
   }
+  loaded = true;  // no tagged file: the book starts empty, and may import below
 
   // No tagged file yet: pick up an untagged one at the shared name, if it is
   // provably ours or one of upstream's we can import. Anything else is left
@@ -362,6 +366,7 @@ bool ClippingStore::loadForBook(const std::string& filePath, const std::string& 
 
 void ClippingStore::unload() {
   if (dirty) saveToFile();
+  loaded = false;
   clippings.clear();
   bookFilePath.clear();
   bookTitle.clear();
@@ -376,6 +381,10 @@ ClippingStore::AddResult ClippingStore::addClipping(const uint16_t spineIndex, c
                                                     const uint16_t startWordIndex, const uint16_t endWordIndex,
                                                     const uint16_t wordCount, const char* chapterTitle,
                                                     const uint16_t paragraphIndex, const std::string& text) {
+  if (!loaded) {
+    LOG_ERR("CLIP", "Cannot add a clipping after a failed load");
+    return AddResult::SaveFailed;
+  }
   if (clippings.size() >= CLIPPING_MAX_PER_BOOK) {
     LOG_ERR("CLIP", "Clipping limit (%u) reached", CLIPPING_MAX_PER_BOOK);
     return AddResult::LimitReached;
@@ -408,7 +417,7 @@ ClippingStore::AddResult ClippingStore::addClipping(const uint16_t spineIndex, c
 }
 
 bool ClippingStore::removeClippingAt(const size_t index) {
-  if (index >= clippings.size()) return false;
+  if (!loaded || index >= clippings.size()) return false;
   // A clip the server knows about must be tombstoned there too, so queue its id
   // before dropping it. If the journal write fails, nothing is removed.
   if (clippings[index].id[0]) {
@@ -543,6 +552,7 @@ bool ClippingStore::finishDeletions() {
 }
 
 bool ClippingStore::applyRemote(const Clipping& remote, const bool deleted) {
+  if (!loaded) return false;
   const auto it = std::find_if(clippings.begin(), clippings.end(),
                                [&](const Clipping& clipping) { return strcmp(clipping.id, remote.id) == 0; });
   if (it == clippings.end()) {
@@ -600,6 +610,7 @@ bool ClippingStore::hasClippingForPage(const uint16_t spineIndex, const uint16_t
 }
 
 bool ClippingStore::saveToFile() {
+  if (!loaded) return false;
   if (!dirty) return true;
   if (!writeToFile()) return false;
   dirty = false;
@@ -614,6 +625,10 @@ bool ClippingStore::saveToFile() {
 }
 
 void ClippingStore::clearAll() {
+  if (!loaded) {
+    LOG_ERR("CLIP", "Cannot clear clippings after a failed load");
+    return;
+  }
   clippings.clear();
   dirty = false;
   if (storeFilePath.empty()) return;
@@ -653,6 +668,15 @@ bool ClippingStore::readFromFile(const std::string& path, std::vector<Clipping>&
   const uint16_t count = visibleCount(h);
   if (count < h.count) {
     LOG_INF("CLIP", "Importing %u of %u clippings: %s", count, h.count, path.c_str());
+  }
+  // reserve() aborts on OOM under -fno-exceptions. Refuse the load instead, so the
+  // reader opens without clips rather than crashing on a fragmented heap.
+  const size_t recordBytes = static_cast<size_t>(count) * sizeof(Clipping);
+  if (recordBytes + 4096 > ESP.getMaxAllocHeap()) {
+    f.close();
+    LOG_ERR("CLIP", "Not enough contiguous heap for %u clipping records (%u bytes)", count,
+            static_cast<unsigned>(recordBytes));
+    return false;
   }
   out.reserve(count);
   for (uint16_t i = 0; i < count; ++i) {

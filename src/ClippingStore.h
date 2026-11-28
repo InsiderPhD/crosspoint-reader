@@ -132,6 +132,9 @@ class ClippingStore {
   static ClippingStore instance;
 
   std::vector<Clipping> clippings;
+  // The file (if any) was read in full. A load that failed must never be
+  // written back: an empty store saved over the user's clips loses them all.
+  bool loaded = false;
   std::string bookFilePath;
   std::string bookTitle;
   std::string bookAuthor;
