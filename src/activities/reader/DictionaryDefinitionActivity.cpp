@@ -29,6 +29,15 @@ constexpr size_t MAX_LINE_BYTES = 191;
 // Body text left/right inset, matching the reader's default feel.
 constexpr int SIDE_PADDING = 20;
 
+#if FREEINK_CAP_TOUCH
+// Touch close target in the header: the X glyph's box and the stroke it is
+// drawn with (CrossInk 0de33f6742 uses a 32px Lucide "x" in a 48px square; ours
+// is drawn with two lines so no icon bitmap is added to flash).
+constexpr int CLOSE_TARGET_WIDTH = 44;
+constexpr int CLOSE_GLYPH_SIZE = 16;
+constexpr int CLOSE_GLYPH_STROKE = 2;
+#endif
+
 // Styled-path ceiling: the laid-out Pages keep the whole definition resident
 // (TextBlock arenas ≈ text + ~7 bytes/word plus per-line objects), roughly
 // doubling the string's footprint while this activity is stacked over the
@@ -99,6 +108,24 @@ void DictionaryDefinitionActivity::bodyOrigin(int& x, int& y) const {
   x = (isLandscapeCw ? metrics.sideButtonHintsWidth : 0) + SIDE_PADDING;
   y = (isInverted ? metrics.buttonHintsHeight : 0) + metrics.topPadding + metrics.headerHeight;
 }
+
+#if FREEINK_CAP_TOUCH
+Rect DictionaryDefinitionActivity::closeTargetRect() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const auto orientation = renderer.getOrientation();
+  const bool isLandscapeCw = orientation == GfxRenderer::Orientation::LandscapeClockwise;
+  const bool isLandscapeCcw = orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
+  const bool isInverted = orientation == GfxRenderer::Orientation::PortraitInverted;
+  const int hintGutterWidth = (isLandscapeCw || isLandscapeCcw) ? metrics.sideButtonHintsWidth : 0;
+  const int contentX = isLandscapeCw ? hintGutterWidth : 0;
+  const int contentWidth = renderer.getScreenWidth() - hintGutterWidth;
+  const int contentY = isInverted ? metrics.buttonHintsHeight : 0;
+  // The whole header strip (top padding included) from the X's left edge to the
+  // content's right edge, so a thumb need not land on the glyph itself.
+  return Rect{contentX + contentWidth - SIDE_PADDING - CLOSE_TARGET_WIDTH, contentY, SIDE_PADDING + CLOSE_TARGET_WIDTH,
+              metrics.topPadding + metrics.headerHeight};
+}
+#endif
 
 DictionaryDefinitionActivity::BodyArea DictionaryDefinitionActivity::bodyArea() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
@@ -512,7 +539,22 @@ void DictionaryDefinitionActivity::loop() {
     requestUpdate();
   }
 
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+  bool closeRequested = mappedInput.wasReleased(MappedInputManager::Button::Back);
+#if FREEINK_CAP_TOUCH
+  // The header X is Back for a finger: the edge swipe is the only other way out
+  // on the touch board and nothing on this screen says so.
+  if (!closeRequested && mappedInput.hasTouch()) {
+    int cx = 0;
+    int cy = 0;
+    // wasTapPoint() is a per-frame query, not a consumer: a tap outside the
+    // target still reaches the page-turn zones below.
+    if (mappedInput.wasTapPoint(cx, cy)) {
+      const Rect close = closeTargetRect();
+      closeRequested = cx >= close.x && cx < close.x + close.width && cy >= close.y && cy < close.y + close.height;
+    }
+  }
+#endif
+  if (closeRequested) {
     if (selecting) {
       endSelection();
       requestUpdate();
@@ -680,15 +722,35 @@ void DictionaryDefinitionActivity::render(RenderLock&&) {
   const int contentWidth = renderer.getScreenWidth() - hintGutterWidth;
   const int contentY = isInverted ? metrics.buttonHintsHeight : 0;
 
-  // Header: matched headword left, page counter right.
+  // Header: matched headword left, page counter right (left of the touch close
+  // target on the touch board).
   const int headerY = contentY + metrics.topPadding + 10;
-  renderer.drawText(UI_12_FONT_ID, contentX + SIDE_PADDING, headerY, headword.c_str(), true, EpdFontFamily::BOLD);
+  int headerRight = contentX + contentWidth - SIDE_PADDING;
+#if FREEINK_CAP_TOUCH
+  if (mappedInput.hasTouch()) {
+    const Rect close = closeTargetRect();
+    // The X sits on the headword's line, right-aligned to the body inset.
+    const int glyphX = contentX + contentWidth - SIDE_PADDING - CLOSE_GLYPH_SIZE;
+    const int glyphY = headerY + (renderer.getLineHeight(UI_12_FONT_ID) - CLOSE_GLYPH_SIZE) / 2;
+    renderer.drawLine(glyphX, glyphY, glyphX + CLOSE_GLYPH_SIZE - 1, glyphY + CLOSE_GLYPH_SIZE - 1, CLOSE_GLYPH_STROKE,
+                      true);
+    renderer.drawLine(glyphX, glyphY + CLOSE_GLYPH_SIZE - 1, glyphX + CLOSE_GLYPH_SIZE - 1, glyphY, CLOSE_GLYPH_STROKE,
+                      true);
+    headerRight = close.x - SIDE_PADDING / 2;
+  }
+#endif
+  int headwordRight = headerRight;
   if (totalPages > 1) {
     char counter[16];
     snprintf(counter, sizeof(counter), "%d/%d", currentPage + 1, totalPages);
     const int counterWidth = renderer.getTextWidth(UI_10_FONT_ID, counter);
-    renderer.drawText(UI_10_FONT_ID, contentX + contentWidth - SIDE_PADDING - counterWidth, headerY, counter);
+    renderer.drawText(UI_10_FONT_ID, headerRight - counterWidth, headerY, counter);
+    headwordRight = headerRight - counterWidth - SIDE_PADDING / 2;
   }
+  const std::string visibleHeadword = renderer.truncatedText(
+      UI_12_FONT_ID, headword.c_str(), std::max(0, headwordRight - (contentX + SIDE_PADDING)), EpdFontFamily::BOLD);
+  renderer.drawText(UI_12_FONT_ID, contentX + SIDE_PADDING, headerY, visibleHeadword.c_str(), true,
+                    EpdFontFamily::BOLD);
 
   // Body: two-pass draw inside a prewarm scope (same pattern as the reader's
   // renderContents) so SD-card font glyphs load from SD in one batch instead

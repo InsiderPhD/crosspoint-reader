@@ -12,6 +12,8 @@
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 
+struct Rect;
+
 class DictionaryLookup;
 
 // Paged viewer for one dictionary definition. HTML definitions are laid out
@@ -110,6 +112,12 @@ class DictionaryDefinitionActivity final : public Activity {
   void releaseDefinition();
   int measureSpan(int fontId, const char* text, size_t len, EpdFontFamily::Style style = EpdFontFamily::REGULAR) const;
   void drawBody(int fontId, int x, int startY) const;
+#if FREEINK_CAP_TOUCH
+  // Touch boards: the header strip right of the headword, out to the screen's
+  // top and right edges, closes the definition like Back. One geometry shared
+  // by render() (which draws an X in it) and the tap hit-test in loop().
+  Rect closeTargetRect() const;
+#endif
 
   // Nested lookup.
   bool canLookUp() const { return lookup != nullptr && !query.empty(); }
