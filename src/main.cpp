@@ -504,6 +504,11 @@ void enterDeepSleep(bool fromTimeout) {
   PowerHistory::commitBeforeSleep(gpio.isUsbConnectedCached());
   APP_STATE.saveToFile();
 
+  // Plugin delivery and the Hardcover push below can take seconds; the light
+  // would otherwise stay on through them. Settings are untouched, so the
+  // outgoing activity still saves the user's chosen light state.
+  halFrontlight.off();
+
 #if CROSSPOINT_SD_PLUGINS
   // Plugin events: queue reader.session / sleep.enter while the reader is still
   // on screen, and deliver the ones whose handler opted in (bounded WiFi join).
@@ -531,7 +536,6 @@ void enterDeepSleep(bool fromTimeout) {
   // push was already waited for above.
   HardcoverSync::pushBeforeSleep(renderer);
 
-  halFrontlight.off();
 #if FREEINK_DEVICE_PICCO
   // Before the USB hold, whose button exit restarts: a restart loses the
   // driver's copy of a 16-level sleep screen just as deep sleep does.
