@@ -241,3 +241,42 @@ else:
 
 for settings in PROJECT_DIR.glob(".pio/libdeps/*/Arduino-wolfSSL/src/wolfssl/wolfcrypt/settings.h"):
     patch_embos_rtos_include(settings)
+
+
+# SP RSA public operations accept exponents up to 64 bits. Return the existing
+# fallback signal for wider exponents, so a certificate with an unusual public
+# exponent takes the general sp_int path (WOLFSSL_SP_MATH_ALL keeps it) instead
+# of failing the handshake. Inert when the define is absent, so a dependency
+# cache patched here still builds stock behaviour for an older checkout.
+# CrossInk 6f89c81d49.
+RSA_MARKER = "/* CrossPoint: preserve general RSA for wide public exponents */"
+RSA_ORIGINAL = """    ret = RsaFunction_SP(in, inLen, out, outLen, type, key, rng);
+"""
+RSA_PATCHED = f"""    {RSA_MARKER}
+#if defined(FREEINK_WOLFSSL_SP_RSA_FALLBACK) && !defined(WOLFSSL_SP_MATH)
+    if ((type == RSA_PUBLIC_ENCRYPT || type == RSA_PUBLIC_DECRYPT) &&
+            mp_count_bits(&key->e) > 64)
+        ret = WC_KEY_SIZE_E;
+    else
+#endif
+{RSA_ORIGINAL}"""
+env.Append(CPPDEFINES=["FREEINK_WOLFSSL_SP_RSA_FALLBACK"])
+
+
+def patch_rsa_fallback(path: Path) -> None:
+    text = path.read_text()
+    if RSA_MARKER in text:
+        if text.count(RSA_PATCHED) != 1:
+            raise RuntimeError(f"Corrupt wolfSSL RSA fallback patch in {path}")
+        return
+    if text.count(RSA_ORIGINAL) != 1:
+        raise RuntimeError(f"Unsupported wolfSSL RSA dispatch in {path}; refusing an unverified patch")
+    path.write_text(text.replace(RSA_ORIGINAL, RSA_PATCHED, 1))
+    print(f"Patched wolfSSL RSA fallback: {path.relative_to(PROJECT_DIR)}")
+
+
+_env_rsa = _env_settings.parent / "wolfcrypt" / "src" / "rsa.c"
+if _env_rsa.exists():
+    patch_rsa_fallback(_env_rsa)
+else:
+    print(f"WARNING: wolfSSL rsa.c not found for env {env['PIOENV']} — RSA fallback patch not applied")
