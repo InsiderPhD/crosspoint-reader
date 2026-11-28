@@ -1,6 +1,7 @@
 """
 PlatformIO pre-build script: inject git branch into CROSSPOINT_VERSION for
-the default (dev) environment.
+the default (dev) environment, and the freeink-sdk submodule's short commit
+into FREEINK_SDK_COMMIT for every environment (shown on the About screen).
 
 Results in a version string like:  Dev-KT-v1.2.0-dev+feature/file-list-sorting
 Release environments are unaffected; they set CROSSPOINT_VERSION in the ini.
@@ -41,6 +42,28 @@ def get_git_branch(project_dir):
         return 'unknown'
 
 
+def get_sdk_commit(project_dir):
+    """Short commit of the freeink-sdk submodule, or "unknown" (no git, no
+    checkout, or a bare submodule directory)."""
+    sdk_dir = os.path.join(project_dir, 'freeink-sdk')
+    try:
+        sha = subprocess.check_output(
+            ['git', '-C', sdk_dir, 'rev-parse', '--short', 'HEAD'],
+            text=True, stderr=subprocess.PIPE
+        ).strip()
+        sha = ''.join(c for c in sha if c.isalnum())
+        return sha or 'unknown'
+    except FileNotFoundError:
+        warn('git not found on PATH; FREEINK_SDK_COMMIT will be "unknown"')
+        return 'unknown'
+    except subprocess.CalledProcessError as e:
+        warn(f'git command failed (exit {e.returncode}): {e.stderr.strip()}; FREEINK_SDK_COMMIT will be "unknown"')
+        return 'unknown'
+    except Exception as e:
+        warn(f'Unexpected error reading the SDK commit: {e}; FREEINK_SDK_COMMIT will be "unknown"')
+        return 'unknown'
+
+
 def get_base_version(project_dir):
     ini_path = os.path.join(project_dir, 'platformio.ini')
     if not os.path.isfile(ini_path):
@@ -54,7 +77,26 @@ def get_base_version(project_dir):
     return config.get('crosspoint', 'version')
 
 
+def inject_sdk_commit(env):
+    # Every environment: the SDK revision is a build fact, not a dev-only label.
+    project_dir = env['PROJECT_DIR']
+    sdk_commit = get_sdk_commit(project_dir)
+
+    def add_sdk_commit(build_env, node):
+        # Same per-TU scoping as the version define below: only the About
+        # screen names the macro, so an SDK bump rebuilds one object, not all.
+        if b'FREEINK_SDK_COMMIT' not in node.srcnode().get_contents():
+            return node
+        commit_env = build_env.Clone()
+        commit_env.Append(CPPDEFINES=[('FREEINK_SDK_COMMIT', f'\\"{sdk_commit}\\"')])
+        return commit_env.Object(node)
+
+    env.AddBuildMiddleware(add_sdk_commit)
+    print(f'FreeInk SDK commit: {sdk_commit}')
+
+
 def inject_version(env):
+    inject_sdk_commit(env)
     # Only applies to the dev environments; release envs set the version via
     # build_flags in platformio.ini and are unaffected.
     if env['PIOENV'] not in ('default', 'heaptrace'):
