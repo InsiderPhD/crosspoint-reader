@@ -4719,15 +4719,6 @@ void EpubReaderActivity::navigateToHref(const std::string& hrefStr, const bool s
   if (!epub) return;
   clearQueuedPageTurns();
 
-  // Push current position onto saved stack
-  bool pushed = false;
-  if (savePosition && section && footnoteDepth < MAX_FOOTNOTE_DEPTH) {
-    savedPositions[footnoteDepth] = {currentSpineIndex, section->currentPage};
-    footnoteDepth++;
-    pushed = true;
-    LOG_DBG("ERS", "Saved position [%d]: spine %d, page %d", footnoteDepth, currentSpineIndex, section->currentPage);
-  }
-
   // Extract fragment anchor (e.g. "#note1" or "chapter2.xhtml#note1")
   std::string anchor;
   const auto hashPos = hrefStr.find('#');
@@ -4747,14 +4738,30 @@ void EpubReaderActivity::navigateToHref(const std::string& hrefStr, const bool s
 
   if (targetSpineIndex < 0) {
     LOG_DBG("ERS", "Could not resolve href: %s", hrefStr.c_str());
-    // Only what this call pushed: with the stack already full nothing was, and
-    // popping anyway would throw away the reader's way back.
-    if (pushed) footnoteDepth--;
     return;
   }
 
   {
     RenderLock lock(*this);
+    // A link followed from the book's own contents page is a chapter jump, not a
+    // footnote: Back must land on the page read before the contents, not on the
+    // contents page, so no return position is pushed for it. The check reads the
+    // head of the current chapter from the ZIP, hence under the render lock.
+    // A failed read keeps today's behaviour (push). CrossInk f5be9eb7eb.
+    bool saveReturnPosition = savePosition && section;
+    if (saveReturnPosition) {
+      bool sourceScanSucceeded = false;
+      const bool contentsNavigation = epub->isNavigationDocumentSpine(currentSpineIndex, &sourceScanSucceeded);
+      if (!sourceScanSucceeded) {
+        LOG_ERR("ERS", "Could not inspect contents source for link: %s", hrefStr.c_str());
+      }
+      saveReturnPosition = !contentsNavigation;
+    }
+    if (saveReturnPosition && footnoteDepth < MAX_FOOTNOTE_DEPTH) {
+      savedPositions[footnoteDepth] = {currentSpineIndex, section->currentPage};
+      footnoteDepth++;
+      LOG_DBG("ERS", "Saved position [%d]: spine %d, page %d", footnoteDepth, currentSpineIndex, section->currentPage);
+    }
     pendingAnchor = std::move(anchor);
     currentSpineIndex = targetSpineIndex;
     nextPageNumber = 0;

@@ -150,7 +150,10 @@ class Epub {
   bool generateThumbBmpFromSidecar(int height) const;
   uint8_t* readItemContentsToBytes(const std::string& itemHref, size_t* size = nullptr,
                                    bool trailingNullByte = false) const;
-  bool readItemContentsToStream(const std::string& itemHref, Print& out, size_t chunkSize) const;
+  // allowEarlyStop: a sink that takes fewer bytes than offered has seen enough; the read ends
+  // as a success instead of an error.
+  bool readItemContentsToStream(const std::string& itemHref, Print& out, size_t chunkSize,
+                                bool allowEarlyStop = false) const;
   bool getItemSize(const std::string& itemHref, size_t* size) const;
   // A spine item's ZIP central-directory stat, from its book.bin record (buildBookBin's walk
   // found it at the first open), so a chapter opens without a directory walk. A record the walk
@@ -159,13 +162,18 @@ class Epub {
   // readItemContentsToStream for spine item `spineIndex`, opened straight from its stored stat.
   // Section's chapter extraction uses this; the stat is checked against the entry's name in
   // the archive, and a stale one (the book replaced in place) falls back to a lookup by name.
-  bool readSpineItemContentsToStream(int spineIndex, Print& out, size_t chunkSize) const;
+  bool readSpineItemContentsToStream(int spineIndex, Print& out, size_t chunkSize, bool allowEarlyStop = false) const;
   BookMetadataCache::SpineEntry getSpineItem(int spineIndex) const;
   BookMetadataCache::TocEntry getTocItem(int tocIndex) const;
   int getSpineItemsCount() const;
   int getTocItemsCount() const;
   int getSpineIndexForTocIndex(int tocIndex) const;
   int getTocIndexForSpineIndex(int spineIndex) const;
+  // Whether spine item `spineIndex` is a contents page: the EPUB 3 nav document, or a chapter
+  // whose first 8 KB carry a `toc` nav type / `doc-toc` role or a "Contents" title/heading.
+  // Reads the chapter head from the ZIP; `scanSucceeded` (optional) reports whether that read
+  // worked, as a false answer from a failed read means nothing.
+  bool isNavigationDocumentSpine(int spineIndex, bool* scanSucceeded = nullptr) const;
   size_t getCumulativeSpineItemSize(int spineIndex) const;
   int getSpineIndexForTextReference() const;
 
