@@ -78,9 +78,12 @@ bool WebDAVHandler::canRaw(WebServer& server, const String& uri) {
 void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
   (void)uri;
   if (raw.status == RAW_START) {
+    // A new PUT must never inherit the previous one's open temp file or
+    // success flag, whatever happens to this request below.
+    if (_putFile) _putFile.close();
+    _putOk = false;
     _putPath = getRequestPath(server);
     if (isProtectedPath(_putPath)) {
-      _putOk = false;
       return;
     }
 
@@ -139,7 +142,9 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
   } else if (raw.status == RAW_ABORTED) {
     if (_putFile) _putFile.close();
     String tempPath = _putPath + ".davtmp";
-    Storage.remove(tempPath.c_str());
+    // A protected target never opened a temp file; do not let an aborted PUT
+    // remove anything beside a credential store.
+    if (!isProtectedPath(_putPath)) Storage.remove(tempPath.c_str());
     _putOk = false;
   }
 }
