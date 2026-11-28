@@ -355,6 +355,14 @@ class CrossPointSettings {
   };
 
   enum TILT_PAGE_TURN { TILT_OFF = 0, TILT_NORMAL = 1, TILT_NVERTED = 2, TILT_PAGE_TURN_COUNT };
+  // Same numbering as CrossInk's tiltSensitivity and the HAL's
+  // CrossPointTiltSensitivity, so the value is passed straight through.
+  enum TILT_SENSITIVITY {
+    TILT_SENSITIVITY_LOW = 0,
+    TILT_SENSITIVITY_NORMAL = 1,
+    TILT_SENSITIVITY_HIGH = 2,
+    TILT_SENSITIVITY_COUNT
+  };
 
   // Silent progress push while reading (BookFusion or KOReader). Percent modes
   // fire once the book progress has advanced that many percentage points since
@@ -877,6 +885,9 @@ class CrossPointSettings {
   // Tilt "Next Page Only": either tilt direction advances, so the device can be
   // flicked one way without paging back by accident. Same key as CrossInk's.
   uint8_t tiltNextPageOnly = 0;
+  // How hard a flick must be to turn a page (TILT_SENSITIVITY); Normal keeps
+  // the board's original threshold. Same key and numbering as CrossInk's.
+  uint8_t tiltSensitivity = TILT_SENSITIVITY_NORMAL;
   // Page-turn gestures paused by READER_ACTION_TOGGLE_PAGE_TURN_GESTURES: on the
   // reading page, tap zones bound to Next/Previous Page and the vertical
   // (page-turn) swipes do nothing. Menus, the Back swipe, holds, the home key

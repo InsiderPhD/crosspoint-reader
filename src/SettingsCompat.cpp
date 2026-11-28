@@ -85,6 +85,7 @@ constexpr SameKey SAME_KEYS[] = {
     {"frontButtonLeft", "frontButtonLeft", 4},
     {"frontButtonRight", "frontButtonRight", 4},
     {"tiltPageTurn", "tiltPageTurn", 3},
+    {"tiltSensitivity", "tiltSensitivity", 3},
     {"showHiddenFiles", "showHiddenFiles", 2},
     {"statusBarProgressBar", "statusBarProgressBar", 3},
     {"statusBarProgressBarThickness", "statusBarProgressBarThickness", 3},

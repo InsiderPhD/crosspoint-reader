@@ -349,6 +349,9 @@ inline void appendControlSettings(SettingSink& v) {
                                 StrId::STR_CAT_SYSTEM));
   v.push_back(SettingInfo::Toggle(StrId::STR_TILT_NEXT_PAGE_ONLY, &CrossPointSettings::tiltNextPageOnly,
                                   "tiltNextPageOnly", StrId::STR_CAT_SYSTEM));
+  v.push_back(SettingInfo::Enum(StrId::STR_TILT_SENSITIVITY, &CrossPointSettings::tiltSensitivity,
+                                {StrId::STR_SENSITIVITY_LOW, StrId::STR_NORMAL, StrId::STR_SENSITIVITY_HIGH},
+                                "tiltSensitivity", StrId::STR_CAT_SYSTEM));
   // Session switch flipped by the Disable Page-Turn Gestures reader action.
   // No category: persisted (and round-tripped on every board) but not a row.
   v.push_back(SettingInfo::Toggle(StrId::STR_DISABLE_PAGE_TURN_GESTURES, &CrossPointSettings::disablePageTurnGestures,
@@ -708,9 +711,9 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // more (the list is visited, never stored); forEachSetting() logs a mismatch so a
 // helper that stops emitting an entry (and so stops persisting it) shows up on
 // the serial log. Recount when adding or removing an entry.
-// includes tiltPageTurn, tiltNextPageOnly, pluginsEnabled, opdsDownloadFolder, textGray16,
-// bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 112;
+// includes tiltPageTurn, tiltNextPageOnly, tiltSensitivity, pluginsEnabled, opdsDownloadFolder,
+// textGray16, bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 113;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT
@@ -743,7 +746,8 @@ void forEachUiSetting(Fn& fn) {
   const bool hasTiltSensor = halTiltSensor.isAvailable();
   auto filter = [&fn, hasTiltSensor](const SettingInfo& info) {
     // Tilt page turn needs the QMI8658 IMU (X3).
-    if (!hasTiltSensor && (info.nameId == StrId::STR_TILT_PAGE_TURN || info.nameId == StrId::STR_TILT_NEXT_PAGE_ONLY)) {
+    if (!hasTiltSensor && (info.nameId == StrId::STR_TILT_PAGE_TURN || info.nameId == StrId::STR_TILT_NEXT_PAGE_ONLY ||
+                           info.nameId == StrId::STR_TILT_SENSITIVITY)) {
       return;
     }
     fn(info);
