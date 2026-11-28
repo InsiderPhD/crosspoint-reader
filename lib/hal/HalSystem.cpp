@@ -10,9 +10,17 @@
 #include "HalStorage.h"
 #include "Logging.h"
 #include "esp_debug_helpers.h"
+#include "esp_memory_utils.h"
 #include "esp_private/esp_cpu_internal.h"
 #include "esp_private/esp_system_attr.h"
 #include "esp_private/panic_internal.h"
+#include "freertos/task.h"
+#if CONFIG_IDF_TARGET_ARCH_RISCV && CONFIG_ESP_SYSTEM_HW_STACK_GUARD && __has_include("esp_private/hw_stack_guard.h")
+#define HAL_SYSTEM_HW_STACK_BOUNDS 1
+#include "esp_private/hw_stack_guard.h"
+#else
+#define HAL_SYSTEM_HW_STACK_BOUNDS 0
+#endif
 
 // sdkconfig.h (via Arduino.h above) defines the CONFIG_* this gate reads.
 #if defined(BOARD_HAS_PSRAM) && CONFIG_IDF_TARGET_ESP32S3 && CONFIG_SPIRAM_BOOT_INIT && !defined(SIMULATOR)
@@ -28,6 +36,14 @@
 
 RTC_NOINIT_ATTR char panicMessage[256];
 RTC_NOINIT_ATTR HalSystem::StackFrame panicStack[MAX_PANIC_STACK_DEPTH];
+// The task that was running and, on the C3, the hardware stack guard's bounds
+// for it: a stack overflow report then names the task and shows how far past
+// its stack the SP went (CrossInk 2d15e4809d). Valid only with the magic set.
+constexpr uint32_t PANIC_TASK_MAGIC = 0x5441534B;  // "TASK"
+RTC_NOINIT_ATTR char panicTaskName[16];
+RTC_NOINIT_ATTR uint32_t panicStackMin;
+RTC_NOINIT_ATTR uint32_t panicStackMax;
+RTC_NOINIT_ATTR uint32_t panicTaskCaptured;
 
 extern "C" {
 
@@ -55,6 +71,26 @@ void IRAM_ATTR __wrap_panic_print_backtrace(const void* frame, int core) {
   for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
     panicStack[i].sp = 0;
   }
+
+  // The same panic-handler APIs IDF's own serial diagnostics use: no stack
+  // watermark scan, no allocation, no scheduler lock in a panic.
+  panicTaskName[0] = '\0';
+  panicStackMin = panicStackMax = 0;
+  if (core >= 0 && core < portNUM_PROCESSORS) {
+#if HAL_SYSTEM_HW_STACK_BOUNDS
+    esp_hw_stack_guard_get_bounds(core, &panicStackMin, &panicStackMax);
+#endif
+    const TaskHandle_t task = xTaskGetCurrentTaskHandleForCore(core);
+    if (task && esp_ptr_in_dram(task)) {
+      const char* name = pcTaskGetName(task);
+      size_t i = 0;
+      for (; name && i < sizeof(panicTaskName) - 1 && esp_ptr_in_dram(name + i) && name[i]; ++i) {
+        panicTaskName[i] = name[i];
+      }
+      panicTaskName[i] = '\0';
+    }
+  }
+  panicTaskCaptured = PANIC_TASK_MAGIC;
 
   // Copied from components/esp_system/port/arch/riscv/panic_arch.c.
   // The exception frame layout is architecture-specific: RISC-V (C3) names the
@@ -142,6 +178,9 @@ void checkPanic() {
 
 void clearPanic() {
   panicMessage[0] = '\0';
+  panicTaskName[0] = '\0';
+  panicStackMin = panicStackMax = 0;
+  panicTaskCaptured = 0;
   for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
     panicStack[i].sp = 0;
   }
@@ -156,14 +195,24 @@ std::string getPanicInfo(bool full) {
 
     info += "CrossPoint version: " CROSSPOINT_VERSION;
     info += "\n\nPanic reason: " + std::string(panicMessage);
-    info += "\n\nLast logs:\n" + getLastLogs();
-    info += "\n\nStack memory:\n";
 
     auto toHex = [](uint32_t value) {
       char buffer[9];
       snprintf(buffer, sizeof(buffer), "%08X", value);
       return std::string(buffer);
     };
+    if (panicTaskCaptured == PANIC_TASK_MAGIC) {
+      info += "\n\nDetected in task: ";
+      info += panicTaskName[0] ? panicTaskName : "(unavailable)";
+      info += "\nStack bounds (hardware guard): ";
+      if (panicStackMin < panicStackMax) {
+        info += "0x" + toHex(panicStackMin) + " - 0x" + toHex(panicStackMax);
+      } else {
+        info += "(unavailable)";
+      }
+    }
+    info += "\n\nLast logs:\n" + getLastLogs();
+    info += "\n\nStack memory:\n";
     for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
       if (panicStack[i].sp == 0) {
         break;
