@@ -14,6 +14,7 @@
 #include "KOReaderCredentialStore.h"
 #include "activities/settings/SettingsActivity.h"
 #include "platform/Gray16Support.h"
+#include "util/ImageDisplayMode.h"
 
 // Shared settings list used by both the device settings UI and the web settings API.
 // Each entry has a key (for JSON API) and category (for grouping).
@@ -262,11 +263,22 @@ inline void appendReaderBehaviourSettings(SettingSink& v) {
 #else
   v.push_back(SettingInfo::Toggle(StrId::STR_TEXT_GRAY16, &CrossPointSettings::textGray16, "textGray16"));
 #endif
+  // Images: one row over the persisted imageRendering + imageGrayscale pair
+  // (CrossInk f1891a2ea0). The two field rows below keep their keys and values
+  // round-tripping through settings.json (no category = hidden); the visible
+  // DynamicEnum has no valuePtr, so JsonSettingsIO never writes its key -- it
+  // exists only for the web settings page, which addresses rows by key.
+  v.push_back(SettingInfo::DynamicEnum(
+      StrId::STR_IMAGES,
+      {StrId::STR_IMAGES_DISPLAY, StrId::STR_IMAGES_DISPLAY_BW, StrId::STR_IMAGES_PLACEHOLDER,
+       StrId::STR_IMAGES_SUPPRESS},
+      [] { return ImageDisplayMode::selected(SETTINGS.imageRendering, SETTINGS.imageGrayscale); },
+      [](const uint8_t mode) { ImageDisplayMode::apply(mode, SETTINGS.imageRendering, SETTINGS.imageGrayscale); },
+      "imageDisplayMode", StrId::STR_CAT_READER));
   v.push_back(SettingInfo::Enum(StrId::STR_IMAGES, &CrossPointSettings::imageRendering,
                                 {StrId::STR_IMAGES_DISPLAY, StrId::STR_IMAGES_PLACEHOLDER, StrId::STR_IMAGES_SUPPRESS},
-                                "imageRendering", StrId::STR_CAT_READER));
-  v.push_back(SettingInfo::Toggle(StrId::STR_IMAGE_GRAYSCALE, &CrossPointSettings::imageGrayscale, "imageGrayscale",
-                                  StrId::STR_CAT_READER));
+                                "imageRendering"));
+  v.push_back(SettingInfo::Toggle(StrId::STR_IMAGE_GRAYSCALE, &CrossPointSettings::imageGrayscale, "imageGrayscale"));
   v.push_back(SettingInfo::Enum(StrId::STR_FOOTNOTES, &CrossPointSettings::footnoteDisplay,
                                 {StrId::STR_FOOTNOTE_ON_PAGE, StrId::STR_FOOTNOTE_IN_MENU}, "footnoteDisplay",
                                 StrId::STR_CAT_READER));
@@ -712,8 +724,9 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // helper that stops emitting an entry (and so stops persisting it) shows up on
 // the serial log. Recount when adding or removing an entry.
 // includes tiltPageTurn, tiltNextPageOnly, tiltSensitivity, pluginsEnabled, opdsDownloadFolder,
-// textGray16, bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 113;
+// textGray16, bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime,
+// and the three Images rows (combined DynamicEnum + the two hidden field rows)
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 114;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT
