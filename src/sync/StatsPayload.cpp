@@ -185,12 +185,24 @@ bool SessionBatch::begin(const char* deviceId) { return beginBatch(out_, capacit
 bool SessionBatch::add(const Session& s) {
   if (items_ >= MAX_SESSION_BATCH || !validId(s.id, 64) || !validDocument(s.document)) return false;
   if (s.endedAt < s.startedAt || s.seconds < 10 || s.seconds > s.endedAt - s.startedAt) return false;
-  return appendItem(out_, capacity_, length_, items_, [&s](Writer& w) {
+  // Progress: an integer permille or JSON null; anything out of range is sent as unknown.
+  const auto progressText = [](char (&out)[5], const int16_t value) {
+    if (value < 0 || value > 1000) {
+      strcpy(out, "null");
+    } else {
+      snprintf(out, sizeof(out), "%u", static_cast<unsigned>(value));
+    }
+  };
+  char start[5];
+  char end[5];
+  progressText(start, s.startProgressPermille);
+  progressText(end, s.endProgressPermille);
+  return appendItem(out_, capacity_, length_, items_, [&s, &start, &end](Writer& w) {
     w.add(
         "{\"session_id\":\"%s\",\"document\":\"%s\",\"started_at\":%lu,\"ended_at\":%lu,\"seconds\":%lu,"
-        "\"utc_offset_minutes\":%ld}",
+        "\"utc_offset_minutes\":%ld,\"start_progress_permille\":%s,\"end_progress_permille\":%s}",
         s.id, s.document, static_cast<unsigned long>(s.startedAt), static_cast<unsigned long>(s.endedAt),
-        static_cast<unsigned long>(s.seconds), static_cast<long>(s.utcOffsetMinutes));
+        static_cast<unsigned long>(s.seconds), static_cast<long>(s.utcOffsetMinutes), start, end);
   });
 }
 

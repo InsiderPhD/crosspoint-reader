@@ -13,8 +13,10 @@
 #include <PngToBmpConverter.h>
 #include <ZipFile.h>
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include "Epub/parsers/ContainerParser.h"
 #include "Epub/parsers/ContentOpfParser.h"
@@ -72,6 +74,125 @@ bool convertGifCover(const Epub& epub, const std::string& href, const std::strin
   if (!success) Storage.remove(outPath.c_str());
   return success;
 }
+
+// Decides whether a spine document is a contents page from its first few KB: an EPUB 3
+// `epub:type="toc"` / `role="doc-toc"` landmark, or a <title>/<h1>/<h2> reading "Contents" or
+// "Table of Contents". A Print sink so the chapter streams out of the ZIP in chunks: nothing
+// is buffered beyond one tag (192 B) and one heading label (64 B), both on this object.
+// write() returns short once it has an answer or has scanned enough, which ends the read
+// early (ZipFile allowEarlyStop). CrossInk f5be9eb7eb.
+class ContentsDocumentScanner final : public Print {
+ public:
+  bool isContentsDocument() const { return contentsDocument; }
+
+  size_t write(const uint8_t data) override { return write(&data, 1); }
+
+  size_t write(const uint8_t* buffer, const size_t size) override {
+    for (size_t index = 0; index < size; index++) {
+      if (scannedBytes >= kMaxScanBytes || contentsDocument) return index;
+      consume(static_cast<char>(buffer[index]));
+      scannedBytes++;
+    }
+    return size;
+  }
+
+ private:
+  static constexpr size_t kMaxScanBytes = 8 * 1024;
+  static constexpr size_t kMaxTagLength = 192;
+  static constexpr size_t kMaxLabelLength = 64;
+
+  char tag[kMaxTagLength] = {};
+  char label[kMaxLabelLength] = {};
+  size_t tagLength = 0;
+  size_t labelLength = 0;
+  size_t scannedBytes = 0;
+  bool insideTag = false;
+  bool collectingLabel = false;
+  bool contentsDocument = false;
+
+  // `type="toc"` or `epub:type="toc"` anywhere in an (already lower-cased) tag.
+  static bool hasTocTypeAttribute(const char* tag) {
+    for (const char* attr = tag; (attr = std::strstr(attr, "type")) != nullptr; attr += 4) {
+      const char preceding = attr == tag ? ' ' : attr[-1];
+      if (preceding != ' ' && preceding != '\t' && preceding != '\r' && preceding != '\n' && preceding != ':') {
+        continue;
+      }
+      const char* value = attr + 4;
+      while (std::isspace(static_cast<unsigned char>(*value))) value++;
+      if (*value++ != '=') continue;
+      while (std::isspace(static_cast<unsigned char>(*value))) value++;
+      const char quote = *value == '\'' || *value == '"' ? *value++ : '\0';
+      if (std::strncmp(value, "toc", 3) != 0) continue;
+      const char terminator = value[3];
+      if ((quote && terminator == quote) ||
+          (!quote && (terminator == '\0' || std::isspace(static_cast<unsigned char>(terminator))))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void clearLabel() {
+    labelLength = 0;
+    label[0] = '\0';
+  }
+
+  void appendLabel(const char c) {
+    if (labelLength + 1 >= kMaxLabelLength) return;
+    const unsigned char byte = static_cast<unsigned char>(c);
+    if (std::isspace(byte)) {
+      if (labelLength == 0 || label[labelLength - 1] == ' ') return;
+      label[labelLength++] = ' ';
+    } else {
+      label[labelLength++] = static_cast<char>(std::tolower(byte));
+    }
+    label[labelLength] = '\0';
+  }
+
+  void finishTag() {
+    tag[tagLength] = '\0';
+    const char* name = tag;
+    while (*name == ' ' || *name == '\t' || *name == '\r' || *name == '\n') name++;
+    const bool closing = *name == '/';
+    if (closing) name++;
+    const bool title = std::strncmp(name, "title", 5) == 0 && (name[5] == '\0' || std::isspace(name[5]));
+    const bool heading =
+        name[0] == 'h' && (name[1] == '1' || name[1] == '2') && (name[2] == '\0' || std::isspace(name[2]));
+
+    if (!closing && (std::strstr(name, "doc-toc") || hasTocTypeAttribute(name))) {
+      contentsDocument = true;
+    }
+    if (!closing && (title || heading)) {
+      collectingLabel = true;
+      clearLabel();
+    } else if (closing && (title || heading)) {
+      while (labelLength > 0 && label[labelLength - 1] == ' ') label[--labelLength] = '\0';
+      if (std::strcmp(label, "contents") == 0 || std::strcmp(label, "table of contents") == 0) {
+        contentsDocument = true;
+      }
+      collectingLabel = false;
+    }
+  }
+
+  void consume(const char c) {
+    if (insideTag) {
+      if (c == '>') {
+        finishTag();
+        tagLength = 0;
+        insideTag = false;
+      } else if (tagLength + 1 < kMaxTagLength) {
+        tag[tagLength++] = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      }
+      return;
+    }
+    if (c == '<') {
+      insideTag = true;
+      tagLength = 0;
+    } else if (collectingLabel) {
+      appendLabel(c);
+    }
+  }
+};
 
 }  // namespace
 
@@ -1187,7 +1308,8 @@ uint8_t* Epub::readItemContentsToBytes(const std::string& itemHref, size_t* size
   return content;
 }
 
-bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, const size_t chunkSize) const {
+bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, const size_t chunkSize,
+                                    const bool allowEarlyStop) const {
   if (itemHref.empty()) {
     LOG_DBG("EBP", "Failed to read item, empty href");
     return false;
@@ -1197,7 +1319,8 @@ bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, con
   ZipFile zip(filepath);
   primeZip(zip);
   ZipFile::FileStatSlim stat = {};
-  const bool ok = lookupItemStat(zip, path, &stat) && zip.readFileToStream(stat, path.c_str(), out, chunkSize);
+  const bool ok =
+      lookupItemStat(zip, path, &stat) && zip.readFileToStream(stat, path.c_str(), out, chunkSize, allowEarlyStop);
   adoptZipDetails(zip);
   return ok;
 }
@@ -1234,7 +1357,8 @@ bool Epub::getSpineItemStat(const int spineIndex, ZipFile::FileStatSlim* out) co
   return ok;
 }
 
-bool Epub::readSpineItemContentsToStream(const int spineIndex, Print& out, const size_t chunkSize) const {
+bool Epub::readSpineItemContentsToStream(const int spineIndex, Print& out, const size_t chunkSize,
+                                         const bool allowEarlyStop) const {
   if (!bookMetadataCache || !bookMetadataCache->isLoaded() || spineIndex < 0 ||
       spineIndex >= bookMetadataCache->getSpineCount()) {
     LOG_ERR("EBP", "readSpineItemContentsToStream: spine %d unavailable", spineIndex);
@@ -1248,17 +1372,37 @@ bool Epub::readSpineItemContentsToStream(const int spineIndex, Print& out, const
   if (spine.zipLocalHeaderOffset != 0) {
     const ZipFile::FileStatSlim stat = {spine.zipMethod, spine.zipCompressedSize, spine.zipUncompressedSize,
                                         spine.zipLocalHeaderOffset};
-    ok = zip.readFileToStream(stat, path.c_str(), out, chunkSize);
+    ok = zip.readFileToStream(stat, path.c_str(), out, chunkSize, allowEarlyStop);
     // A stat the archive no longer matches (the book replaced in place under the same name)
     // fails the local-header name check before a byte is written: look the entry up instead.
     if (!ok) LOG_ERR("EBP", "Stored ZIP stat for spine %d is stale; looking %s up by name", spineIndex, path.c_str());
   }
   if (!ok) {
     ZipFile::FileStatSlim stat = {};
-    ok = lookupItemStat(zip, path, &stat) && zip.readFileToStream(stat, path.c_str(), out, chunkSize);
+    ok = lookupItemStat(zip, path, &stat) && zip.readFileToStream(stat, path.c_str(), out, chunkSize, allowEarlyStop);
   }
   adoptZipDetails(zip);
   return ok;
+}
+
+bool Epub::isNavigationDocumentSpine(const int spineIndex, bool* const scanSucceeded) const {
+  if (scanSucceeded) *scanSucceeded = false;
+  if (spineIndex < 0 || spineIndex >= getSpineItemsCount()) {
+    return false;
+  }
+  // tocNavItem is only known while the book is being indexed (the OPF is not re-read on a
+  // cache hit), so the content scan below is the usual path.
+  if (!tocNavItem.empty() && getSpineItem(spineIndex).href == tocNavItem) {
+    if (scanSucceeded) *scanSucceeded = true;
+    return true;
+  }
+
+  ContentsDocumentScanner scanner;
+  if (!readSpineItemContentsToStream(spineIndex, scanner, 512, /*allowEarlyStop=*/true)) {
+    return false;
+  }
+  if (scanSucceeded) *scanSucceeded = true;
+  return scanner.isContentsDocument();
 }
 
 int Epub::getSpineItemsCount() const {

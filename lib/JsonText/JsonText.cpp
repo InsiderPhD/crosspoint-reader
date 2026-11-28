@@ -20,6 +20,42 @@ DeserializationError JsonText::parseInPlace(JsonDocument& doc, char* text, const
   return deserializeJson(doc, text, length, filter);
 }
 
+namespace {
+// What deserializeJson() needs of a source: read() one byte (-1 at the end) and readBytes().
+// Refilled from the caller's function in 128-byte fragments.
+struct FragmentReader {
+  JsonText::ReadFn readFn;
+  void* ctx;
+  char buffer[128];
+  size_t offset = 0;
+  size_t size = 0;
+
+  int read() {
+    if (offset == size) {
+      size = readFn(ctx, buffer, sizeof(buffer));
+      offset = 0;
+      if (size == 0) return -1;
+    }
+    return static_cast<unsigned char>(buffer[offset++]);
+  }
+  size_t readBytes(char* out, const size_t count) {
+    size_t copied = 0;
+    for (; copied < count; ++copied) {
+      const int value = read();
+      if (value < 0) break;
+      out[copied] = static_cast<char>(value);
+    }
+    return copied;
+  }
+};
+}  // namespace
+
+DeserializationError JsonText::parseStream(JsonDocument& doc, const ReadFn read, void* ctx,
+                                           const NestingLimit nesting) {
+  FragmentReader reader{read, ctx};
+  return deserializeJson(doc, reader, nesting);
+}
+
 size_t JsonText::measure(const JsonVariantConst value) { return measureJson(value); }
 
 // Measured, then written into the string's own buffer by the char-buffer writer below, rather than

@@ -22,7 +22,14 @@ bool resolveContentOffsets(GfxRenderer& renderer, const Epub& epub);
 // book (the reader keeps it loaded); otherwise loads it with title/author for
 // the file header and unloads it before returning.
 // On the C3, run it inside a TlsFramebufferBorrow: the TLS session needs the
-// framebuffer to leave room for the response buffer.
+// framebuffer to leave room for the request buffer and the parsed replies.
 bool run(const std::string& bookPath, const std::string& title, const std::string& author,
          const std::string& documentHash);
+
+// Why the last run() returned false, for the message shown to the user. LowMemory: a
+// server reply (spooled to the card) did not fit in the heap when parsed, so a retry
+// with more free memory (after a restart, Bluetooth off) can succeed; Other: anything
+// else (server, network, SD, a bad reply). None after a run() that succeeded.
+enum class Failure : uint8_t { None, LowMemory, Other };
+Failure lastFailure();
 }  // namespace clippingSync

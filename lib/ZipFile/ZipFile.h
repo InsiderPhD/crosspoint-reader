@@ -122,12 +122,15 @@ class ZipFile {
   // Due to the memory required to run each of these, it is recommended to not preopen the zip file for multiple
   // These functions will open and close the zip as needed
   uint8_t* readFileToMemory(const char* filename, size_t* size = nullptr, bool trailingNullByte = false);
-  bool readFileToStream(const char* filename, Print& out, size_t chunkSize);
+  // allowEarlyStop: a sink that accepts fewer bytes than offered ends the read as a success
+  // (a scanner that has seen enough) instead of an error.
+  bool readFileToStream(const char* filename, Print& out, size_t chunkSize, bool allowEarlyStop = false);
   // The same, from a stat already in hand (no directory walk). `expectedName` is checked against
   // the local header's name so a stale stat fails instead of extracting the wrong entry.
   uint8_t* readFileToMemory(const FileStatSlim& stat, const char* expectedName, size_t* size = nullptr,
                             bool trailingNullByte = false);
-  bool readFileToStream(const FileStatSlim& stat, const char* expectedName, Print& out, size_t chunkSize);
+  bool readFileToStream(const FileStatSlim& stat, const char* expectedName, Print& out, size_t chunkSize,
+                        bool allowEarlyStop = false);
 
   // EOCD details: every instance re-runs the backward EOCD search on first use, so a caller that
   // constructs many short-lived instances over one archive (Epub, per item read) harvests

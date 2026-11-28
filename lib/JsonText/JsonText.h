@@ -67,6 +67,14 @@ inline DeserializationError parseInPlace(JsonDocument& doc, char* text, const Fi
   return parseInPlace(doc, text, text != nullptr ? std::strlen(text) : 0, filter);
 }
 
+// Read in pieces from a source that is not in memory (a response spooled to the card): `read`
+// fills up to `size` bytes of `out` and returns how many, 0 at the end. The document copies every
+// string it keeps, as parse() does. The reader takes the source 128 bytes at a time, so the source
+// is called once per fragment, not once per byte. A plain function and a context, not a
+// std::function, and one instantiation of ArduinoJson's stream parser for the whole firmware.
+using ReadFn = size_t (*)(void* ctx, char* out, size_t size);
+DeserializationError parseStream(JsonDocument& doc, ReadFn read, void* ctx, NestingLimit nesting = NestingLimit());
+
 // ---- Writing: what serializeJson() and measureJson() give for the same value. ----
 
 // The bytes write() gives for `value`, without writing them.

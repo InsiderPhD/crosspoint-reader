@@ -602,17 +602,17 @@ uint8_t* ZipFile::readFileToMemory(const FileStatSlim& fileStat, const char* exp
   return data;
 }
 
-bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t chunkSize) {
+bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t chunkSize, const bool allowEarlyStop) {
   const ScopedOpenClose zip{*this};
   if (!zip) return false;
 
   FileStatSlim fileStat = {};
   if (!loadFileStatSlim(filename, &fileStat)) return false;
-  return readFileToStream(fileStat, nullptr, out, chunkSize);
+  return readFileToStream(fileStat, nullptr, out, chunkSize, allowEarlyStop);
 }
 
 bool ZipFile::readFileToStream(const FileStatSlim& fileStat, const char* expectedName, Print& out,
-                               const size_t chunkSize) {
+                               const size_t chunkSize, const bool allowEarlyStop) {
   const ScopedOpenClose zip{*this};
   if (!zip) return false;
 
@@ -644,8 +644,9 @@ bool ZipFile::readFileToStream(const FileStatSlim& fileStat, const char* expecte
       const size_t dataRead = static_cast<size_t>(result);
 
       if (out.write(buffer, dataRead) != dataRead) {
-        LOG_ERR("ZIP", "Failed to write all output bytes to stream");
         free(buffer);
+        if (allowEarlyStop) return true;
+        LOG_ERR("ZIP", "Failed to write all output bytes to stream");
         return false;
       }
       remaining -= dataRead;
@@ -699,7 +700,11 @@ bool ZipFile::readFileToStream(const FileStatSlim& fileStat, const char* expecte
 
       if (produced > 0) {
         if (out.write(outputBuffer, produced) != produced) {
-          LOG_ERR("ZIP", "Failed to write all output bytes to stream");
+          if (allowEarlyStop) {
+            success = true;
+          } else {
+            LOG_ERR("ZIP", "Failed to write all output bytes to stream");
+          }
           break;
         }
       }

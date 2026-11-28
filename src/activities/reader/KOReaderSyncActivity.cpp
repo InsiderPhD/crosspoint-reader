@@ -36,6 +36,13 @@ void syncTimeWithNTP() {
   // render a sensible header date instead of falling back through readingDays.
   WifiTimeSync::attemptIfStale();
 }
+
+// The line shown for a failed clipping sync: a reply the heap could not hold is
+// worth naming, as it is the one failure a retry with more memory can fix.
+const char* clippingFailureText() {
+  return clippingSync::lastFailure() == clippingSync::Failure::LowMemory ? tr(STR_CLIPPING_SYNC_LOW_MEMORY)
+                                                                         : tr(STR_CLIPPING_SYNC_FAILED);
+}
 }  // namespace
 
 void KOReaderSyncActivity::onWifiSelectionComplete(const bool success) {
@@ -368,7 +375,7 @@ void KOReaderSyncActivity::render(RenderLock&&) {
     // Show comparison
     renderer.drawCenteredText(UI_10_FONT_ID, 120, tr(STR_PROGRESS_FOUND), true, EpdFontFamily::BOLD);
     if (clippingsFailed) {
-      renderer.drawCenteredText(SMALL_FONT_ID, 140, tr(STR_CLIPPING_SYNC_FAILED), true);
+      renderer.drawCenteredText(SMALL_FONT_ID, 140, clippingFailureText(), true);
     }
 
     // Get chapter names from TOC
@@ -446,7 +453,7 @@ void KOReaderSyncActivity::render(RenderLock&&) {
     char fullMessage[256];
     snprintf(fullMessage, sizeof(fullMessage), "%s%s%s",
              state == ALREADY_SYNCED ? tr(STR_ALREADY_SYNCED) : tr(STR_UPLOAD_SUCCESS), clippingsFailed ? "\n\n" : "",
-             clippingsFailed ? tr(STR_CLIPPING_SYNC_FAILED) : "");
+             clippingsFailed ? clippingFailureText() : "");
     UITheme::drawSyncProgressPopup(renderer, tr(STR_KOREADER_SYNC), fullMessage);
 
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");

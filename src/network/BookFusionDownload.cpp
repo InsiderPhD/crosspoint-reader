@@ -20,6 +20,7 @@
 #include "RecentBooksStore.h"
 #include "activities/RenderLock.h"
 #include "activities/home/LibraryActivity.h"
+#include "activities/reader/EpubReaderUtils.h"
 #include "activities/reader/TlsFramebufferBorrow.h"
 #include "network/BookFusionCoverCache.h"
 #include "util/StringUtils.h"
@@ -121,18 +122,10 @@ void syncRemotePosition(const BookFusionBook& book, const std::string& filename,
   const int spineCount = epub.getSpineItemsCount();
   if (remotePos.chapterIndex < 0 || remotePos.chapterIndex >= spineCount) return;
 
-  // progress.bin format (EpubReaderActivity.cpp:111-128):
-  //   [0..1] spineIndex (LE uint16)
-  //   [2..3] pageNumber (LE uint16)  — 0 = start of chapter; the per-chapter
-  //                                    page count isn't known until the
-  //                                    reader renders the spine item.
-  FsFile progressFile;
-  if (!Storage.openFileForWrite("BFB", epub.getCachePath() + "/progress.bin", progressFile)) return;
-  const uint16_t spineIndex = static_cast<uint16_t>(remotePos.chapterIndex);
-  uint8_t data[4] = {static_cast<uint8_t>(spineIndex & 0xFF), static_cast<uint8_t>((spineIndex >> 8) & 0xFF), 0, 0};
-  progressFile.write(data, sizeof(data));
-  progressFile.flush();
-  progressFile.close();
+  // Page 0 = start of chapter, page count 0 = not known: the per-chapter page
+  // count isn't known until the reader renders the spine item. Through the
+  // two-slot writer so the position lands in the slot the reader will read.
+  if (!EpubReaderUtils::writeProgress(epub, remotePos.chapterIndex, 0, 0, "BFB")) return;
   if (remotePos.updatedAt[0] != '\0') {
     BookFusionBookIdStore::saveLastSyncAt(filename.c_str(), remotePos.updatedAt);
   }

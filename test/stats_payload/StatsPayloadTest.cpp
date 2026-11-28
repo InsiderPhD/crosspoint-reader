@@ -119,7 +119,15 @@ int main() {
   overSpan.seconds = 601;
   check(!sessions.add(overSpan), "active time over the wall span refused");
   check(sessions.finish() && sessions.count() == 1, "session batch closes with one item");
-  check(contains(out, "\"utc_offset_minutes\":-300}]}"), "session offset and closing");
+  check(contains(out, "\"utc_offset_minutes\":-300,\"start_progress_permille\":null,\"end_progress_permille\":null}]}"),
+        "session offset, unknown positions and closing");
+  SessionBatch positioned(out, sizeof(out));
+  Session p = s;
+  p.startProgressPermille = 125;
+  p.endProgressPermille = 1000;
+  check(positioned.begin("katiepoint-0123456789abcdef") && positioned.add(p) && positioned.finish(),
+        "session with positions accepted");
+  check(contains(out, "\"start_progress_permille\":125,\"end_progress_permille\":1000}"), "session positions");
 
   if (failures == 0) std::printf("stats_payload: all checks passed\n");
   return failures == 0 ? 0 : 1;

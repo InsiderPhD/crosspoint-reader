@@ -490,6 +490,32 @@ counts from 2000-01-01, 10 957 days after ours. A newer CrossInk format is left 
   (0-100, book progress when the session ended). Absent on sessions logged before it was
   recorded; no format version bump, older firmware ignores the key.
 
+## CrossPoint Sync session outbox: `/.crosspoint/kosync_sessions.jsonl`
+
+The reading-session journal for `PUT /api/v1/stats/sessions` (`src/sync/SessionJournal.cpp`):
+one JSON object per line, appended when a counted session ends while Sync Reading Stats is on
+and the server is CrossPoint/Other, drained by the next Sync Books (20 sessions per request, a
+line removed only once the server names its id in `accepted_session_ids`). Capped at 48 KB;
+a full outbox stops recording rather than growing. There is no version byte: a line is
+self-describing and a key a reader does not know is ignored, a key it does not find reads as
+unknown.
+
+| Key   | Value                                                                         |
+| ----- | ----------------------------------------------------------------------------- |
+| `id`  | `s<start epoch>-<first 8 hex of md5(path)>`, stable across upload retries     |
+| `path`| the book's card path; the document id is derived at upload time               |
+| `s`   | UTC start, Unix seconds                                                       |
+| `e`   | UTC end, Unix seconds                                                         |
+| `sec` | active reading seconds (>= 10, <= `e - s`)                                    |
+| `tz`  | signed local UTC offset at `e`, minutes                                       |
+| `sp`  | book progress at the session's first reading interval, permille 0-1000 (optional) |
+| `ep`  | book progress at the session's last reading interval, permille 0-1000 (optional)  |
+
+`sp` / `ep` go up as `start_progress_permille` / `end_progress_permille` (CrossInk
+d9b7322535's field names), as integers or JSON `null` when the line has no value. The
+reader keeps whole percents, so these are always multiples of 10 here; the end may precede
+the start when reading backwards. Lines written before the two keys existed upload as `null`.
+
 ## Library index: `/.crosspoint/library.clx`
 
 The `CLX1` index behind the Library screen and the Tags / Authors / Series browser when
@@ -703,6 +729,39 @@ Same name, value and range on both sides: `hideBatteryPercentage`, `fadingFix`, 
 Importing an upstream file sets `readerActionsMigrated`, so the legacy reader-action migration
 does not overwrite the translated actions. Everything else is KatiePoint-only or upstream-only and
 is not translated.
+
+## EPUB `progress.bin` and its alternating save slot `progress.bin.bak`
+
+The reading position of an EPUB (`epub_<hash>/progress.bin`) uses two slots, `progress.bin`
+and `progress.bin.bak`, written in turn (`src/activities/reader/ProgressRecord.h`,
+`EpubReaderUtils.cpp`; CrossInk 2c0d70567e, byte-identical). A save overwrites the OLDER slot
+in place, without truncating it (truncate-and-rewrite frees the cluster in both FAT copies and
+allocates it again; the in-place write costs one data sector plus the directory entry). The
+newest valid sequence wins on read. A torn write fails its CRC and the other slot, one save
+older, is read instead. Unchanged progress is not written; the reader's save debounce stays.
+
+Each record is 20 bytes, little-endian:
+
+| Offset | Bytes | Value |
+| ------ | ----- | ----- |
+| 0 | 2 | Spine index |
+| 2 | 2 | Page number |
+| 4 | 2 | Page count under the layout the position was saved with (0 = not known) |
+| 6 | 4 | Visible-text offset, 0 when absent (read, not yet written by this firmware) |
+| 10 | 1 | Marker `0xC5` |
+| 11 | 1 | Flags: bit 0 = visible-text offset present |
+| 12 | 4 | Sequence, compared modulo 2^32 |
+| 16 | 4 | IEEE CRC-32 of bytes 0-15 |
+
+Bytes 0-5 are the legacy 6-byte record, so firmware that predates the slots (Witchhunt,
+upstream CrossPoint, older builds of this fork) reads its position from the first bytes of
+`progress.bin` as before; it only ever sees the primary slot, which can be one save behind.
+Legacy 4-, 6- and 10-byte files remain readable and are treated as the oldest state: the first
+versioned save writes the OTHER slot, so an interrupted first save cannot destroy the only
+legacy copy, and a versioned slot always wins over a legacy one. A position set from outside
+the reader (BookFusion download / refresh, Sync Books, nearby position sync) goes through the
+same writer. Clearing a book's layout cache keeps both slots. TXT and XTC `progress.bin` are
+unchanged (their own 6-byte layouts).
 
 ## Per-book reader settings: `book_settings.bin`
 

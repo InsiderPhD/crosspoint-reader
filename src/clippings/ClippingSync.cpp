@@ -5,6 +5,7 @@
 #include <DevicePolicy.h>
 #include <Epub.h>
 #include <GfxRenderer.h>
+#include <HalStorage.h>
 #include <InflateReader.h>
 #include <JsonText.h>
 #include <KOReaderCredentialStore.h>
@@ -31,34 +32,44 @@
 //     from the clip text in the chapter XHTML instead, before a sync.
 //   * Our store keeps at most CLIPPING_TEXT_MAX bytes of text per clip, so longer
 //     remote text is cut at a UTF-8 boundary instead of rejected.
-//   * Smaller exchange buffer on the C3, see BUFFER_SIZE.
+//   * Replies are spooled to the card and parsed from there (CrossInk
+//     5ba4dce70c), see RESPONSE_PATH; only the request body is built in RAM.
 
 namespace {
-// One item per request/response, reused for both directions. Upstream sizes it
-// for a 4KB clip JSON-escaped (32KB). On the C3 a 32KB block is not available
-// once BLE has run (largest free block ~25KB, see DevicePolicy.h), so use 12KB:
-// our own uploads are <= 512 bytes of text (<= ~4KB escaped), and an ordinary
-// 4KB clip from an upstream device fits. A response that doesn't fit fails the
-// sync with a log line rather than truncating JSON.
-#if CROSSPOINT_TIGHT_HEAP
-constexpr size_t BUFFER_SIZE = 12 * 1024;
-#else
-constexpr size_t BUFFER_SIZE = 32 * 1024;
-#endif
-// Heap left after the buffer for wolfSSL's small temporaries and ArduinoJson.
+// Request bodies are built in RAM: the HTTP client sends a complete body. Our
+// own clips hold at most CLIPPING_TEXT_MAX (512) bytes of text, ~3 KB
+// JSON-escaped, plus the envelope; a deletion is a few dozen bytes.
+constexpr size_t PAYLOAD_SIZE = 4 * 1024;
+// Replies go to the card as they arrive and are parsed from there once the
+// transport is done with them, so no worst-case reply (a 4 KB clip from an
+// upstream device is ~26 KB escaped) has to sit in RAM beside the TLS session.
+// This used to be a 12 KB buffer on the C3 (32 KB elsewhere) that such a clip
+// overflowed, failing the sync on every retry. The spool is bounded so a bad
+// server cannot fill the card, and removed after each reply.
+constexpr char RESPONSE_PATH[] = "/.crosspoint/clippings/sync-reply.tmp";
+constexpr size_t MAX_RESPONSE_BYTES = 4096 * 6 + 2048;
+// Heap left after the buffer for wolfSSL's small temporaries and the parsed
+// reply (ArduinoJson copies the one item's strings out of the spool).
 constexpr uint32_t MIN_FREE_AFTER_BUFFER = 20000;
 constexpr uint32_t HTTP_TIMEOUT_MS = 15000;
 constexpr unsigned SYNC_VERSION = 2;
+
+clippingSync::Failure lastFailureValue = clippingSync::Failure::None;
+
+size_t readSpool(void* ctx, char* out, const size_t size) {
+  const int n = static_cast<FsFile*>(ctx)->read(out, size);
+  return n > 0 ? static_cast<size_t>(n) : 0;
+}
 
 bool request(freeink::SecureHttpClient& http, const std::string& url, char* buffer, JsonDocument& doc,
              const bool upload = false) {
   size_t payloadSize = 0;
   if (upload) {
-    if (doc.overflowed() || JsonText::measure(doc) >= BUFFER_SIZE) {
+    if (doc.overflowed() || JsonText::measure(doc) >= PAYLOAD_SIZE) {
       LOG_ERR("CLIP", "Clipping request exceeds buffer");
       return false;
     }
-    payloadSize = JsonText::write(doc, buffer, BUFFER_SIZE);
+    payloadSize = JsonText::write(doc, buffer, PAYLOAD_SIZE);
   }
   doc.clear();
   if (!http.begin(url)) {
@@ -68,27 +79,51 @@ bool request(freeink::SecureHttpClient& http, const std::string& url, char* buff
   http.addHeader("x-auth-user", KOREADER_STORE.getUsername());
   http.addHeader("x-auth-key", KOREADER_STORE.getMd5Password());
   http.addHeader("Content-Type", "application/json");
-  size_t received = 0;
-  const int status = http.sendRequest(upload ? "PUT" : "GET", reinterpret_cast<const uint8_t*>(buffer), payloadSize,
-                                      [&](const uint8_t* data, const size_t length) {
-                                        if (length >= BUFFER_SIZE - received) {
-                                          LOG_ERR("CLIP", "Clipping response exceeds %u-byte buffer",
-                                                  static_cast<unsigned>(BUFFER_SIZE));
-                                          return false;
-                                        }
-                                        memcpy(buffer + received, data, length);
-                                        received += length;
-                                        return true;
-                                      });
-  if (status != 200 || !http.responseComplete()) {
-    LOG_ERR("CLIP", "Clipping sync HTTP %d (complete=%d)", status, http.responseComplete());
+
+  // A fresh spool each time; a reply left by an interrupted sync must not be read back.
+  Storage.remove(RESPONSE_PATH);
+  FsFile spool;
+  if (!Storage.openFileForWrite("CLIP", RESPONSE_PATH, spool)) {
+    LOG_ERR("CLIP", "Cannot open the clipping reply spool");
     return false;
   }
-  buffer[received] = '\0';
-  // Mutable input lets ArduinoJson reference the response buffer without duplicating text.
-  const auto error = JsonText::parseInPlace(doc, buffer, received, DeserializationOption::NestingLimit(4));
+  size_t received = 0;
+  bool stored = true;
+  const int status = http.sendRequest(
+      upload ? "PUT" : "GET", reinterpret_cast<const uint8_t*>(buffer), payloadSize,
+      [&](const uint8_t* data, const size_t length) {
+        if (length > MAX_RESPONSE_BYTES - received || spool.write(data, length) != length) {
+          LOG_ERR("CLIP", "Clipping reply over %u bytes or not written", static_cast<unsigned>(MAX_RESPONSE_BYTES));
+          stored = false;
+          return false;
+        }
+        received += length;
+        return true;
+      });
+  const bool closed = spool.close();
+  if (status != 200 || !stored || !closed || !http.responseComplete()) {
+    LOG_ERR("CLIP", "Clipping sync HTTP %d (complete=%d stored=%d)", status, http.responseComplete(), stored);
+    Storage.remove(RESPONSE_PATH);
+    return false;
+  }
+  // Parsed after the transport has released the reply: the document copies the item's
+  // strings, so a reply the heap cannot hold fails here, as NoMemory, and nowhere else.
+  FsFile in;
+  if (!Storage.openFileForRead("CLIP", RESPONSE_PATH, in)) {
+    Storage.remove(RESPONSE_PATH);
+    return false;
+  }
+  const auto error = JsonText::parseStream(doc, readSpool, &in, DeserializationOption::NestingLimit(4));
+  in.close();
+  Storage.remove(RESPONSE_PATH);
   if (error) {
-    LOG_ERR("CLIP", "Invalid clipping response: %s", error.c_str());
+    if (error == DeserializationError::NoMemory) {
+      lastFailureValue = clippingSync::Failure::LowMemory;
+      LOG_ERR("CLIP", "Not enough memory to parse a %u-byte clipping reply (%u free, %u max alloc)",
+              static_cast<unsigned>(received), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+    } else {
+      LOG_ERR("CLIP", "Invalid clipping response: %s", error.c_str());
+    }
     return false;
   }
   if (upload && doc["accepted"].as<int>() != 1) {
@@ -223,16 +258,28 @@ bool clippingSync::run(const std::string& bookPath, const std::string& title, co
                        const std::string& documentHash) {
   // Gate before loading files, allocating buffers, or contacting the server.
   if (!KOREADER_STORE.getSyncClippings()) return true;
+  lastFailureValue = clippingSync::Failure::None;
+  // Any return before the end that request() did not already attribute is "Other".
+  struct FailureNote {
+    bool succeeded = false;
+    ~FailureNote() {
+      if (!succeeded && lastFailureValue == clippingSync::Failure::None)
+        lastFailureValue = clippingSync::Failure::Other;
+    }
+  } note;
   if (!KOREADER_STORE.hasCredentials()) return false;
   UnloadClippings unload;
   if (CLIPPINGS.getBookFilePath() != bookPath) {
     if (!CLIPPINGS.loadForBook(bookPath, title, author, "epub")) return false;
     unload.owned = true;
   }
+  // The reply spool lives beside the clipping files; the store only creates that
+  // folder on its first save, which a book with no local clips has not done.
+  Storage.mkdir("/.crosspoint/clippings");
 
-  // Heap, not stack: BUFFER_SIZE is far over the 256-byte stack budget. Freed
+  // Heap, not stack: PAYLOAD_SIZE is far over the 256-byte stack budget. Freed
   // when run() returns; one allocation per manual sync.
-  auto buffer = makeUniqueNoThrow<char[]>(BUFFER_SIZE);
+  auto buffer = makeUniqueNoThrow<char[]>(PAYLOAD_SIZE);
   auto http = makeUniqueNoThrow<freeink::SecureHttpClient>();
   if (!buffer || !http || ESP.getFreeHeap() < MIN_FREE_AFTER_BUFFER) {
     LOG_ERR("CLIP", "Insufficient heap for clipping sync (%u free, %u max alloc)", (unsigned)ESP.getFreeHeap(),
@@ -296,5 +343,8 @@ bool clippingSync::run(const std::string& bookPath, const std::string& title, co
     }
     cursor = next;
   } while (doc["more"].as<bool>());
+  note.succeeded = true;
   return true;
 }
+
+clippingSync::Failure clippingSync::lastFailure() { return lastFailureValue; }

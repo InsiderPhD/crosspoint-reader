@@ -54,6 +54,11 @@ struct Book {
 
 constexpr size_t MAX_SESSION_BATCH = 20;  // server cap per request
 
+// Book progress of a session's first and last reading interval, in permille
+// (0-1000); UNKNOWN_PROGRESS when the reader could not tell. Sent as JSON null
+// then. CrossInk d9b7322535 field names; an older server ignores them.
+constexpr int16_t UNKNOWN_PROGRESS = -1;
+
 struct Session {
   const char* id = "";        // 1-64 of [A-Za-z0-9_-]
   const char* document = "";  // 32 lowercase hex
@@ -61,6 +66,8 @@ struct Session {
   uint32_t endedAt = 0;
   uint32_t seconds = 0;  // active seconds: >= 10 and <= the wall span
   int32_t utcOffsetMinutes = 0;
+  int16_t startProgressPermille = UNKNOWN_PROGRESS;
+  int16_t endProgressPermille = UNKNOWN_PROGRESS;
 };
 
 // Civil date of a day ordinal (days since 1970-01-01).
