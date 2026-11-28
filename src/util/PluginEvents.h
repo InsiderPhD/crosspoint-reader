@@ -72,12 +72,16 @@ bool readerEventsWanted();
 // reader.exit events (SD appends). Must not run while the render task paints.
 void pollReader();
 
-// Sleep entry, before the sleep screen: queues reader.session (if any) and
-// sleep.enter, then, when a handler that opted into "connect" has something
-// queued, joins the saved network (battery >= 20%, 10s deadline) and drains
-// those events; finally queues reader.exit for the book being left. Never
+// Sleep entry, in two halves so the sleep screen can be painted between them
+// (the WiFi join and delivery take seconds; before the split the device looked
+// hung on the last page). prepareSleep(), while the reader is still on screen,
+// queues reader.session (if any) and sleep.enter. deliverSleepEvents(), once
+// the sleep screen is up, joins the saved network when a handler that opted
+// into "connect" has something queued (battery >= 20%, 10s deadline), drains
+// those events, and finally queues reader.exit for the book being left. Never
 // blocks sleep on the network beyond those bounds.
 void prepareSleep(bool allowNetwork);
+void deliverSleepEvents();
 
 }  // namespace pluginevents
 

@@ -520,6 +520,12 @@ void enterDeepSleep(bool fromTimeout) {
   deepSleepInProgress = true;
   activityManager.goToSleep(fromTimeout);
 
+#if CROSSPOINT_SD_PLUGINS
+  // The sleep screen is up: now the bounded WiFi join and event delivery that
+  // prepareSleep() used to run before it (CrossInk 1e01dbf089).
+  pluginevents::deliverSleepEvents();
+#endif
+
   // Leaving the reader just ended its stats session, which may have queued a
   // background Hardcover push. The sleep screen is up; let the push finish
   // (bounded) rather than cutting power mid-request.

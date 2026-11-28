@@ -706,6 +706,10 @@ void pollReader() {
   shown = now;
 }
 
+namespace {
+bool deliverAfterSleepScreen = false;
+}  // namespace
+
 void prepareSleep(const bool allowNetwork) {
   if (!SETTINGS.pluginsEnabled) return;
   pollReader();  // fold in the page on screen
@@ -719,6 +723,13 @@ void prepareSleep(const bool allowNetwork) {
     emit(Event::SleepEnter, nullptr, 0);
   }
 
+  deliverAfterSleepScreen = allowNetwork;
+}
+
+void deliverSleepEvents() {
+  if (!SETTINGS.pluginsEnabled) return;
+  const bool allowNetwork = deliverAfterSleepScreen;
+  deliverAfterSleepScreen = false;
   if (allowNetwork && wantsConnectAny()) {
     bool ownsWifi = false;
     if (WiFi.status() != WL_CONNECTED && WiFi.getMode() == WIFI_OFF &&
