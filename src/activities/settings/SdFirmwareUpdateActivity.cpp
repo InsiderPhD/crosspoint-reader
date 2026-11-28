@@ -69,7 +69,7 @@ void SdFirmwareUpdateActivity::onPickerResult(const ActivityResult& result) {
 bool SdFirmwareUpdateActivity::validateFirmware() {
   HalFile file;
   if (!Storage.openFileForRead("FW", firmwarePath.c_str(), file) || !file) {
-    errorMessage = tr(STR_FIRMWARE_FILE_OPEN_FAILED);
+    setError(firmware_flash::Result::OPEN_FAIL);
     return false;
   }
   firmwareSize = file.fileSize();
@@ -83,14 +83,14 @@ bool SdFirmwareUpdateActivity::validateFirmware() {
   // Single-slot tables (Picco) return the running app here; see FirmwareFlasher.
   if (!dest || dest == esp_ota_get_running_partition()) {
     LOG_ERR("FW", "no next-update partition available");
-    errorMessage = tr(STR_INVALID_FIRMWARE);
+    setError(firmware_flash::Result::NO_PARTITION);
     return false;
   }
   const size_t partitionLimit = dest->size;
   if (firmwareSize > partitionLimit) {
     LOG_ERR("FW", "firmware (%u bytes) exceeds partition (%u bytes)", static_cast<unsigned>(firmwareSize),
             static_cast<unsigned>(partitionLimit));
-    errorMessage = tr(STR_FIRMWARE_TOO_LARGE);
+    setError(firmware_flash::Result::TOO_LARGE);
     return false;
   }
 
@@ -101,18 +101,42 @@ bool SdFirmwareUpdateActivity::validateFirmware() {
   const auto vr = firmware_flash::validateImageFile(firmwarePath.c_str(), partitionLimit);
   if (vr != firmware_flash::Result::OK) {
     LOG_ERR("FW", "image validation failed: %s", firmware_flash::resultName(vr));
-    if (vr == firmware_flash::Result::TOO_LARGE) {
-      errorMessage = tr(STR_FIRMWARE_TOO_LARGE);
-    } else if (vr == firmware_flash::Result::TOO_SMALL) {
-      errorMessage = tr(STR_FIRMWARE_TOO_SMALL);
-    } else if (firmware_flash::isWrongDevice(vr)) {
-      errorMessage = tr(STR_FIRMWARE_WRONG_DEVICE);
-    } else {
-      errorMessage = tr(STR_INVALID_FIRMWARE);
-    }
+    setError(vr);
     return false;
   }
   return true;
+}
+
+void SdFirmwareUpdateActivity::setError(const firmware_flash::Result result) {
+  errorResult = result;
+  switch (result) {
+    case firmware_flash::Result::OPEN_FAIL:
+      errorMessage = tr(STR_FIRMWARE_FILE_OPEN_FAILED);
+      break;
+    case firmware_flash::Result::TOO_LARGE:
+      errorMessage = tr(STR_FIRMWARE_TOO_LARGE);
+      break;
+    case firmware_flash::Result::TOO_SMALL:
+      errorMessage = tr(STR_FIRMWARE_TOO_SMALL);
+      break;
+    case firmware_flash::Result::BAD_CHIP:
+    case firmware_flash::Result::WRONG_BOARD:
+      errorMessage = tr(STR_FIRMWARE_WRONG_DEVICE);
+      break;
+    case firmware_flash::Result::OOM:
+      errorMessage = tr(STR_MEMORY_ERROR);
+      break;
+    case firmware_flash::Result::ERASE_FAIL:
+    case firmware_flash::Result::WRITE_FAIL:
+    case firmware_flash::Result::OTADATA_FAIL:
+      errorMessage = tr(STR_FIRMWARE_WRITE_FAILED);
+      break;
+    default:
+      // BAD_MAGIC/SEGMENTS/CHECKSUM/SHA/SIZE, NO_PARTITION, READ_FAIL: the
+      // result name drawn under the message tells them apart.
+      errorMessage = tr(STR_INVALID_FIRMWARE);
+      break;
+  }
 }
 
 void SdFirmwareUpdateActivity::promptConfirmation() {
@@ -173,8 +197,7 @@ void SdFirmwareUpdateActivity::performUpdate() {
     LOG_ERR("FW", "flash failed: %s", firmware_flash::resultName(result));
     // A wrong-device result here is the pre-write re-validation catching an
     // image the pre-confirmation pass missed (e.g. the SD card was swapped).
-    errorMessage =
-        firmware_flash::isWrongDevice(result) ? tr(STR_FIRMWARE_WRONG_DEVICE) : tr(STR_FIRMWARE_WRITE_FAILED);
+    setError(result);
     RenderLock lock(*this);
     state = State::FAILED;
     requestUpdate();
@@ -245,8 +268,15 @@ void SdFirmwareUpdateActivity::render(RenderLock&&) {
     renderer.drawCenteredText(UI_10_FONT_ID, top + lineHeight + metrics.verticalSpacing, tr(STR_RESTARTING_HINT));
   } else if (state == State::FAILED) {
     renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_UPDATE_FAILED), true, EpdFontFamily::BOLD);
+    int y = top + lineHeight + metrics.verticalSpacing;
     if (!errorMessage.empty()) {
-      renderer.drawCenteredText(UI_10_FONT_ID, top + lineHeight + metrics.verticalSpacing, errorMessage.c_str());
+      renderer.drawCenteredText(UI_10_FONT_ID, y, errorMessage.c_str());
+      y += lineHeight + metrics.verticalSpacing;
+    }
+    if (errorResult != firmware_flash::Result::OK) {
+      // A stable identifier, deliberately untranslated: a photo of the screen
+      // then carries the same failure reason as the serial log.
+      renderer.drawCenteredText(SMALL_FONT_ID, y, firmware_flash::resultName(errorResult));
     }
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
