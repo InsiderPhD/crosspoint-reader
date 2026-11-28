@@ -26,6 +26,10 @@ bool isValidFileName(std::string_view name);
 // too; prefixes such as "XTCacheArchive" do not match.
 bool isSystemFolderName(const char* name);
 inline bool isSystemFolderName(const String& name) { return isSystemFolderName(name.c_str()); }
+// Root-level folders this firmware owns for fonts, dictionaries and sleep art.
+// Books dropped there are not library books; File Browser still shows them.
+// Any FAT casing. Only meaningful for an entry directly under "/".
+bool isLibraryResourceFolderName(const char* name);
 
 /**
  * Check if the given filename ends with the specified extension (case-insensitive).

@@ -423,6 +423,8 @@ void enumerateBooks(std::vector<std::string>& outPaths) {
       // Information, the stock firmware's XTCache; any FAT casing). Notably
       // this skips .crosspoint itself, which would otherwise be recursed into.
       if (name[0] == '.' || FsHelpers::isSystemFolderName(name)) continue;
+      // Root-level /fonts, /dictionaries, /sleep…: the firmware's own folders, not books.
+      if (file.isDirectory() && dirPath == "/" && FsHelpers::isLibraryResourceFolderName(name)) continue;
 
       std::string fullPath = dirPath;
       if (fullPath.back() != '/') fullPath.push_back('/');

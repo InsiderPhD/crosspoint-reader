@@ -9,6 +9,11 @@
 
 namespace {
 constexpr const char* const SYSTEM_FOLDER_NAMES[] = {"System Volume Information", "XTCache"};
+// /sleep and /sleep-themes (SleepImage.cpp, SleepThemeRenderer.h), /dictionaries
+// (DictionaryRegistry.cpp), /fonts (SD fonts); "plugins" matches CrossInk's
+// layout so a shared card indexes the same way (CrossPoint #4373).
+constexpr const char* const LIBRARY_RESOURCE_FOLDER_NAMES[] = {"fonts", "dictionaries", "plugins", "sleep",
+                                                               "sleep-themes"};
 }  // namespace
 
 namespace FsHelpers {
@@ -169,6 +174,13 @@ bool isSystemFolderName(const char* name) {
       ++system;
     }
     if (!*candidate && !*system) return true;
+  }
+  return false;
+}
+
+bool isLibraryResourceFolderName(const char* name) {
+  for (const char* folder : LIBRARY_RESOURCE_FOLDER_NAMES) {
+    if (strcasecmp(name, folder) == 0) return true;
   }
   return false;
 }

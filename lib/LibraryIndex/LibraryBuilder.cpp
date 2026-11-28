@@ -858,7 +858,9 @@ void walk(WalkState& st, const std::string& path, const int depth) {
     st.nameBuf[0] = '\0';
     entry.getName(st.nameBuf, NAME_BUF_SIZE);
     const bool isDir = entry.isDirectory();
-    const bool skipped = st.nameBuf[0] == '\0' || isHiddenOrSidecar(st.nameBuf);
+    // Root-only: a user's own "Fonts" folder deeper in the tree is a book folder.
+    const bool skipped = st.nameBuf[0] == '\0' || isHiddenOrSidecar(st.nameBuf) ||
+                         (depth == 0 && isDir && FsHelpers::isLibraryResourceFolderName(st.nameBuf));
     // Size and timestamp are only read for entries that will be staged, so
     // the many non-book files on a card cost a name read and nothing else.
     const bool isBook = !isDir && !skipped && isBookName(std::string_view(st.nameBuf));
