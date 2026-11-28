@@ -767,10 +767,18 @@ void EpubReaderActivity::onExit() {
   // On Exit mode: snapshot the position while the book is still loaded, but
   // don't push until after the teardown below — the TLS handshake needs the
   // heap the section and Epub are holding (see ProgressAutoSync.h).
+  // Sync on Sleep (a Sync Server setting, so on its own it covers the
+  // KOReader / CrossPoint Sync provider) is the same push, run after the sleep
+  // screen instead of here (ProgressAutoSync::deferForSleep).
+  const bool sleepExit = activityManager.isSleepInProgress();
+  const bool onExitMode = SETTINGS.autosyncMode == CrossPointSettings::AUTOSYNC_ON_EXIT;
+  const bool syncOnSleep = sleepExit && KOREADER_STORE.getSyncOnSleep();
   std::unique_ptr<ProgressAutoSync::Payload> exitPayload;
-  if (SETTINGS.autosyncMode == CrossPointSettings::AUTOSYNC_ON_EXIT && epub && TimeUtils::wasTimeSyncedThisBoot()) {
+  if ((onExitMode || syncOnSleep) && epub && TimeUtils::wasTimeSyncedThisBoot()) {
     const auto trigger = ProgressAutoSync::providerFor(epub->getPath());
-    if (trigger.provider != ProgressAutoSync::Provider::None) {
+    const bool providerWanted = onExitMode ? trigger.provider != ProgressAutoSync::Provider::None
+                                           : trigger.provider == ProgressAutoSync::Provider::KOReader;
+    if (providerWanted) {
       exitPayload = buildAutosyncPayload(trigger);
       if (exitPayload && !ProgressAutoSync::hasUnsyncedProgress(*exitPayload)) {
         exitPayload.reset();  // nothing new since the last sync
@@ -794,10 +802,12 @@ void EpubReaderActivity::onExit() {
     if (auto* fcm = renderer.getFontCacheManager()) {
       fcm->clearCache();
     }
-    if (ProgressAutoSync::heapAllowsPush()) {
+    if (sleepExit) {
+      // After the sleep screen, with the framebuffer lent to TLS (main.cpp).
+      ProgressAutoSync::deferForSleep(std::move(exitPayload));
+    } else if (ProgressAutoSync::heapAllowsPush()) {
       LOG_INF("PAS", "Autosync on exit: pushing progress");
-      // Blocking by necessity: this is the last point before deep sleep cuts
-      // power, so a detached task would be killed mid-TLS.
+      // Blocking by necessity: nothing else runs after this exit.
       ProgressAutoSync::pushBlocking(*exitPayload);
     }
   }

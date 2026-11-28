@@ -17,6 +17,7 @@
 #include "CrossPointSettings.h"
 #include "TimeUtils.h"
 #include "WifiCredentialStore.h"
+#include "activities/reader/TlsFramebufferBorrow.h"
 #include "util/HardcoverSync.h"
 
 // Implemented in EpubReaderActivity.cpp — shared so the timestamp format stays
@@ -353,6 +354,26 @@ bool pushBlocking(const Payload& payload) {
     sBaselineSpine = payload.spineIndex;
   }
   return pushed;
+}
+
+namespace {
+std::unique_ptr<Payload> sSleepPayload;
+}  // namespace
+
+void deferForSleep(std::unique_ptr<Payload> payload) { sSleepPayload = std::move(payload); }
+
+void pushDeferredForSleep(GfxRenderer& renderer) {
+  if (!sSleepPayload) return;
+  std::unique_ptr<Payload> payload = std::move(sSleepPayload);
+  // The sleep frame is on the panel and saved: the framebuffer is free to hold
+  // the TLS buffers, which is what makes this fit on the C3 boards.
+  TlsFramebufferBorrow borrow(renderer);
+  if (!heapAllowsPush()) {
+    LOG_INF("PAS", "Sync on Sleep skipped: heap");
+    return;
+  }
+  LOG_INF("PAS", "Sync on Sleep: pushing progress");
+  pushBlocking(*payload);
 }
 
 bool hasUnsyncedProgress(const Payload& payload) {

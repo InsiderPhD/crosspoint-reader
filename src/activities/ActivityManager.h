@@ -81,6 +81,9 @@ class ActivityManager {
   void processPendingActions();
 
  public:
+  // True while goToSleep() tears the outgoing activity down: an onExit() that
+  // runs now is the last thing before the sleep screen.
+  bool isSleepInProgress() const { return sleepInProgress; }
   explicit ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput)
       : renderer(renderer), mappedInput(mappedInput), renderingMutex(xSemaphoreCreateMutex()) {
     assert(renderingMutex != nullptr && "Failed to create rendering mutex");

@@ -50,6 +50,7 @@
 #include "platform/UsbSerialJtagHandoff.h"
 #include "util/ButtonNavigator.h"
 #include "util/FrontlightScheduler.h"
+#include "util/ProgressAutoSync.h"
 #if FREEINK_DEVICE_PICCO
 #include <esp_heap_caps.h>
 #include <esp_system.h>
@@ -536,6 +537,11 @@ void enterDeepSleep(bool fromTimeout) {
   if (isSeamless || FREEINK_DEVICE_PICCO) {
     saveSleepFrameBuffer();
   }
+
+  // The reader's exit push when it was deferred for this sleep (Sync on Sleep,
+  // or Autosync "On Exit" ending in a sleep). Lends the framebuffer to TLS, so
+  // it must come after saveSleepFrameBuffer.
+  ProgressAutoSync::pushDeferredForSleep(renderer);
 
   // X3/X4: the only automatic Hardcover push. Lends the framebuffer to TLS, so
   // it must come after saveSleepFrameBuffer. No-op on auto-sync boards, whose

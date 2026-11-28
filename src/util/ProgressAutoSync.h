@@ -7,6 +7,8 @@
 #include <memory>
 #include <string>
 
+class GfxRenderer;
+
 // Silent reading-progress push (BookFusion or KOReader). No popups, no screen
 // ownership — the only sync path the user never sees.
 //
@@ -97,5 +99,14 @@ bool hasUnsyncedProgress(const Payload& payload);
 
 // Drop the cached per-book baseline, provider and armed state. Call on open.
 void resetSessionBaseline();
+
+// Sync on Sleep. The reader's exit push cannot run inside onExit() when the
+// exit is a sleep: the sleep screen has not been painted yet and the device
+// would look hung for the WiFi join and the TLS exchange. The reader hands its
+// payload over here; main.cpp runs it once the sleep frame is on the panel and
+// saved, with the framebuffer lent to TLS (the same slot as the Hardcover push).
+void deferForSleep(std::unique_ptr<Payload> payload);
+// Runs (and drops) the deferred payload, if any. Blocking; never draws.
+void pushDeferredForSleep(GfxRenderer& renderer);
 
 }  // namespace ProgressAutoSync
