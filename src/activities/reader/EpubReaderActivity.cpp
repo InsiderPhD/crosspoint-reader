@@ -606,11 +606,13 @@ void EpubReaderActivity::onEnter() {
   reloadBookmarkCache();
   publisherPageCount = PageList::count(epub->getCachePath());
 
+  bool progressLoaded = false;
   FsFile f;
   if (Storage.openFileForRead("ERS", epub->getCachePath() + "/progress.bin", f)) {
     uint8_t data[6];
     int dataSize = f.read(data, 6);
     if (dataSize == 4 || dataSize == 6) {
+      progressLoaded = true;
       currentSpineIndex = data[0] + (data[1] << 8);
       nextPageNumber = data[2] + (data[3] << 8);
       if (nextPageNumber == UINT16_MAX) {
@@ -634,9 +636,9 @@ void EpubReaderActivity::onEnter() {
     lastSavedProgressSpine = currentSpineIndex;
     lastProgressFlushMs = millis();
   }
-  // We may want a better condition to detect if we are opening for the first time.
-  // This will trigger if the book is re-opened at Chapter 0.
-  if (currentSpineIndex == 0) {
+  // Only a first open follows the text-reference guide; a saved position in
+  // spine 0 (a long preface, a one-chapter book) is intentional (CrossPoint #4472).
+  if (!progressLoaded && currentSpineIndex == 0) {
     int textSpineIndex = epub->getSpineIndexForTextReference();
     if (textSpineIndex != 0) {
       currentSpineIndex = textSpineIndex;

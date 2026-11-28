@@ -678,7 +678,13 @@ void WebDAVHandler::handleCopy(WebServer& s) {
   while (srcFile.available()) {
     esp_task_wdt_reset();
     int bytesRead = srcFile.read(buf, sizeof(buf));
-    if (bytesRead <= 0) break;
+    if (bytesRead <= 0) {
+      // Only a clean EOF is a finished copy; a read error would otherwise
+      // leave a truncated destination that reports success.
+      copyOk = bytesRead == 0;
+      if (!copyOk) LOG_ERR("DAV", "Source read failed during COPY");
+      break;
+    }
     size_t written = dstFile.write(buf, bytesRead);
     if (written != (size_t)bytesRead) {
       copyOk = false;
