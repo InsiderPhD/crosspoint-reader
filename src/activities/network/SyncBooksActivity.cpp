@@ -82,19 +82,16 @@ std::string documentIdFor(const std::string& path) {
              : KOReaderDocumentId::calculate(path);
 }
 
-// progress.bin: spine, page (LE uint16) and, in the 6-byte form, the chapter's
-// page count. A 4-byte file has no count and cannot be mapped to a percentage.
+// The newest progress slot (EpubReaderUtils): spine, page and the chapter's page
+// count. A position without a count (a legacy 4-byte file, one set from outside
+// the reader) cannot be mapped to a percentage.
 bool readSavedProgress(const std::string& cachePath, int& spine, int& page, int& pages) {
-  FsFile f;
-  if (!Storage.openFileForRead("SYNCB", cachePath + "/progress.bin", f)) return false;
-  uint8_t data[6] = {};
-  const int n = f.read(data, sizeof(data));
-  f.close();
-  if (n != 6) return false;
-  spine = data[0] | (data[1] << 8);
-  page = data[2] | (data[3] << 8);
-  pages = data[4] | (data[5] << 8);
-  return pages > 0 && page < pages && page != UINT16_MAX;
+  EpubReaderUtils::Progress saved;
+  if (!EpubReaderUtils::loadProgressPath(cachePath + "/progress.bin", saved, "SYNCB")) return false;
+  spine = saved.spineIndex;
+  page = saved.pageNumber;
+  pages = saved.hasPageCount ? saved.pageCount : 0;
+  return pages > 0 && page < pages;
 }
 
 int64_t nowIfClockValid() {

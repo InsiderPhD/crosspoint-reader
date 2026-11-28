@@ -607,26 +607,17 @@ void EpubReaderActivity::onEnter() {
   publisherPageCount = PageList::count(epub->getCachePath());
 
   bool progressLoaded = false;
-  FsFile f;
-  if (Storage.openFileForRead("ERS", epub->getCachePath() + "/progress.bin", f)) {
-    uint8_t data[6];
-    int dataSize = f.read(data, 6);
-    if (dataSize == 4 || dataSize == 6) {
-      progressLoaded = true;
-      currentSpineIndex = data[0] + (data[1] << 8);
-      nextPageNumber = data[2] + (data[3] << 8);
-      if (nextPageNumber == UINT16_MAX) {
-        // UINT16_MAX is an in-memory navigation sentinel for "open previous
-        // chapter on its last page". It should never be treated as persisted
-        // resume state after sleep or reopen.
-        LOG_DBG("ERS", "Ignoring stale last-page sentinel from progress cache");
-        nextPageNumber = 0;
-      }
-      cachedSpineIndex = currentSpineIndex;
-      LOG_DBG("ERS", "Loaded cache: %d, %d", currentSpineIndex, nextPageNumber);
-    }
-    if (dataSize == 6) {
-      cachedChapterTotalPageCount = data[4] + (data[5] << 8);
+  // The newest of the two progress slots (EpubReaderUtils; legacy 4/6-byte files included).
+  // The UINT16_MAX "open previous chapter on its last page" sentinel is mapped to page 0 there.
+  EpubReaderUtils::Progress savedProgress;
+  if (EpubReaderUtils::loadProgress(*epub, savedProgress)) {
+    progressLoaded = true;
+    currentSpineIndex = savedProgress.spineIndex;
+    nextPageNumber = savedProgress.pageNumber;
+    cachedSpineIndex = currentSpineIndex;
+    LOG_DBG("ERS", "Loaded cache: %d, %d", currentSpineIndex, nextPageNumber);
+    if (savedProgress.hasPageCount) {
+      cachedChapterTotalPageCount = savedProgress.pageCount;
     }
     // Seed the debounce with what is already on disk so the first render of the
     // resumed page doesn't rewrite the identical position.

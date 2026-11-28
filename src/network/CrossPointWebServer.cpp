@@ -1125,7 +1125,10 @@ void dropLayoutCache(const String& bookPath) {
       for (HalFile entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
         char name[128];
         if (entry.getName(name, sizeof(name)) == 0) continue;
-        if (strcmp(name, "progress.bin") == 0 || strcmp(name, ".bookfusion-cover") == 0) continue;
+        // Both progress slots (EpubReaderUtils): the newer position may sit in the .bak slot.
+        if (strcmp(name, "progress.bin") == 0 || strcmp(name, "progress.bin.bak") == 0 ||
+            strcmp(name, ".bookfusion-cover") == 0)
+          continue;
         doomed.push_back({name, entry.isDirectory()});
       }
     }

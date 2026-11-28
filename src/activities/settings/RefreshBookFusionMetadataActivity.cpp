@@ -26,6 +26,7 @@
 #include "RecentBooksStore.h"
 #include "activities/home/LibraryScan.h"
 #include "activities/network/WifiSelectionActivity.h"
+#include "activities/reader/EpubReaderUtils.h"
 #include "activities/reader/TlsFramebufferBorrow.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -137,8 +138,9 @@ void RefreshBookFusionMetadataActivity::refreshOneBook(const BookFusionBook& boo
   // book-level position is coarser (chapter granularity) and offline we can't
   // reliably tell whether the remote is ahead of local, so overwriting would
   // risk silently losing local reading progress.
-  const std::string progressPath = epub.getCachePath() + "/progress.bin";
-  if (!Storage.exists(progressPath.c_str())) {
+  // Either progress slot counts as local progress (EpubReaderUtils).
+  EpubReaderUtils::Progress localProgress;
+  if (!EpubReaderUtils::loadProgress(epub, localProgress, "BFR")) {
     BookFusionPosition remotePos{};
     BookFusionSyncClient::Error syncErr;
     {
@@ -156,16 +158,8 @@ void RefreshBookFusionMetadataActivity::refreshOneBook(const BookFusionBook& boo
       if (epub.load(/*buildIfMissing=*/false, /*skipLoadingCss=*/true)) {
         const int spineCount = epub.getSpineItemsCount();
         if (remotePos.chapterIndex >= 0 && remotePos.chapterIndex < spineCount) {
-          FsFile progressFile;
-          if (Storage.openFileForWrite("BFR", progressPath, progressFile)) {
-            // progress.bin format (EpubReaderActivity.cpp): [0..1] spineIndex LE,
-            // [2..3] pageNumber LE (0 = start of chapter).
-            const uint16_t spineIndex = static_cast<uint16_t>(remotePos.chapterIndex);
-            uint8_t data[4] = {static_cast<uint8_t>(spineIndex & 0xFF), static_cast<uint8_t>((spineIndex >> 8) & 0xFF),
-                               0, 0};
-            progressFile.write(data, sizeof(data));
-            progressFile.flush();
-            progressFile.close();
+          // Page 0 = start of chapter, page count 0 = not known yet (two-slot writer).
+          if (EpubReaderUtils::writeProgress(epub, remotePos.chapterIndex, 0, 0, "BFR")) {
             if (remotePos.updatedAt[0] != '\0') {
               BookFusionBookIdStore::saveLastSyncAt(path.c_str(), remotePos.updatedAt);
             }
