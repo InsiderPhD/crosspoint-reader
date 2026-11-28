@@ -207,9 +207,33 @@ inline bool detectAndApplyForceRefresh(const MappedInputManager& input, const Gf
   return true;
 }
 
+// The reader settings that decide how much text a page holds. Seconds per page
+// learned under one layout say little about another, so a change here relearns
+// the pace quickly instead of dragging the old average along for ~15 turns
+// (CrossInk f5c462e37d keeps a per-book layout signature; ours is one global
+// pace, so the signature only speeds the first samples up).
+inline uint32_t readingPaceLayoutSignature() {
+  uint32_t sig = 2166136261u;
+  for (const uint32_t v :
+       {static_cast<uint32_t>(SETTINGS.fontFamily), static_cast<uint32_t>(SETTINGS.fontSize),
+        static_cast<uint32_t>(SETTINGS.lineSpacing), static_cast<uint32_t>(SETTINGS.screenMargin),
+        static_cast<uint32_t>(SETTINGS.orientation), static_cast<uint32_t>(SETTINGS.extraParagraphSpacing)}) {
+    sig = (sig ^ v) * 16777619u;
+  }
+  return sig;
+}
+
 // Called on each user-initiated page turn to update the rolling reading speed estimate.
 // lastTurnMs should be a per-activity member initialised to 0.
 inline void updateReadingSpeed(unsigned long& lastTurnMs) {
+  // Session-local: a boot starts from the persisted average either way.
+  static uint32_t paceLayoutSignature = 0;
+  static uint8_t fastSamplesLeft = 0;
+  const uint32_t signature = readingPaceLayoutSignature();
+  if (signature != paceLayoutSignature) {
+    if (paceLayoutSignature != 0) fastSamplesLeft = 4;  // relearn; the old estimate stays visible meanwhile
+    paceLayoutSignature = signature;
+  }
   const unsigned long now = millis();
   if (lastTurnMs > 0) {
     const unsigned long elapsed = now - lastTurnMs;
@@ -219,9 +243,12 @@ inline void updateReadingSpeed(unsigned long& lastTurnMs) {
       if (SETTINGS.readingSpeedSecondsPerPage == 0) {
         SETTINGS.readingSpeedSecondsPerPage = secsPerPage;
       } else {
-        // Exponential moving average, alpha = 0.15
-        SETTINGS.readingSpeedSecondsPerPage = static_cast<uint16_t>(
-            0.85f * static_cast<float>(SETTINGS.readingSpeedSecondsPerPage) + 0.15f * static_cast<float>(secsPerPage));
+        // Exponential moving average, alpha = 0.15; 0.5 for the first turns after a layout change.
+        const float alpha = fastSamplesLeft > 0 ? 0.5f : 0.15f;
+        if (fastSamplesLeft > 0) fastSamplesLeft--;
+        SETTINGS.readingSpeedSecondsPerPage =
+            static_cast<uint16_t>((1.0f - alpha) * static_cast<float>(SETTINGS.readingSpeedSecondsPerPage) +
+                                  alpha * static_cast<float>(secsPerPage));
       }
     }
   }
