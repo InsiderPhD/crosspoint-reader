@@ -600,7 +600,9 @@ void CrossPointWebServer::handleFetch() {
   bool sdFull = false;
   bool complete = false;
   bool segmentBoundary = false;
-  bool rangeUnsupported = false;
+  // A browser resume (offset > 0) was answered with the whole body: the
+  // segmented transfer became one plain download from byte zero.
+  bool restartedSegmentedFetch = false;
   int status = 0;
   int stalled = 0;
   const unsigned long fetchStartedAt = millis();
@@ -671,17 +673,22 @@ void CrossPointWebServer::handleFetch() {
             firstChunk = false;
             // Range ignored: this body restarts from byte 0, so the file must too.
             if (resuming && http.getStatus() == 200) {
-              if (requestedOffset > 0) {
-                rangeUnsupported = true;
-                return false;
-              }
               file.close();
               if (!Storage.openFileForWrite("PLG", dest, file)) {
                 rewindFailed = true;
                 return false;
               }
+              if (requestedOffset > 0) {
+                // The browser asked for the next segment; handing it another
+                // partial body would make it repeat this one. Finish the whole
+                // response here instead (CrossPoint #4576 via CrossInk fdd5c859e7).
+                segmentLimit = 0;
+                restartedSegmentedFetch = true;
+                LOG_INF("WEB", "Fetch Range ignored at %u; restarting from byte zero", (unsigned)requestedOffset);
+              }
               written = 0;
               attemptStart = 0;
+              nextHeapLog = 0;
             }
           }
           size_t writeLen = len;
@@ -729,7 +736,7 @@ void CrossPointWebServer::handleFetch() {
           keepBrowserAlive();
           return false;  // never aborts; only feeds
         });
-    if (sdFull || rewindFailed || rangeUnsupported) break;
+    if (sdFull || rewindFailed) break;
     if (status < 200 || status >= 300) break;  // http-level failure: resume cannot help
     // A 206's Content-Length covers only the remainder, so anchor at the
     // attempt's starting offset to get the whole-file size.
@@ -739,7 +746,8 @@ void CrossPointWebServer::handleFetch() {
       break;
     }
     if (http.responseComplete()) {
-      complete = true;
+      // An empty full response cannot replace a download that already had data.
+      complete = !restartedSegmentedFetch || written > 0;
       break;
     }
     LOG_ERR("WEB", "Fetch truncated: %u of %u bytes (heap %u, attempt %d): %s", (unsigned)written,
@@ -774,7 +782,7 @@ void CrossPointWebServer::handleFetch() {
   if (!complete && status >= 200 && status < 300) {
     Storage.remove(dest.c_str());
     char msg[96];
-    const char* error = sdFull ? "sd write failed" : rangeUnsupported ? "range unsupported" : "download truncated";
+    const char* error = sdFull ? "sd write failed" : "download truncated";
     // complete:false matters once the heartbeat has committed HTTP 200 chunked:
     // it is the only signal fetchToSd()'s resume loop still sees on this path
     // (it then detects zero progress and throws instead of returning success).
