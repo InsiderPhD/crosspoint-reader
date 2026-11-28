@@ -1318,3 +1318,8 @@ STR_NOTES_2_0_OPDS_BODY: "Save several catalogs, browse OPDS 2 catalogs, read a 
 STR_HOLD_ACTION_LOOKUP_HIGHLIGHT: "Look Up & Highlight"
 STR_TEXT_GRAY16: "16-Level Text (test)"
 STR_ABOUT_FREEINK_SDK: "FreeInk SDK"
+STR_WIFI_TRANSMIT_POWER: "Wi-Fi Transmit Power"
+STR_WIFI_TX_POWER_15: "15 dBm"
+STR_WIFI_TX_POWER_8_5: "8.5 dBm"
+STR_WIFI_TX_POWER_5: "5 dBm"
+STR_WIFI_TX_POWER_2: "2 dBm"

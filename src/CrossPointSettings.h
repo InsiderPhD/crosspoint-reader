@@ -729,6 +729,17 @@ class CrossPointSettings {
   uint8_t paragraphAlignment = JUSTIFIED;
   // Auto-sleep timeout setting (default 10 minutes)
   uint8_t sleepTimeout = SLEEP_10_MIN;
+  // WiFi transmit power ceiling. ESP-IDF's unit is quarter-dBm: 60 = 15 dBm,
+  // 34 = 8.5 dBm, 20 = 5 dBm, 8 = 2 dBm; 0 leaves the driver ceiling alone.
+  // Same rungs as CrossInk.
+  static constexpr uint8_t WIFI_TX_POWER_DEFAULT = 0;
+  static constexpr uint8_t WIFI_TX_POWER_LEVELS[] = {0, 60, 34, 20, 8};
+  static constexpr uint8_t WIFI_TX_POWER_COUNT = sizeof(WIFI_TX_POWER_LEVELS) / sizeof(WIFI_TX_POWER_LEVELS[0]);
+  // Index into WIFI_TX_POWER_LEVELS (0 = the radio's default). Applied by the
+  // esp_wifi_start linker wrap (src/platform/WifiTransmitPower.cpp) on every
+  // WiFi start, so a change takes effect the next time the radio comes up.
+  // Lower power shortens range but trims the transmit current spikes.
+  uint8_t wifiTransmitPower = WIFI_TX_POWER_DEFAULT;
   // E-ink refresh frequency (default 15 pages)
   uint8_t refreshFrequency = REFRESH_15;
   uint8_t hyphenationEnabled = 0;
