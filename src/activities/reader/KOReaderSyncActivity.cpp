@@ -141,13 +141,10 @@ void KOReaderSyncActivity::performSync() {
       framebufferDirty = borrow.active();
     }
     if (!clippingsOk) {
-      {
-        RenderLock lock(*this);
-        state = SYNC_FAILED;
-        statusMessage = tr(STR_CLIPPING_SYNC_FAILED);
-      }
-      requestUpdate(true);
-      return;
+      // Clippings are the optional half of this sync: the reading position is
+      // what the user came for, so carry on and report both at the end.
+      LOG_ERR("KOSync", "Clipping sync failed; continuing with progress sync");
+      clippingsFailed = true;
     }
   }
 
@@ -370,6 +367,9 @@ void KOReaderSyncActivity::render(RenderLock&&) {
 
     // Show comparison
     renderer.drawCenteredText(UI_10_FONT_ID, 120, tr(STR_PROGRESS_FOUND), true, EpdFontFamily::BOLD);
+    if (clippingsFailed) {
+      renderer.drawCenteredText(SMALL_FONT_ID, 140, tr(STR_CLIPPING_SYNC_FAILED), true);
+    }
 
     // Get chapter names from TOC
     const int remoteTocIndex = epub->getTocIndexForSpineIndex(remotePosition.spineIndex);
@@ -443,8 +443,11 @@ void KOReaderSyncActivity::render(RenderLock&&) {
   }
 
   if (state == UPLOAD_COMPLETE || state == ALREADY_SYNCED) {
-    UITheme::drawSyncProgressPopup(renderer, tr(STR_KOREADER_SYNC),
-                                   state == ALREADY_SYNCED ? tr(STR_ALREADY_SYNCED) : tr(STR_UPLOAD_SUCCESS));
+    char fullMessage[256];
+    snprintf(fullMessage, sizeof(fullMessage), "%s%s%s",
+             state == ALREADY_SYNCED ? tr(STR_ALREADY_SYNCED) : tr(STR_UPLOAD_SUCCESS), clippingsFailed ? "\n\n" : "",
+             clippingsFailed ? tr(STR_CLIPPING_SYNC_FAILED) : "");
+    UITheme::drawSyncProgressPopup(renderer, tr(STR_KOREADER_SYNC), fullMessage);
 
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

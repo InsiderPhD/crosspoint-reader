@@ -100,6 +100,9 @@ class KOReaderSyncActivity final : public Activity {
   // The clipping sync lent the framebuffer to TLS (C3), so it holds garbage; the
   // next render must clear it before drawing the status popup over it.
   bool framebufferDirty = false;
+  // The clippings exchange failed; the position sync carried on and the result
+  // screens say so (CrossInk 1a857ed0b7).
+  bool clippingsFailed = false;
 
   void onWifiSelectionComplete(bool success);
   // This activity's own position, with the paragraph and content offset the
