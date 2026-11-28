@@ -25,6 +25,7 @@
 #include "CrossPointSettings.h"
 #include "LibraryScan.h"
 #include "ReadingStatsDetailActivity.h"
+#include "activities/settings/HardcoverBookActivity.h"
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
 #include "components/icons/bookfusion24.h"
@@ -1584,6 +1585,10 @@ void LibraryActivity::dispatchBookAction(BookContextMenu::Action action, const s
     case BookContextMenu::Action::SyncBook:
       SyncBookLauncher::start(path);  // replaces this activity
       return;
+    case BookContextMenu::Action::Hardcover:
+      startActivityForResult(std::make_unique<HardcoverBookActivity>(renderer, mappedInput, path, title),
+                             [this](const ActivityResult&) { requestUpdate(); });
+      break;
     case BookContextMenu::Action::Rename:
       renameFlow.start(
           *this, renderer, mappedInput, path,

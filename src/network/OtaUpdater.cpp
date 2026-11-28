@@ -9,6 +9,7 @@
 #include "FirmwareFlasher.h"
 #include "HttpDownloader.h"
 #include "WifiPowerSaveGuard.h"
+#include "util/AsciiParse.h"
 
 namespace {
 constexpr char latestReleaseUrl[] = "https://api.github.com/repos/InsiderPhD/crosspoint-reader/releases/latest";
@@ -136,13 +137,18 @@ bool OtaUpdater::isUpdateNewer() const {
 
   // Parse "major.minor.patch", tolerating a leading "v" (and any other leading non-digits) and
   // ignoring trailing suffixes like "-rc+hash" / "-slim" / "-<branch>". Release tags omit the
-  // "v" (e.g. "1.5.3") while CROSSPOINT_VERSION carries it ("v1.5.3"); sscanf on the "v" form
-  // fails and, with uninitialised locals, made this comparison non-deterministic. Always zero
-  // the outputs and skip to the first digit so both forms parse the same way.
+  // "v" (e.g. "1.5.3") while CROSSPOINT_VERSION carries it ("v1.5.3"); a "%d.%d.%d" scan of the
+  // "v" form fails and, with uninitialised locals, made this comparison non-deterministic. Always
+  // zero the outputs and skip to the first digit so both forms parse the same way. Hand-parsed
+  // rather than sscanf'd: one sscanf links newlib's whole scanf engine (AsciiParse.h).
   auto parseSemver = [](const char* s, int& major, int& minor, int& patch) {
     major = minor = patch = 0;
     while (*s && (*s < '0' || *s > '9')) ++s;
-    sscanf(s, "%d.%d.%d", &major, &minor, &patch);
+    int fields[3] = {0, 0, 0};
+    ascii_parse::decimalFields(s, '.', fields, 3);  // a short "1.5" leaves patch at 0, as sscanf did
+    major = fields[0];
+    minor = fields[1];
+    patch = fields[2];
   };
 
   int currentMajor, currentMinor, currentPatch;

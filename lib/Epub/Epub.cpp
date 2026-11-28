@@ -9,6 +9,7 @@
 #include <HalStorage.h>
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <PngToBmpConverter.h>
 #include <ZipFile.h>
 
@@ -320,8 +321,21 @@ bool Epub::parseTocNavFile() const {
 void Epub::discoverCssFilesFromZip() {
   const std::string& opfDir = contentBasePath;
   ZipFile zf(filepath);
+  primeZip(zf);
 
-  if (!zf.enumerateFilePaths([&](std::string_view filePath) {
+  // This walk reads the whole central directory anyway: note the package documents a first
+  // open still has to look up by name after it (the NCX or nav, every stylesheet twice: sized
+  // and read, and read again by the CSS pass), so none of those lookups walks the directory.
+  // Heap: ~1.3 KB, freed when load() returns; none if the heap has no room (lookups then walk).
+  if (!knownEntries_) knownEntries_ = makeUniqueNoThrow<ZipFile::KnownEntries>();
+  ZipFile::KnownEntries* const known = knownEntries_.get();
+
+  if (!zf.enumerateEntries([&](std::string_view filePath, const ZipFile::FileStatSlim& stat) {
+        if (known && (filePath == "META-INF/container.xml" || FsHelpers::checkFileExtension(filePath, ".opf") ||
+                      FsHelpers::checkFileExtension(filePath, ".ncx") || FsHelpers::hasCssExtension(filePath))) {
+          known->add(filePath, stat);
+        }
+
         if (!opfDir.empty() && filePath.find(opfDir) != 0) {
           return;
         }
@@ -339,6 +353,37 @@ void Epub::discoverCssFilesFromZip() {
       })) {
     LOG_ERR("EBP", "Failed to enumerate ZIP file paths for CSS discovery");
   }
+  adoptZipDetails(zf);
+}
+
+void Epub::primeZip(ZipFile& zip) const {
+  zip.seedDetails(zipDetails_);
+  zip.seedLookupCursor(zipLookupCursor_);
+  zip.seedKnownEntries(knownEntries_.get());
+}
+
+void Epub::adoptZipDetails(const ZipFile& zip) const {
+  if (zip.lookupCursor() != 0) zipLookupCursor_ = zip.lookupCursor();
+  if (!zipDetails_.isSet && zip.details().isSet) zipDetails_ = zip.details();
+}
+
+bool Epub::lookupItemStat(ZipFile& zip, const std::string& path, ZipFile::FileStatSlim* out) const {
+  if (statMemoValid_ && statMemoPath_ == path) {
+    *out = statMemo_;
+    return true;
+  }
+  if (!zip.getFileStat(path.c_str(), out)) return false;
+  statMemoPath_ = path;
+  statMemo_ = *out;
+  statMemoValid_ = true;
+  return true;
+}
+
+void Epub::forgetMetadataMemos() const {
+  tocForSpineMemoSpine_ = -1;
+  tocForSpineMemoToc_ = -1;
+  tocEntryMemoIndex_ = -1;
+  tocEntryMemo_ = {};
 }
 
 void Epub::parseCssFiles() const {
@@ -451,8 +496,15 @@ bool Epub::hasCache(const std::string& filepath, const std::string& cacheDir, co
 bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   LOG_DBG("EBP", "Loading ePub: %s", filepath.c_str());
 
+  // The package documents noted by the stylesheet discovery serve this load only.
+  struct KnownEntriesScope {
+    std::unique_ptr<ZipFile::KnownEntries>& entries;
+    ~KnownEntriesScope() { entries.reset(); }
+  } knownEntriesScope{knownEntries_};
+
   // Initialize spine/TOC cache
   bookMetadataCache.reset(new BookMetadataCache(cachePath));
+  forgetMetadataMemos();
   // Always create CssParser - needed for inline style parsing even without CSS files
   cssParser.reset(new CssParser(cachePath));
 
@@ -474,6 +526,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
         bookMetadataCache.reset();
         parseCssFiles();
         bookMetadataCache.reset(new BookMetadataCache(cachePath));
+        forgetMetadataMemos();
         if (!bookMetadataCache->load()) {
           LOG_ERR("EBP", "Failed to reload cache after CSS rebuild");
           return false;
@@ -588,6 +641,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
 
   // Reload the cache from disk so it's in the correct state
   bookMetadataCache.reset(new BookMetadataCache(cachePath));
+  forgetMetadataMemos();
   if (!bookMetadataCache->load()) {
     LOG_ERR("EBP", "Failed to reload cache after writing");
     return false;
@@ -1119,7 +1173,12 @@ uint8_t* Epub::readItemContentsToBytes(const std::string& itemHref, size_t* size
 
   const std::string path = FsHelpers::normalisePath(itemHref);
 
-  const auto content = ZipFile(filepath).readFileToMemory(path.c_str(), size, trailingNullByte);
+  ZipFile zip(filepath);
+  primeZip(zip);
+  ZipFile::FileStatSlim stat = {};
+  uint8_t* content = nullptr;
+  if (lookupItemStat(zip, path, &stat)) content = zip.readFileToMemory(stat, path.c_str(), size, trailingNullByte);
+  adoptZipDetails(zip);
   if (!content) {
     LOG_DBG("EBP", "Failed to read item %s", path.c_str());
     return nullptr;
@@ -1135,12 +1194,71 @@ bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, con
   }
 
   const std::string path = FsHelpers::normalisePath(itemHref);
-  return ZipFile(filepath).readFileToStream(path.c_str(), out, chunkSize);
+  ZipFile zip(filepath);
+  primeZip(zip);
+  ZipFile::FileStatSlim stat = {};
+  const bool ok = lookupItemStat(zip, path, &stat) && zip.readFileToStream(stat, path.c_str(), out, chunkSize);
+  adoptZipDetails(zip);
+  return ok;
 }
 
 bool Epub::getItemSize(const std::string& itemHref, size_t* size) const {
   const std::string path = FsHelpers::normalisePath(itemHref);
-  return ZipFile(filepath).getInflatedFileSize(path.c_str(), size);
+  ZipFile zip(filepath);
+  primeZip(zip);
+  ZipFile::FileStatSlim stat = {};
+  const bool ok = lookupItemStat(zip, path, &stat);
+  adoptZipDetails(zip);
+  if (ok) *size = static_cast<size_t>(stat.uncompressedSize);
+  return ok;
+}
+
+bool Epub::getSpineItemStat(const int spineIndex, ZipFile::FileStatSlim* out) const {
+  if (!out || !bookMetadataCache || !bookMetadataCache->isLoaded() || spineIndex < 0 ||
+      spineIndex >= bookMetadataCache->getSpineCount()) {
+    return false;
+  }
+  const BookMetadataCache::SpineEntry spine = bookMetadataCache->getSpineEntry(spineIndex);
+  // A found entry has a non-zero local-header offset: offset 0 is the archive's first local
+  // header, an EPUB's `mimetype` (spec-mandated first, stored), never a chapter, so 0 means
+  // "not found by buildBookBin's walk" here.
+  if (spine.zipLocalHeaderOffset != 0) {
+    *out = {spine.zipMethod, spine.zipCompressedSize, spine.zipUncompressedSize, spine.zipLocalHeaderOffset};
+    return true;
+  }
+  const std::string path = FsHelpers::normalisePath(spine.href);
+  ZipFile zip(filepath);
+  primeZip(zip);
+  const bool ok = lookupItemStat(zip, path, out);
+  adoptZipDetails(zip);
+  return ok;
+}
+
+bool Epub::readSpineItemContentsToStream(const int spineIndex, Print& out, const size_t chunkSize) const {
+  if (!bookMetadataCache || !bookMetadataCache->isLoaded() || spineIndex < 0 ||
+      spineIndex >= bookMetadataCache->getSpineCount()) {
+    LOG_ERR("EBP", "readSpineItemContentsToStream: spine %d unavailable", spineIndex);
+    return false;
+  }
+  const BookMetadataCache::SpineEntry spine = bookMetadataCache->getSpineEntry(spineIndex);
+  const std::string path = FsHelpers::normalisePath(spine.href);
+  ZipFile zip(filepath);
+  primeZip(zip);
+  bool ok = false;
+  if (spine.zipLocalHeaderOffset != 0) {
+    const ZipFile::FileStatSlim stat = {spine.zipMethod, spine.zipCompressedSize, spine.zipUncompressedSize,
+                                        spine.zipLocalHeaderOffset};
+    ok = zip.readFileToStream(stat, path.c_str(), out, chunkSize);
+    // A stat the archive no longer matches (the book replaced in place under the same name)
+    // fails the local-header name check before a byte is written: look the entry up instead.
+    if (!ok) LOG_ERR("EBP", "Stored ZIP stat for spine %d is stale; looking %s up by name", spineIndex, path.c_str());
+  }
+  if (!ok) {
+    ZipFile::FileStatSlim stat = {};
+    ok = lookupItemStat(zip, path, &stat) && zip.readFileToStream(stat, path.c_str(), out, chunkSize);
+  }
+  adoptZipDetails(zip);
+  return ok;
 }
 
 int Epub::getSpineItemsCount() const {
@@ -1190,7 +1308,12 @@ BookMetadataCache::TocEntry Epub::getTocItem(const int tocIndex) const {
     return {};
   }
 
-  return bookMetadataCache->getTocEntry(tocIndex);
+  // The status bar asks for the current chapter's entry on every page render.
+  if (tocEntryMemoIndex_ != tocIndex) {
+    tocEntryMemo_ = bookMetadataCache->getTocEntry(tocIndex);
+    tocEntryMemoIndex_ = tocIndex;
+  }
+  return tocEntryMemo_;
 }
 
 int Epub::getTocItemsCount() const {
@@ -1222,7 +1345,19 @@ int Epub::getSpineIndexForTocIndex(const int tocIndex) const {
   return spineIndex;
 }
 
-int Epub::getTocIndexForSpineIndex(const int spineIndex) const { return getSpineItem(spineIndex).tocIndex; }
+int Epub::getTocIndexForSpineIndex(const int spineIndex) const {
+  // Memoised for the current spine only (the status bar's question, twice a page); an index the
+  // memo cannot answer, or an out-of-range one, takes getSpineItem's path and its fallbacks.
+  if (!bookMetadataCache || !bookMetadataCache->isLoaded() || spineIndex < 0 ||
+      spineIndex >= bookMetadataCache->getSpineCount()) {
+    return getSpineItem(spineIndex).tocIndex;
+  }
+  if (tocForSpineMemoSpine_ != spineIndex) {
+    tocForSpineMemoToc_ = bookMetadataCache->getSpineEntry(spineIndex).tocIndex;
+    tocForSpineMemoSpine_ = spineIndex;
+  }
+  return tocForSpineMemoToc_;
+}
 
 size_t Epub::getBookSize() const {
   if (!bookMetadataCache || !bookMetadataCache->isLoaded() || bookMetadataCache->getSpineCount() == 0) {

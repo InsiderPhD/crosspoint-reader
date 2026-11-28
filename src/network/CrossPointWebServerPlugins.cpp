@@ -10,6 +10,7 @@
 #include <ArduinoJson.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <MD5Builder.h>
 #include <Memory.h>
@@ -54,7 +55,7 @@ bool CrossPointWebServer::readJsonBody(JsonDocument& out) const {
     server->send(400, "application/json", "{\"error\":\"missing body\"}");
     return false;
   }
-  if (deserializeJson(out, server->arg("plain")) != DeserializationError::Ok) {
+  if (JsonText::parse(out, server->arg("plain")) != DeserializationError::Ok) {
     server->send(400, "application/json", "{\"error\":\"bad json\"}");
     return false;
   }
@@ -97,7 +98,7 @@ void CrossPointWebServer::handlePluginList() const {
     std::string manifest;
     if (e.hasManifest && Storage.readFileToString("WEB", e.dir + "/manifest.json", 64 * 1024, manifest)) {
       JsonDocument m;
-      if (deserializeJson(m, manifest) == DeserializationError::Ok) {
+      if (JsonText::parse(m, manifest) == DeserializationError::Ok) {
         if (m["title"].is<const char*>()) obj["title"] = m["title"];
         if (m["mount"].is<const char*>()) obj["mount"] = m["mount"];
       }
@@ -105,7 +106,7 @@ void CrossPointWebServer::handlePluginList() const {
   }
 
   String out;
-  serializeJson(doc, out);
+  JsonText::write(doc, out);
   server->send(200, "application/json", out);
 }
 
@@ -140,14 +141,14 @@ void CrossPointWebServer::handlePluginInstalled() const {
       const std::string path = e.dir + "/" + file;
       if (!Storage.exists(path.c_str()) || !Storage.readFileToString("WEB", path, 16 * 1024, raw)) continue;
       JsonDocument m;
-      if (deserializeJson(m, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) continue;
+      if (JsonText::parse(m, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) continue;
       if (m["title"].is<const char*>()) obj["title"] = m["title"];
       if (m["description"].is<const char*>()) obj["description"] = m["description"];
       if (m["version"].is<const char*>()) obj["version"] = m["version"];
     }
   }
   String out;
-  serializeJson(doc, out);
+  JsonText::write(doc, out);
   server->send(200, "application/json", out);
 }
 
@@ -353,7 +354,7 @@ void CrossPointWebServer::handleRelay() {
     pair.add(h.second);
   }
   String headersJson;
-  serializeJson(headers, headersJson);
+  JsonText::write(headers, headersJson);
 
   // Stream {"status":N,"headers":[...],"body":"<escaped>"} in chunks so peak RAM
   // is one copy of the body, not three. The body is JSON-string escaped on the
@@ -547,7 +548,7 @@ void CrossPointWebServer::handleFetch() {
       resp["total"] = probe.getContentLength();
     }
     String out;
-    serializeJson(resp, out);
+    JsonText::write(resp, out);
     server->send(200, "application/json", out);
     LOG_DBG("WEB", "Fetch probe: status %d, total %u: %s", status,
             (unsigned)(probe.hasContentLength() ? probe.getContentLength() : 0), url.c_str());
@@ -759,7 +760,7 @@ void CrossPointWebServer::handleFetch() {
     resp["complete"] = false;
     if (totalExpected > 0) resp["total"] = totalExpected;
     String out;
-    serializeJson(resp, out);
+    JsonText::write(resp, out);
     const unsigned long fetchElapsed = millis() - fetchStartedAt;
     LOG_INF("WEB", "Fetch timing: %lu ms total, %lu ms in SD writes (%lu%%), %u KB/s overall", fetchElapsed, sdWriteMs,
             fetchElapsed > 0 ? (sdWriteMs * 100 / fetchElapsed) : 0,
@@ -794,7 +795,7 @@ void CrossPointWebServer::handleFetch() {
   resp["complete"] = complete;
   if (totalExpected > 0) resp["total"] = totalExpected;
   String out;
-  serializeJson(resp, out);
+  JsonText::write(resp, out);
   const bool browserConnected = server->client().connected();
   LOG_INF("WEB", "Fetch %s: %u bytes in %lu ms, browser %s: %s", complete ? "complete" : "failed", (unsigned)written,
           millis() - fetchStartedAt, browserConnected ? "connected" : "disconnected", url.c_str());
@@ -873,7 +874,7 @@ void CrossPointWebServer::handlePluginFs() {
   resp["ok"] = (n == dataSize);
   resp["bytes"] = n;
   String out;
-  serializeJson(resp, out);
+  JsonText::write(resp, out);
   server->send(200, "application/json", out);
 }
 
@@ -895,7 +896,7 @@ void CrossPointWebServer::handlePluginJobSubmit() {
   const String plugin = req["plugin"] | "";
   const String action = req["action"] | "";
   std::string args;
-  if (!req["args"].isNull()) serializeJson(req["args"], args);
+  if (!req["args"].isNull()) JsonText::write(req["args"], args);
   // The claim response embeds `action` in a snprintf-built JSON template, so
   // it must be identifier-safe; anything needing escaping is rejected here.
   const auto identifierSafe = [](const String& s) {
@@ -965,7 +966,7 @@ void CrossPointWebServer::handlePluginJobComplete() {
     job.state = (req["ok"] | false) ? JOB_DONE : JOB_ERROR;
     job.updatedAt = millis();
     std::string result;
-    if (!req["result"].isNull()) serializeJson(req["result"], result);
+    if (!req["result"].isNull()) JsonText::write(req["result"], result);
     if (result.size() >= sizeof(job.result)) result = "{\"error\":\"result too large\"}";
     snprintf(job.result, sizeof(job.result), "%s", result.c_str());
     LOG_INF("WEB", "Plugin job %u %s", (unsigned)id, job.state == JOB_DONE ? "done" : "failed");

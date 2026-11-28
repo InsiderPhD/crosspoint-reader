@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 
 #include <string>
@@ -19,7 +20,7 @@ const Value& get() {
   std::string json;
   if (!Storage.exists(PATH) || !Storage.readFileToString("STREAK", PATH, 128, json)) return cache;
   JsonDocument doc;
-  if (deserializeJson(doc, json) != DeserializationError::Ok) return cache;
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) return cache;
   cache.current = doc["current"] | 0u;
   cache.longest = doc["longest"] | 0u;
   cache.anchorOrdinal = doc["anchor"] | 0u;
@@ -43,7 +44,7 @@ bool save(const uint32_t current, const uint32_t longest, const uint32_t anchorO
   doc["longest"] = longest;
   doc["anchor"] = anchorOrdinal;
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   if (!Storage.writeFile(PATH, json)) {
     LOG_ERR("STREAK", "Could not save the combined streak");
     return false;

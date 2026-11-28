@@ -36,18 +36,18 @@
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "activities/Activity.h"
-#include "platform/Gray16Levels.h"
-#include "platform/UsbSerialJtagHandoff.h"
-#include "activities/boot_sleep/SleepGray16.h"
-#include "platform/Gray16TextDemo.h"
 #include "activities/ActivityManager.h"
 #include "activities/RenderLock.h"  // RenderLock::peek() for the BLE auto-restore render gate
+#include "activities/boot_sleep/SleepGray16.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "activities/util/FrontlightPanelActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "images/LoadingIcon.h"
 #include "network/FirmwareFlasher.h"
+#include "platform/Gray16Levels.h"
+#include "platform/Gray16TextDemo.h"
+#include "platform/UsbSerialJtagHandoff.h"
 #include "util/ButtonNavigator.h"
 #include "util/FrontlightScheduler.h"
 #if FREEINK_DEVICE_PICCO
@@ -102,6 +102,16 @@ constexpr uint32_t LOOP_WDT_TIMEOUT_MS = 300000;  // 5 minutes
 #define BOOT_PHASE(tag) ((void)0)
 #endif
 
+// Wake straight into the book without a boot screen (see setup()). Off on the Picco
+// until its always-saved sleep frame and 16-level owed drive have been checked with it.
+#ifndef CROSSPOINT_SILENT_READER_RESUME
+#if FREEINK_DEVICE_PICCO
+#define CROSSPOINT_SILENT_READER_RESUME 0
+#else
+#define CROSSPOINT_SILENT_READER_RESUME 1
+#endif
+#endif
+
 MappedInputManager mappedInputManager(gpio);
 GfxRenderer renderer(display);
 ActivityManager activityManager(renderer, mappedInputManager);
@@ -115,98 +125,30 @@ static volatile bool gBluetoothReaderContext = false;
 
 void ensureSdFontLoaded() { sdFontSystem.ensureLoaded(renderer); }
 
-// Fonts. bookerly_8 is the default MEDIUM reader font so it stays outside
+// Fonts. Bookerly is the only built-in reader family (every other family comes from the SD
+// card, see docs/sd-card-fonts.md); bookerly_10 is the default MEDIUM size so it stays outside
 // OMIT_FONTS (slim build still gets a working reader font).
-EpdFont bookerly8RegularFont(&bookerly_8_regular);
-EpdFont bookerly8BoldFont(&bookerly_8_bold);
-EpdFont bookerly8ItalicFont(&bookerly_8_italic);
-EpdFontFamily bookerly8FontFamily(&bookerly8RegularFont, &bookerly8BoldFont, &bookerly8ItalicFont, &bookerly8BoldFont);
-#ifndef OMIT_FONTS
-EpdFont bookerly6RegularFont(&bookerly_6_regular);
-EpdFont bookerly6BoldFont(&bookerly_6_bold);
-EpdFont bookerly6ItalicFont(&bookerly_6_italic);
-EpdFontFamily bookerly6FontFamily(&bookerly6RegularFont, &bookerly6BoldFont, &bookerly6ItalicFont, &bookerly6BoldFont);
 EpdFont bookerly10RegularFont(&bookerly_10_regular);
 EpdFont bookerly10BoldFont(&bookerly_10_bold);
 EpdFont bookerly10ItalicFont(&bookerly_10_italic);
 EpdFontFamily bookerly10FontFamily(&bookerly10RegularFont, &bookerly10BoldFont, &bookerly10ItalicFont,
                                    &bookerly10BoldFont);
+#ifndef OMIT_FONTS
+EpdFont bookerly8RegularFont(&bookerly_8_regular);
+EpdFont bookerly8BoldFont(&bookerly_8_bold);
+EpdFont bookerly8ItalicFont(&bookerly_8_italic);
+EpdFontFamily bookerly8FontFamily(&bookerly8RegularFont, &bookerly8BoldFont, &bookerly8ItalicFont, &bookerly8BoldFont);
 EpdFont bookerly12RegularFont(&bookerly_12_regular);
 EpdFont bookerly12BoldFont(&bookerly_12_bold);
 EpdFont bookerly12ItalicFont(&bookerly_12_italic);
 EpdFontFamily bookerly12FontFamily(&bookerly12RegularFont, &bookerly12BoldFont, &bookerly12ItalicFont,
                                    &bookerly12BoldFont);
-
-// Inter is the sans-serif reader family, normalised to Bookerly sizes (6/8/10/12). Kept
-// fully separate from the UI's NotoSans (SMALL_FONT) so regenerating reader fonts never
-// touches the UI font.
-EpdFont inter6RegularFont(&inter_6_regular);
-EpdFont inter6BoldFont(&inter_6_bold);
-EpdFont inter6ItalicFont(&inter_6_italic);
-EpdFontFamily inter6FontFamily(&inter6RegularFont, &inter6BoldFont, &inter6ItalicFont, &inter6BoldFont);
-EpdFont inter8RegularFont(&inter_8_regular);
-EpdFont inter8BoldFont(&inter_8_bold);
-EpdFont inter8ItalicFont(&inter_8_italic);
-EpdFontFamily inter8FontFamily(&inter8RegularFont, &inter8BoldFont, &inter8ItalicFont, &inter8BoldFont);
-EpdFont inter10RegularFont(&inter_10_regular);
-EpdFont inter10BoldFont(&inter_10_bold);
-EpdFont inter10ItalicFont(&inter_10_italic);
-EpdFontFamily inter10FontFamily(&inter10RegularFont, &inter10BoldFont, &inter10ItalicFont, &inter10BoldFont);
-EpdFont inter12RegularFont(&inter_12_regular);
-EpdFont inter12BoldFont(&inter_12_bold);
-EpdFont inter12ItalicFont(&inter_12_italic);
-EpdFontFamily inter12FontFamily(&inter12RegularFont, &inter12BoldFont, &inter12ItalicFont, &inter12BoldFont);
-
-EpdFont notosans14RegularFont(&notosans_14_regular);
-EpdFont notosans14BoldFont(&notosans_14_bold);
-EpdFont notosans14ItalicFont(&notosans_14_italic);
-EpdFontFamily notosans14FontFamily(&notosans14RegularFont, &notosans14BoldFont, &notosans14ItalicFont,
-                                   &notosans14BoldFont);
-EpdFont notosans16RegularFont(&notosans_16_regular);
-EpdFont notosans16BoldFont(&notosans_16_bold);
-EpdFont notosans16ItalicFont(&notosans_16_italic);
-EpdFontFamily notosans16FontFamily(&notosans16RegularFont, &notosans16BoldFont, &notosans16ItalicFont,
-                                   &notosans16BoldFont);
-
-EpdFont opendyslexic6RegularFont(&opendyslexic_6_regular);
-EpdFont opendyslexic6BoldFont(&opendyslexic_6_bold);
-EpdFont opendyslexic6ItalicFont(&opendyslexic_6_italic);
-EpdFontFamily opendyslexic6FontFamily(&opendyslexic6RegularFont, &opendyslexic6BoldFont, &opendyslexic6ItalicFont,
-                                      &opendyslexic6BoldFont);
-EpdFont opendyslexic8RegularFont(&opendyslexic_8_regular);
-EpdFont opendyslexic8BoldFont(&opendyslexic_8_bold);
-EpdFont opendyslexic8ItalicFont(&opendyslexic_8_italic);
-EpdFontFamily opendyslexic8FontFamily(&opendyslexic8RegularFont, &opendyslexic8BoldFont, &opendyslexic8ItalicFont,
-                                      &opendyslexic8BoldFont);
-EpdFont opendyslexic10RegularFont(&opendyslexic_10_regular);
-EpdFont opendyslexic10BoldFont(&opendyslexic_10_bold);
-EpdFont opendyslexic10ItalicFont(&opendyslexic_10_italic);
-EpdFontFamily opendyslexic10FontFamily(&opendyslexic10RegularFont, &opendyslexic10BoldFont, &opendyslexic10ItalicFont,
-                                       &opendyslexic10BoldFont);
-EpdFont opendyslexic12RegularFont(&opendyslexic_12_regular);
-EpdFont opendyslexic12BoldFont(&opendyslexic_12_bold);
-EpdFont opendyslexic12ItalicFont(&opendyslexic_12_italic);
-EpdFontFamily opendyslexic12FontFamily(&opendyslexic12RegularFont, &opendyslexic12BoldFont, &opendyslexic12ItalicFont,
-                                       &opendyslexic12BoldFont);
-EpdFont opendyslexic14RegularFont(&opendyslexic_14_regular);
-EpdFont opendyslexic14BoldFont(&opendyslexic_14_bold);
-EpdFont opendyslexic14ItalicFont(&opendyslexic_14_italic);
-EpdFontFamily opendyslexic14FontFamily(&opendyslexic14RegularFont, &opendyslexic14BoldFont, &opendyslexic14ItalicFont,
-                                       &opendyslexic14BoldFont);
+EpdFont bookerly14RegularFont(&bookerly_14_regular);
+EpdFont bookerly14BoldFont(&bookerly_14_bold);
+EpdFont bookerly14ItalicFont(&bookerly_14_italic);
+EpdFontFamily bookerly14FontFamily(&bookerly14RegularFont, &bookerly14BoldFont, &bookerly14ItalicFont,
+                                   &bookerly14BoldFont);
 #endif  // OMIT_FONTS
-
-EpdFont mono6RegularFont(&mono_6_regular);
-EpdFont mono6BoldFont(&mono_6_bold);
-EpdFontFamily mono6FontFamily(&mono6RegularFont, &mono6BoldFont, &mono6RegularFont, &mono6BoldFont);
-EpdFont mono8RegularFont(&mono_8_regular);
-EpdFont mono8BoldFont(&mono_8_bold);
-EpdFontFamily mono8FontFamily(&mono8RegularFont, &mono8BoldFont, &mono8RegularFont, &mono8BoldFont);
-EpdFont mono10RegularFont(&mono_10_regular);
-EpdFont mono10BoldFont(&mono_10_bold);
-EpdFontFamily mono10FontFamily(&mono10RegularFont, &mono10BoldFont, &mono10RegularFont, &mono10BoldFont);
-EpdFont mono12RegularFont(&mono_12_regular);
-EpdFont mono12BoldFont(&mono_12_bold);
-EpdFontFamily mono12FontFamily(&mono12RegularFont, &mono12BoldFont, &mono12RegularFont, &mono12BoldFont);
 
 EpdFont smallFont(&notosans_8_regular);
 EpdFontFamily smallFontFamily(&smallFont);
@@ -319,14 +261,6 @@ void verifyPowerButtonDuration() {
     powerManager.startDeepSleep(gpio);
   }
 }
-void waitForPowerRelease() {
-  gpio.update();
-  while (gpio.isPressed(HalGPIO::BTN_POWER)) {
-    delay(50);
-    gpio.update();
-  }
-}
-
 constexpr char SLEEP_FRAME_FILE[] = "/.crosspoint/sleep_frame.bin";
 
 static void saveSleepFrameBuffer() {
@@ -661,28 +595,12 @@ void setupDisplayAndFonts(bool seamless = false) {
   }
   fontCacheManager.setFontDecompressor(&fontDecompressor);
   renderer.setFontCacheManager(&fontCacheManager);
-  renderer.insertFont(BOOKERLY_8_FONT_ID, bookerly8FontFamily.withPointSize(8));
-#ifndef OMIT_FONTS
-  renderer.insertFont(BOOKERLY_6_FONT_ID, bookerly6FontFamily.withPointSize(6));
   renderer.insertFont(BOOKERLY_10_FONT_ID, bookerly10FontFamily.withPointSize(10));
+#ifndef OMIT_FONTS
+  renderer.insertFont(BOOKERLY_8_FONT_ID, bookerly8FontFamily.withPointSize(8));
   renderer.insertFont(BOOKERLY_12_FONT_ID, bookerly12FontFamily.withPointSize(12));
-
-  renderer.insertFont(INTER_6_FONT_ID, inter6FontFamily.withPointSize(6));
-  renderer.insertFont(INTER_8_FONT_ID, inter8FontFamily.withPointSize(8));
-  renderer.insertFont(INTER_10_FONT_ID, inter10FontFamily.withPointSize(10));
-  renderer.insertFont(INTER_12_FONT_ID, inter12FontFamily.withPointSize(12));
-  renderer.insertFont(NOTOSANS_14_FONT_ID, notosans14FontFamily.withPointSize(14));
-  renderer.insertFont(NOTOSANS_16_FONT_ID, notosans16FontFamily.withPointSize(16));
-  renderer.insertFont(OPENDYSLEXIC_6_FONT_ID, opendyslexic6FontFamily.withPointSize(6));
-  renderer.insertFont(OPENDYSLEXIC_8_FONT_ID, opendyslexic8FontFamily.withPointSize(8));
-  renderer.insertFont(OPENDYSLEXIC_10_FONT_ID, opendyslexic10FontFamily.withPointSize(10));
-  renderer.insertFont(OPENDYSLEXIC_12_FONT_ID, opendyslexic12FontFamily.withPointSize(12));
-  renderer.insertFont(OPENDYSLEXIC_14_FONT_ID, opendyslexic14FontFamily.withPointSize(14));
+  renderer.insertFont(BOOKERLY_14_FONT_ID, bookerly14FontFamily.withPointSize(14));
 #endif  // OMIT_FONTS
-  renderer.insertFont(MONO_6_FONT_ID, mono6FontFamily.withPointSize(6));
-  renderer.insertFont(MONO_8_FONT_ID, mono8FontFamily.withPointSize(8));
-  renderer.insertFont(MONO_10_FONT_ID, mono10FontFamily.withPointSize(10));
-  renderer.insertFont(MONO_12_FONT_ID, mono12FontFamily.withPointSize(12));
   renderer.insertFont(UI_10_FONT_ID, ui10FontFamily);
   renderer.insertFont(UI_12_FONT_ID, ui12FontFamily);
   renderer.insertFont(SMALL_FONT_ID, smallFontFamily);
@@ -977,15 +895,26 @@ void setup() {
 #endif
   // Not on a single-slot partition table (a Picco still on Onyx's stock layout).
   if (firmware_flash::canSelfUpdate() && wakeupReason == HalGPIO::WakeupReason::PowerButton) {
-    // Refresh the cached button state a few times — isPressed() needs ~half a second to settle
-    // after boot per the HalGPIO contract. Use a millis-based deadline so we always wait the full
-    // settle window even if the loop body takes longer than expected on slow boots.
-    const unsigned long settleStart = millis();
-    while (millis() - settleStart < 500) {
+    // This window sits between the wake gesture and the first paint, so every millisecond
+    // here is dead time on a dark screen: the 500 ms it used to spend was ~15% of the time
+    // to the logo, to answer one yes/no question (Witchhunt measured 501 -> 61 ms on the X4).
+    //
+    // The combo itself is read from fresh ADC samples (HalGPIO::isHeldNow), which need no
+    // warm-up. This loop only primes the cache that isPressed() reads, because the "hold
+    // Back at boot to skip resuming the reader" check further down consumes that cache and
+    // nothing calls update() in between. The 5 ms debounce needs two agreeing samples, so a
+    // handful of passes is enough; the half-second was never backed by a HalGPIO contract.
+    const unsigned long primeStart = millis();
+    while (millis() - primeStart < 60) {
       gpio.update();
       delay(10);
     }
-    if (gpio.isPressed(recoveryButton)) {
+#ifdef SIMULATOR
+    const bool recoveryHeld = gpio.isPressed(recoveryButton);
+#else
+    const bool recoveryHeld = gpio.isHeldNow(recoveryButton);
+#endif
+    if (recoveryHeld) {
       recoveryFirmwareMode = true;
       LOG_INF("MAIN", "Recovery firmware mode (%s + POWER held at boot)", recoveryButtonName);
     }
@@ -1008,9 +937,43 @@ void setup() {
   // screen below is measured from where it actually returned.
   phaseStartMs = millis();
 
+  // Where a non-silent boot routes once the screen is up. One predicate, used both for the
+  // boot presentation just below and for the routing further down, so the two cannot disagree.
+  const bool resumeReaderAtBoot = !isSilentReboot && !recoveryFirmwareMode && !HalSystem::isRebootFromPanic() &&
+                                  !APP_STATE.openEpubPath.empty() && APP_STATE.lastSleepFromReader &&
+                                  !mappedInputManager.isPressed(MappedInputManager::Button::Back) &&
+                                  APP_STATE.readerActivityLoadCount == 0;
+  // Waking straight back into the book: paint NOTHING before the page. The panel is bistable,
+  // so it still physically shows the sleep screen, and HalDisplay::begin() has just armed a
+  // full resync (the X3's driver arms its mandatory full syncs on its own). Whichever frame
+  // paints first consumes that expensive sync -- ~2.3 s on the X3 -- and a splash spends it on
+  // a throwaway image and makes the page pay a second refresh on top. Letting the page itself
+  // consume it removes one whole refresh from the wake (Witchhunt: X3 page on panel ~5.2 ->
+  // ~4.7 s, X4 3.9 s instead of 6.8 s with the release wait below also gone). The trade: for
+  // the time the book takes to open there is no on-screen acknowledgement of the wake press.
+  //
+  // Not after a flash (the logo is useful feedback there; the stale state would otherwise
+  // route into the book with no logo), and not on the Picco, which always keeps a sleep frame
+  // for its charge-while-asleep screen and hands a 16-level sleep screen's owed drive back on
+  // its first frame -- its boot path is unchanged until that has been checked on hardware.
+  //
+  // HARDWARE CHECK (X3): Uc8253X3Driver::begin() arms TWO mandatory full syncs, the second
+  // with a conditioning pass. The splash used to take the first and the page the second; now
+  // the page takes the first and the FIRST PAGE TURN after a wake takes the second (a full
+  // sync instead of FAST). Confirm that turn renders cleanly and that the wake-to-page time
+  // drops by a full refresh; if the slow first turn is unacceptable, the SDK must arm one
+  // sync (Witchhunt's does), or build with -DCROSSPOINT_SILENT_READER_RESUME=0.
+  // HARDWARE CHECK (X4 family): the first paint must be a clean full flash, not the page
+  // composited over the sleep screen (that is what the armed resync is for).
+  const bool silentReaderResume =
+      CROSSPOINT_SILENT_READER_RESUME && resumeReaderAtBoot && wakeupReason != HalGPIO::WakeupReason::AfterFlash;
   if (!isSilentReboot) {
     if (APP_STATE.showBootScreen) {
-      activityManager.goToBoot();
+      if (silentReaderResume) {
+        LOG_DBG("MAIN", "Reader resume: no boot screen, the page takes the first refresh");
+      } else {
+        activityManager.goToBoot();
+      }
     } else if (loadSleepFrameBuffer()) {
       // Seamless wake: buffer restored, replace moon icon with loading icon
       const auto pageHeight = renderer.getScreenHeight();
@@ -1067,10 +1030,9 @@ void setup() {
     // through to the sleep-wake "resume reader" logic, which fires on stale
     // openEpubPath + lastSleepFromReader from a prior session.
     activityManager.goHome();
-  } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
-             mappedInputManager.isPressed(MappedInputManager::Button::Back) || APP_STATE.readerActivityLoadCount > 0) {
+  } else if (!resumeReaderAtBoot) {
     // Boot to home screen if no book is open, last sleep was not from reader, back button is held, or reader activity
-    // crashed (indicated by readerActivityLoadCount > 0)
+    // crashed (indicated by readerActivityLoadCount > 0) -- see the predicate above the boot screen.
     activityManager.goHome();
   } else {
     // Clear app state to avoid getting into a boot loop if the epub doesn't load
@@ -1083,10 +1045,16 @@ void setup() {
 
   BOOT_PHASE("routing");
 
-  // Ensure we're not still holding the power button before leaving setup
-  waitForPowerRelease();
+  // The wake press is usually STILL HELD here, and nothing on screen tells the user the
+  // gesture was accepted, so they keep holding "to be sure". setup() used to block on its
+  // release, which charged the user's hold straight to the boot (Witchhunt measured 1.3-3.0 s
+  // of waiting on long-hold wakes). Arm HalGPIO's latch instead: POWER stays hidden from
+  // activities and from loop()'s hold-to-sleep timer until the pin has read released for
+  // 200 ms, so the leftover press, its release and the release bounce reach nobody.
+  // Skipped on a silent reboot: the firmware triggered it, nothing is held.
+  if (!isSilentReboot) gpio.suppressPowerUntilReleased();
   allowSleepAt = millis() + 2000;
-  BOOT_PHASE("power release");
+  BOOT_PHASE("power latch");
 
   // This is boot up to the BOOT SCREEN, not to a usable screen. goToBoot() ran
   // its onEnter() inline (replaceActivity() only defers when there is already a
@@ -1094,8 +1062,11 @@ void setup() {
   // and does not enter until the first loop() pass. Home's cover work, and a
   // resumed book's metadata load and per-spine page scan, all land after this
   // line — see the timings in ReaderActivity::loadEpub and
-  // EpubReaderActivity::buildBookPageCache.
-  LOG_INF("BOOT", "=== setup() complete in %lu ms (boot screen up; first activity still to enter) ===", millis() - t1);
+  // EpubReaderActivity::buildBookPageCache. On a silent reader resume there was
+  // no boot screen, so the reader entered inline above and its load is inside
+  // the "routing" phase.
+  LOG_INF("BOOT", "=== setup() complete in %lu ms (%s) ===", millis() - t1,
+          silentReaderResume ? "reader entered, page pending" : "boot screen up; first activity still to enter");
 
   // Baseline for the heap attribution ladder: framebuffer, fonts, settings and
   // i18n are up, no book, no radios. Every later HeapReport::logBrief tag is
@@ -1214,7 +1185,8 @@ void turn(const String& arg) {
   uint8_t* levels = allocLevels();
   if (!levels) return;
   for (int y = 0; y < H; ++y)
-    for (int x = 0; x < W; x += 2) levels[y * (W / 2) + x / 2] = static_cast<uint8_t>(levelAt(x, y) << 4 | levelAt(x + 1, y));
+    for (int x = 0; x < W; x += 2)
+      levels[y * (W / 2) + x / 2] = static_cast<uint8_t>(levelAt(x, y) << 4 | levelAt(x + 1, y));
   {
     RenderLock lock;
     const unsigned long t0 = millis();
@@ -1282,7 +1254,8 @@ void passes(const String& args) {
 
 // Measured L* of the driver's default levels (photos of this reader,
 // picco-gray-cal design-reader-final.json), for mapping glyph coverage.
-constexpr float LEVEL_LSTAR[16] = {101.2f, 98.0f, 94.0f, 89.5f, 84.3f, 79.5f, 74.6f, 68.5f, 64.3f, 59.2f, 54.6f, 50.6f, 47.3f, 42.0f, 37.7f, 31.8f};
+constexpr float LEVEL_LSTAR[16] = {101.2f, 98.0f, 94.0f, 89.5f, 84.3f, 79.5f, 74.6f, 68.5f,
+                                   64.3f,  59.2f, 54.6f, 50.6f, 47.3f, 42.0f, 37.7f, 31.8f};
 
 // `CMD:GRAY16TEXT [path]`: the same paragraph anti-aliased with 16, 4 and 2
 // levels, from a .ttf/.otf (default: the first in /fonts). See Gray16TextDemo.
@@ -1315,7 +1288,8 @@ void cells(const String& args) {
       LOG_ERR("G16", "bad cell '%s' (want bi,wi,d)", tok.c_str());
       return;
     }
-    const long bi = tok.substring(0, c1).toInt(), wi = tok.substring(c1 + 1, c2).toInt(), d = tok.substring(c2 + 1).toInt();
+    const long bi = tok.substring(0, c1).toInt(), wi = tok.substring(c1 + 1, c2).toInt(),
+               d = tok.substring(c2 + 1).toInt();
     if (bi < 0 || bi > 3 || wi < 0 || wi > 3 || d < 0 || d > 1) {
       LOG_ERR("G16", "cell %d out of range: %ld,%ld,%ld (indices 0..3, 0..3, 0/1)", n + 1, bi, wi, d);
       return;
@@ -1414,6 +1388,52 @@ void textGrid(const String& arg) {
 }  // namespace gray16test
 #endif
 
+// A button that is DOWN raises no press or release edge, so to an edge-only check a
+// held finger reads as an idle device: holds past HalPowerManager::IDLE_POWER_SAVING_MS
+// (a page-edge drag, a long chord, keyboard repeat) ran at the idle clock. Level check.
+static bool anyButtonHeld() {
+#ifdef SIMULATOR
+  // The simulator's HalGPIO shim has no isAnyPressed(); same answer, per button.
+  for (uint8_t buttonIndex = 0; buttonIndex <= HalGPIO::BTN_POWER; ++buttonIndex) {
+    if (gpio.isPressed(buttonIndex)) return true;
+  }
+  return false;
+#else
+  return gpio.isAnyPressed();
+#endif
+}
+
+#if FREEINK_MCU_C3 && !defined(SIMULATOR)
+// X3 (UC8253): the driver keeps the panel's booster up after every refresh unless the
+// caller asked for turnOff (Uc8253X3Driver::display), so a static page holds the HV
+// rails for as long as the device sits idle. Drop them once the user has been idle for
+// PANEL_IDLE_POWER_OFF_MS, and again after each frame drawn while it stays idle (a
+// Home clock tick). Controller RAM survives POF, so the next refresh keeps its
+// differential baseline and FAST mode; it pays the PON ramp, ~130 ms measured by
+// Witchhunt, which is why the window is two minutes and not the S3 block's three
+// seconds: a pause between pages must not cost every turn after it. Never waits for
+// the render task (Try lock) and never while a frame may still be going out. Power,
+// not speed. Loop task only.
+static void powerOffX3PanelWhenIdle(const unsigned long lastActivityMs) {
+  static constexpr unsigned long PANEL_IDLE_POWER_OFF_MS = 120UL * 1000UL;
+  static constexpr unsigned long PANEL_SETTLE_MS = 2000;
+  static unsigned long offAfterRefreshMs = 0;
+  static unsigned long offAfterActivityMs = 0;
+  static bool off = false;
+  if (!gpio.deviceIsX3()) return;
+  if (millis() - lastActivityMs < PANEL_IDLE_POWER_OFF_MS) return;
+  if (display.msSinceLastRefresh() < PANEL_SETTLE_MS) return;
+  const unsigned long refreshMs = display.lastRefreshMs();
+  if (off && offAfterRefreshMs == refreshMs && offAfterActivityMs == lastActivityMs) return;
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock()) return;
+  display.powerOffBetweenFrames();
+  offAfterRefreshMs = refreshMs;
+  offAfterActivityMs = lastActivityMs;
+  off = true;
+}
+#endif
+
 void loop() {
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
@@ -1454,6 +1474,16 @@ void loop() {
   // Latches buttons (gpio.update()) and, on X4 Pro, classifies touch swipes
   // into synthesized button presses.
   mappedInputManager.update();
+
+  // Hold-to-sleep needs a POWER press that BEGAN after boot. Boot no longer waits for
+  // the wake press to be released, so without this a wake held past allowSleepAt would
+  // read as a sleep gesture. HalGPIO's boot latch hides the wake press until it has
+  // been released for 200 ms, so its edge can never set this. Tracked here, before
+  // any early return below, so a press edge seen on a pass that returns early still
+  // counts.
+  static bool powerPressFresh = false;
+  if (gpio.wasPressed(HalGPIO::BTN_POWER)) powerPressFresh = true;
+  if (!gpio.isPressed(HalGPIO::BTN_POWER)) powerPressFresh = false;
 
   if (activityManager.requiresExclusiveStorageLoop()) {
     // USB Drive handed the raw SD card to the host (ported from upstream
@@ -1646,7 +1676,10 @@ void loop() {
 
   // Touch counts as activity: without it a touch-only session would hit the
   // sleep timer under the user's finger (sub-threshold drags inject no press).
-  const bool userInputDetected = gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity();
+  // A held button counts too (anyButtonHeld): edge-only, a long press crossed the
+  // idle threshold mid-hold and the action it released into ran at 10 MHz.
+  const bool userInputDetected =
+      gpio.wasAnyPressed() || gpio.wasAnyReleased() || anyButtonHeld() || gpio.wasTouchActivity();
 
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();
@@ -1736,8 +1769,10 @@ void loop() {
   // (e.g. the sort menu) without accidentally putting the device to sleep.
   // getPowerButtonDuration() (10ms) is intentionally kept short for wake-from-sleep
   // verification only; the sleep trigger needs its own, longer threshold.
+  // powerPressFresh: only a press that began after boot (see the top of loop()).
   static constexpr unsigned long SLEEP_HOLD_MS = 500;
-  if (millis() >= allowSleepAt && gpio.isPressed(HalGPIO::BTN_POWER) && gpio.getHeldTime() > SLEEP_HOLD_MS) {
+  if (powerPressFresh && millis() >= allowSleepAt && gpio.isPressed(HalGPIO::BTN_POWER) &&
+      gpio.getHeldTime() > SLEEP_HOLD_MS) {
     // If a POWER chord is potentially being pressed (screenshot / RAM
     // investigator, or a user-defined combo), don't sleep. The user combo has
     // already run by now -- it fires within ~60ms -- but the keys are still
@@ -1778,6 +1813,12 @@ void loop() {
     RenderLock lock;
     display.powerOffIdle();
   }
+#endif
+#if FREEINK_MCU_C3 && !defined(SIMULATOR)
+  // X3 booster off after two idle minutes; see powerOffX3PanelWhenIdle. No-op on the X4.
+  powerOffX3PanelWhenIdle(lastActivityTime);
+#endif
+#if FREEINK_MCU_S3
 
   // Static-screen maintenance: fast/partial waveforms (and the AA gray overlay
   // even more so) are not DC-balanced, and the residual charge they leave
@@ -1837,6 +1878,11 @@ void loop() {
   pluginevents::pollReader();
 #endif
   const unsigned long activityDuration = millis() - activityStartTime;
+  // Time spent inside the activity's loop() is not idle time: a long blocking pass (a
+  // section build, a sync) that ends with preventAutoSleep() false would otherwise read
+  // as that much inactivity on the next pass and sleep or downclock the device at once.
+  // lastActivityTime was stamped before the pass, so this never moves it past now.
+  lastActivityTime += activityDuration;
 
   const unsigned long loopDuration = millis() - loopStartTime;
   if (loopDuration > maxLoopDuration) {

@@ -4,6 +4,7 @@
 #include <BookFusionBookIdStore.h>
 #include <Epub.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <MD5Builder.h>
 #include <SecureHttpClient.h>
@@ -137,14 +138,14 @@ std::optional<KOReaderMetadata> KOReaderMetadata::fromBook(const Epub& epub) {
   const uint32_t bookFusionId = BookFusionBookIdStore::loadBookId(path.c_str());
   if (bookFusionId != 0) {
     JsonDocument extra;
-    if (meta.extraJson.empty() || deserializeJson(extra, meta.extraJson) != DeserializationError::Ok ||
+    if (meta.extraJson.empty() || JsonText::parse(extra, meta.extraJson) != DeserializationError::Ok ||
         !extra.is<JsonObject>()) {
       extra.to<JsonObject>();
     }
     if (extra["bookfusion_id"].isNull()) {
       extra["bookfusion_id"] = std::to_string(bookFusionId);
       meta.extraJson.clear();
-      serializeJson(extra, meta.extraJson);
+      JsonText::write(extra, meta.extraJson);
     }
   }
   return meta;
@@ -193,7 +194,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::createUser() {
   doc["username"] = KOREADER_STORE.getUsername();
   doc["password"] = KOREADER_STORE.getMd5Password();
   std::string body;
-  serializeJson(doc, body);
+  JsonText::write(doc, body);
 
   freeink::SecureHttpClient http;
   if (!beginRequest(http, url)) return NETWORK_ERROR;
@@ -248,7 +249,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
   if (httpCode >= 200 && httpCode < 300) {
     JsonDocument doc;
     const auto body = http.getString();
-    const DeserializationError error = deserializeJson(doc, body.c_str());
+    const DeserializationError error = JsonText::parse(doc, body.c_str());
     http.end();
 
     if (error) {
@@ -314,7 +315,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::updateProgress(const KOReaderProgr
   fillProgressJson(doc.to<JsonObject>(), progress);
 
   std::string body;
-  serializeJson(doc, body);
+  JsonText::write(doc, body);
 
   LOG_DBG("KOSync", "Request body: %s", body.c_str());
 
@@ -352,7 +353,7 @@ void KOReaderSyncClient::fillProgressJson(JsonObject doc, const KOReaderProgress
       if (m.seriesIndex.has_value()) meta["series_index"] = *m.seriesIndex;
     }
     JsonDocument extra;
-    if (!m.extraJson.empty() && deserializeJson(extra, m.extraJson) == DeserializationError::Ok) {
+    if (!m.extraJson.empty() && JsonText::parse(extra, m.extraJson) == DeserializationError::Ok) {
       for (JsonPairConst kv : extra.as<JsonObjectConst>()) {
         // Flat strings, numbers and booleans keep their JSON type; null and
         // nested values are skipped, and the reserved keys above always win.
@@ -400,10 +401,10 @@ bool KOReaderProgressBatch::add(const KOReaderProgress& progress) {
   } else {
     body_ += ',';
   }
-  // serializeJson() replaces a std::string's contents, so serialize the item
+  // JsonText::write() replaces a std::string's contents, so serialize the item
   // on its own (a few hundred bytes, freed at return) and append it.
   std::string json;
-  serializeJson(item, json);
+  JsonText::write(item, json);
   body_ += json;
   ++count_;
   return true;
@@ -510,7 +511,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgressChanges(const uint32_t 
   DeserializationError error;
   {
     const auto& body = http.getString();
-    error = deserializeJson(doc, body.c_str(), DeserializationOption::Filter(filter));
+    error = JsonText::parse(doc, body.c_str(), DeserializationOption::Filter(filter));
   }
   http.end();
   if (error) {

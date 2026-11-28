@@ -1,6 +1,8 @@
 #include "BookContextMenu.h"
 
+#include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HardcoverTokenStore.h>
 #include <I18n.h>
 
 #include <cstdio>
@@ -17,22 +19,28 @@ namespace {
 using Action = BookContextMenu::Action;
 
 // Build the list of currently-visible actions, in display order. The testing-only
-// actions (Reset Progress, Delete Book Cache, Regenerate Cover) are shown only when
-// Dev Mode is enabled. Returns the count; fills out[] (sized OPTIONS_COUNT).
-int collectActions(Action* out, const bool syncable) {
+// actions (Reset Progress, Rename, Delete Book Cache, Regenerate Cover) sit on a
+// second page behind a Debug row that is shown only when Dev Mode is enabled.
+// Returns the count; fills out[] (sized OPTIONS_COUNT).
+int collectActions(Action* out, const bool syncable, const bool hardcover, const bool debugPage) {
   const bool dev = SETTINGS.devMode != 0;
   int n = 0;
+  if (debugPage) {
+    out[n++] = Action::ResetProgress;
+    out[n++] = Action::Rename;
+    out[n++] = Action::Reindex;
+    out[n++] = Action::RegenerateCover;
+    return n;
+  }
   out[n++] = Action::BookInfo;  // First: the most common, least destructive action
   out[n++] = Action::ViewStats;
   out[n++] = Action::MarkRead;
   if (syncable) out[n++] = Action::SyncBook;
-  if (dev) out[n++] = Action::ResetProgress;
+  if (dev && hardcover) out[n++] = Action::Hardcover;
   if (UITheme::getInstance().getMetrics().homePinnedBooks) out[n++] = Action::Pin;
   out[n++] = Action::Shelve;
-  out[n++] = Action::Rename;
   out[n++] = Action::Delete;
-  if (dev) out[n++] = Action::Reindex;
-  if (dev) out[n++] = Action::RegenerateCover;
+  if (dev) out[n++] = Action::Debug;
   return n;
 }
 
@@ -60,6 +68,10 @@ const char* labelForAction(Action action, const std::string& path) {
       return tr(STR_RENAME);
     case Action::SyncBook:
       return tr(STR_SYNC_BOOK);
+    case Action::Hardcover:
+      return tr(STR_HARDCOVER);
+    case Action::Debug:
+      return tr(STR_DEBUG);
   }
   return "";
 }
@@ -105,6 +117,8 @@ bool BookContextMenu::checkLongPress(const MappedInputManager& input, std::strin
   progressPercent_ = progressPercent;
   // Once per open: it reads the book's BookFusion id sidecar.
   syncable_ = SyncBookLauncher::canSync(path_);
+  hardcover_ = SETTINGS.devMode != 0 && HC_TOKEN_STORE.hasToken() && FsHelpers::hasEpubExtension(path_);
+  debugPage_ = false;
   return true;
 }
 
@@ -113,7 +127,7 @@ bool BookContextMenu::handleInput(ButtonNavigator& nav, const MappedInputManager
   if (!showing_) return false;
 
   Action actions[OPTIONS_COUNT];
-  const int actionCount = collectActions(actions, syncable_);
+  const int actionCount = collectActions(actions, syncable_, hardcover_, debugPage_);
 
   // Allow next/prev wraparound across the option list while modal is up.
   nav.onNext([this, actionCount] { selectedIndex_ = (selectedIndex_ + 1) % actionCount; });
@@ -167,6 +181,12 @@ bool BookContextMenu::handleInput(ButtonNavigator& nav, const MappedInputManager
 #endif
 
   if (input.wasReleased(MappedInputManager::Button::Confirm)) {
+    if (actions[selectedIndex_] == Action::Debug) {
+      // Into the Debug page; the popup stays up and the host redraws it.
+      debugPage_ = true;
+      selectedIndex_ = 0;
+      return false;
+    }
     if (outAction) *outAction = actions[selectedIndex_];
     if (outCancelled) *outCancelled = false;
     // Set the suppression flag so the host's normal short-press handler skips
@@ -178,6 +198,11 @@ bool BookContextMenu::handleInput(ButtonNavigator& nav, const MappedInputManager
   }
 
   if (input.wasReleased(MappedInputManager::Button::Back)) {
+    if (debugPage_) {
+      debugPage_ = false;  // back to the main page, not out
+      selectedIndex_ = 0;
+      return false;
+    }
     if (outCancelled) *outCancelled = true;
     longPressFlagSet_ = true;  // Same reasoning — suppress short-press handler.
     showing_ = false;
@@ -233,7 +258,7 @@ void BookContextMenu::render(GfxRenderer& renderer) const {
   infoLines[infoCount++] = infoBuf;
 
   Action actions[OPTIONS_COUNT];
-  const int actionCount = collectActions(actions, syncable_);
+  const int actionCount = collectActions(actions, syncable_, hardcover_, debugPage_);
 
   const int infoBlockH = infoCount * INFO_H;
   const int POPUP_H = TITLE_H + infoBlockH + actionCount * OPTION_H + H_PAD;
@@ -279,6 +304,7 @@ void BookContextMenu::close() {
   triggered_ = false;
   awaitingRelease_ = false;
   selectedIndex_ = 0;
+  debugPage_ = false;
 #if FREEINK_CAP_TOUCH
   popupRectValid_ = false;
 #endif

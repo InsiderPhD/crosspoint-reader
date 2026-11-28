@@ -45,10 +45,27 @@ class BufferedPrint final : public Print {
       if (!flushBuffer()) return 0;
       return forward(data, n);
     }
-    if (fill_ + n > cap_ && !flushBuffer()) return 0;
+    if (fill_ + n > cap_) {
+      // Full: send what ends on a sector boundary and keep the tail (see writeWholeSectors);
+      // only when even that leaves no room does the whole buffer go.
+      if (!writeWholeSectors()) return 0;
+      if (fill_ + n > cap_ && !flushBuffer()) return 0;
+    }
     memcpy(buf_.get() + fill_, data, n);
     fill_ += n;
     return n;
+  }
+
+  // Where in the sink's file the next buffered byte lands, so a full buffer can be sent in whole
+  // 512 B card sectors (writeWholeSectors). SdFat takes a write that starts or ends inside a
+  // sector through its one-sector cache and puts that sector on the card the moment it fills,
+  // one card command a sector; whole sectors go out as one multi-sector command, which costs the
+  // card about what one sector does (witchhunt-reader 579f65c32 measured 5 to 10 ms a command on
+  // the X4 Pro's card). Call it while nothing is staged, with file.position(); unknown (the
+  // default, and the cover converters' case) means a full buffer is flushed whole, as before.
+  void setSinkPosition(const size_t position) {
+    sinkPos_ = position;
+    sinkPosKnown_ = true;
   }
 
   // Named flushBuffer(), not flush(): Print already declares a `virtual void flush()`, and
@@ -73,15 +90,39 @@ class BufferedPrint final : public Print {
   bool buffered() const { return cap_ != 0; }
 
  private:
+  static constexpr size_t CARD_SECTOR_BYTES = 512;
+
   size_t forward(const uint8_t* data, const size_t n) {
     const size_t written = out_.write(data, n);
+    sinkPos_ += written;
     if (written != n) failed_ = true;
     return written;
+  }
+
+  // A full buffer goes out up to the last sector boundary of the FILE; the bytes past it stay for
+  // the next write, so every write but a flush reaches the card in whole sectors. The bytes on
+  // the card are the same. Nothing goes when the sink position is unknown or no whole sector is
+  // buffered (the tail of a 2 KB buffer that started mid-sector can be up to 511 B).
+  bool writeWholeSectors() {
+    if (!sinkPosKnown_) return true;
+    const size_t pastBoundary = (sinkPos_ + fill_) % CARD_SECTOR_BYTES;
+    if (fill_ <= pastBoundary) return true;
+    const size_t whole = fill_ - pastBoundary;
+    uint8_t* const base = buf_.get();
+    if (forward(base, whole) != whole) {
+      fill_ = 0;  // as flushBuffer(): what the sink refused is gone either way
+      return false;
+    }
+    memmove(base, base + whole, pastBoundary);
+    fill_ = pastBoundary;
+    return true;
   }
 
   Print& out_;
   std::unique_ptr<uint8_t[]> buf_;
   size_t cap_ = 0;
   size_t fill_ = 0;
+  size_t sinkPos_ = 0;
+  bool sinkPosKnown_ = false;
   bool failed_ = false;
 };

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -28,6 +29,10 @@ struct ReadingDayStats {
 
 struct ReadingBookStats {
   std::string bookId;
+  // The book's key in the shared slot file (ReadingStatsSlotFile): the MD5 of the file's
+  // basename as 32 lowercase hex, which is what Witchhunt keys its history by. Set from the path
+  // when the book is first seen and carried when the file is renamed.
+  std::string docId;
   std::string path;
   std::vector<std::string> knownPaths;
   std::string title;
@@ -41,9 +46,16 @@ struct ReadingBookStats {
   uint32_t firstReadAt = 0;
   uint32_t lastReadAt = 0;
   uint32_t completedAt = 0;
+  // Witchhunt's figures, carried so a card shared with it keeps them: forward page turns and the
+  // number of times the book was marked finished (completed is finishedCount > 0 there).
+  uint32_t pagesTurned = 0;
+  uint16_t finishedCount = 0;
   uint8_t lastProgressPercent = 0;
   uint8_t chapterProgressPercent = 0;
   bool completed = false;
+  // The slot on the card no longer matches: rewritten at the next save. Mutable because the save
+  // path is const.
+  mutable bool dirty = false;
 };
 
 struct ReadingSessionSnapshot {
@@ -136,9 +148,27 @@ class ReadingStatsStore {
   };
 
   std::vector<ReadingBookStats> books;
+  // JSON-era "unassigned" days, only while a reading_stats.json is being imported.
   std::vector<ReadingDayStats> legacyReadingDays;
+  // Every reading day, all books together: the slot file's global days (newest 400). Kept as
+  // its own record, not rebuilt from the books, because a book keeps only its newest 60 days
+  // and the book cap evicts without taking days back out.
   std::vector<ReadingDayStats> readingDays;
   std::vector<ReadingSessionLogEntry> sessionLog;
+  // Lifetime figures, the slot file's meta totals. Apart from the books for the same reason:
+  // an evicted book's time stays in them, a removed book's comes back out.
+  uint64_t lifetimeReadingMs = 0;
+  uint32_t lifetimeSessions = 0;
+  uint32_t lifetimePagesTurned = 0;
+  uint16_t longestStreakRecord = 0;  // Witchhunt's any-reading longest run, persisted past the day window
+  // Slot-file bookkeeping for the next save. Mutable: saveToFile() is const.
+  mutable std::vector<std::array<uint8_t, 16>> removedKeys;  // directory entries to clear
+  mutable bool rewriteAll = false;                           // write both files out fresh
+  mutable bool rewriteSidecar = false;                       // the sidecar was missing or unreadable
+  // The CrossInk mirror (CrossInkStatsMirror.h): what its global file held when we last wrote it,
+  // persisted in the sidecar head so the next boot can tell CrossInk's reading from ours.
+  mutable uint32_t crossInkMirroredSeconds = 0;
+  mutable uint32_t crossInkMirroredDay = 0;
   // Lifetime reading time split by part of day. Fixed 4-entry array (32 bytes),
   // so no heap and no growth over the device's life.
   uint64_t timeOfDayMs[READING_TIME_BUCKET_COUNT] = {};
@@ -183,14 +213,32 @@ class ReadingStatsStore {
                              uint8_t endProgressPercent = ReadingSessionLogEntry::PROGRESS_UNKNOWN);
   bool convertLegacyReadingDaysToUnassigned();
   uint32_t resolveCurrentMonthReferenceDayOrdinal() const;
+  // The retention window (366 days, 2 days of future grace), the slot file's caps (60 days per
+  // book, 400 global days) and the session log cap. Totals are never recomputed from the days.
   bool pruneToCurrentMonth(uint32_t referenceDayOrdinal);
+  // JSON import only: the aggregate as the sum of the legacy days and every book's days.
   void rebuildAggregatedReadingDays();
+  // Over the book cap: drop the least recently read (ties to less time), the active book exempt.
+  void evictPastBookCap();
+  // A removed book's days come back out of the aggregate.
+  void takeBookOutOfAggregate(const ReadingBookStats& book);
   bool removeIgnoredBooks();
   void invalidateSummaryCache();
   void rebuildSummaryCache() const;
   bool shouldSaveDeferred() const;
   void markDirty();
-  bool persistToFile(const char* path) const;
+  // The slot files (ReadingStatsSlotFile + ReadingStatsSidecar).
+  bool loadSlotFiles();
+  bool importLegacyJson();
+  void adoptJsonHistory();
+  bool writeFreshSlotFiles() const;
+  bool writeChangedSlots() const;
+  bool persistToFile() const;
+  // CrossInk's global_stats.bin and the changed books' stats_v5.bin, from the store.
+  void mirrorToCrossInk(const std::vector<size_t>& bookIndices) const;
+  // Reading CrossInk recorded on this card since the mirror was last written, folded in. True
+  // when anything changed.
+  bool absorbCrossInkMirror();
   static bool isClockValid(uint32_t epochSeconds);
 
  public:

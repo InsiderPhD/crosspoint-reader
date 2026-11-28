@@ -349,7 +349,8 @@ BmpReaderError Bitmap::readNextRowLum(uint8_t* lum, uint8_t* rowBuffer) const {
     case 24: {
       const int step = bpp / 8;
       const uint8_t* p = rowBuffer;
-      for (int x = 0; x < width; x++, p += step) lum[x] = static_cast<uint8_t>((77u * p[2] + 150u * p[1] + 29u * p[0]) >> 8);
+      for (int x = 0; x < width; x++, p += step)
+        lum[x] = static_cast<uint8_t>((77u * p[2] + 150u * p[1] + 29u * p[0]) >> 8);
       break;
     }
     case 8:
@@ -371,6 +372,41 @@ BmpReaderError Bitmap::readNextRowLum(uint8_t* lum, uint8_t* rowBuffer) const {
   return BmpReaderError::Ok;
 }
 
+void Bitmap::oneBitLevels(uint8_t& zero, uint8_t& one) const {
+  // readNextRow()'s native-palette mapping for a 1-bit image: adjustPixel(lum) >> 6, the same level in every slot.
+  zero = static_cast<uint8_t>(((adjustPixel(paletteLum[0]) >> 6) & 0x03) * 0x55);
+  one = static_cast<uint8_t>(((adjustPixel(paletteLum[1]) >> 6) & 0x03) * 0x55);
+}
+
+BmpReaderError Bitmap::readRawRows(uint8_t* buffer, const int rows) const {
+  if (rows <= 0) return BmpReaderError::Ok;
+  const size_t bytes = static_cast<size_t>(rows) * static_cast<size_t>(rowBytes);
+  const int got = file.read(buffer, bytes);
+  if (got < 0 || static_cast<size_t>(got) != bytes) {
+    LOG_ERR("BMP", "ShortReadRow: expected %u bytes for %d rows, got %d, row %d", static_cast<unsigned>(bytes), rows,
+            got, prevRowY);
+    return BmpReaderError::ShortReadRow;
+  }
+  prevRowY += rows;
+  return BmpReaderError::Ok;
+}
+
+void Bitmap::expandOneBitRow(const uint8_t zero, const uint8_t one, const uint8_t* raw, uint8_t* out, const int width) {
+  // expanded[n] has 0b11 in each 2-bit slot whose source bit is set, so
+  // (zero ^ (expanded & difference)) selects level 1 there and level 0
+  // elsewhere, four pixels per lookup. The table is flash-resident.
+  static constexpr uint8_t expanded[16] = {0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F,
+                                           0xC0, 0xC3, 0xCC, 0xCF, 0xF0, 0xF3, 0xFC, 0xFF};
+  const uint8_t difference = zero ^ one;
+  const int outputBytes = (width + 3) / 4;
+  for (int i = 0; i < outputBytes; ++i) {
+    const uint8_t nibble = (raw[i >> 1] >> ((i & 1) ? 0 : 4)) & 0x0F;
+    out[i] = zero ^ (expanded[nibble] & difference);
+  }
+  // The generic path leaves the unused low slots of a partial last byte at 0.
+  if (width & 3) out[outputBytes - 1] &= static_cast<uint8_t>(0xFF << (2 * (4 - (width & 3))));
+}
+
 BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
   // Note: rowBuffer should be pre-allocated by the caller to size 'rowBytes'
   int bytesRead = file.read(rowBuffer, rowBytes);
@@ -385,22 +421,11 @@ BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
     // 1-bit sources (home thumbnails, sleep wallpapers) only ever produce two
     // output levels, so the per-pixel path computed adjustPixel(lum) >> 6 for
     // one of two inputs, width times. Resolve both levels once per row and
-    // expand four source pixels per table lookup: expanded[n] has 0b11 in each
-    // 2-bit slot whose source bit is set, so (zero ^ (expanded & difference))
-    // selects level 1 there and level 0 elsewhere. Output is byte-identical to
-    // the generic path. The table is flash-resident; no extra buffer is needed.
-    static constexpr uint8_t expanded[16] = {0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F,
-                                             0xC0, 0xC3, 0xCC, 0xCF, 0xF0, 0xF3, 0xFC, 0xFF};
-    const uint8_t zero = static_cast<uint8_t>(((adjustPixel(paletteLum[0]) >> 6) & 0x03) * 0x55);
-    const uint8_t one = static_cast<uint8_t>(((adjustPixel(paletteLum[1]) >> 6) & 0x03) * 0x55);
-    const uint8_t difference = zero ^ one;
-    const int outputBytes = (width + 3) / 4;
-    for (int i = 0; i < outputBytes; ++i) {
-      const uint8_t nibble = (rowBuffer[i >> 1] >> ((i & 1) ? 0 : 4)) & 0x0F;
-      data[i] = zero ^ (expanded[nibble] & difference);
-    }
-    // The generic path leaves the unused low slots of a partial last byte at 0.
-    if (width & 3) data[outputBytes - 1] &= static_cast<uint8_t>(0xFF << (2 * (4 - (width & 3))));
+    // expand four source pixels per table lookup (expandOneBitRow). Output is
+    // byte-identical to the generic path.
+    uint8_t zero, one;
+    oneBitLevels(zero, one);
+    expandOneBitRow(zero, one, rowBuffer, data, width);
     return BmpReaderError::Ok;
   }
 

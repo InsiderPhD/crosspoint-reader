@@ -5,6 +5,7 @@
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalDisplay.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Utf8.h>
@@ -25,6 +26,7 @@
 #include "LibraryScan.h"
 #include "MappedInputManager.h"
 #include "ReadingStatsDetailActivity.h"
+#include "activities/settings/HardcoverBookActivity.h"
 #include "RecentBooksStore.h"
 #include "ReleaseNotes.h"
 #include "SilentRestart.h"
@@ -316,6 +318,7 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
 }
 
 void HomeActivity::onEnter() {
+  lastInputMs = millis();
   Activity::onEnter();
   GUI.onHomeEnter();
 
@@ -534,6 +537,10 @@ void HomeActivity::dispatchBookAction(BookContextMenu::Action action, const std:
     case BookContextMenu::Action::SyncBook:
       SyncBookLauncher::start(path);  // replaces this activity
       return;
+    case BookContextMenu::Action::Hardcover:
+      startActivityForResult(std::make_unique<HardcoverBookActivity>(renderer, mappedInput, path, title),
+                             [this](const ActivityResult&) { requestUpdate(); });
+      break;
     case BookContextMenu::Action::Rename:
       // RecentBooksStore re-paths the entry in place (BookMoveUtils), so the
       // book keeps its slot and the selector, restored by reloadRecents, stays
@@ -562,13 +569,25 @@ void HomeActivity::loop() {
 
   // Wall-clock homes repaint on the minute. Polled once a second (localtime is
   // not free) and never under the book menu, which would lose its frame. The
-  // repaint restores the cover snapshot, so it costs one fast refresh.
-  if (UITheme::getInstance().getMetrics().homeLiveClock && !contextMenu.isOpen() &&
-      millis() - lastClockCheckMs >= 1000) {
-    lastClockCheckMs = millis();
-    uint16_t minute = 0;
-    if (TimeUtils::getLocalMinuteOfDay(minute) && static_cast<int16_t>(minute) != shownClockMinute) {
-      requestUpdate();
+  // repaint restores the cover snapshot, so it costs one fast refresh -- so
+  // once Home has sat untouched for ten minutes the clock moves every ten
+  // (HomeClockCadence), and a frame that moves only the clock is kept out of
+  // the FAST scrub streak (see render()).
+  if (UITheme::getInstance().getMetrics().homeLiveClock && !contextMenu.isOpen()) {
+    bool input = mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased();
+#if FREEINK_CAP_TOUCH
+    int tx, ty;
+    input = input || mappedInput.wasTouchDownPoint(tx, ty) || mappedInput.wasSwipe() != MappedInputManager::Swipe::None;
+#endif
+    if (input) lastInputMs = millis();
+    if (millis() - lastClockCheckMs >= 1000) {
+      lastClockCheckMs = millis();
+      uint16_t minute = 0;
+      if (TimeUtils::getLocalMinuteOfDay(minute) && static_cast<int16_t>(minute) != shownClockMinute &&
+          HomeClockCadence::redraws(millis() - lastInputMs, minute % 60)) {
+        Activity::requestUpdate();  // not the override: this request is the clock's own
+        clockOnlyFrame.tick();
+      }
     }
   }
 
@@ -813,7 +832,13 @@ void HomeActivity::render(RenderLock&&) {
   contextMenu.render(renderer);
 
   if (SETTINGS.darkMode) renderer.invertScreen();
+  // A clock-only frame must not be the paint that trips the FAST-streak GC
+  // promotion (the keyboard uses the same hold, HalDisplay::setFastScrubSuspended);
+  // the next frame the user asks for takes any scrub owed instead.
+  const bool clockOnly = clockOnlyFrame.takeForPass();
+  if (clockOnly) display.setFastScrubSuspended(true);
   renderer.displayBuffer();
+  if (clockOnly) display.setFastScrubSuspended(false);
 
   if (!firstRenderDone) {
     firstRenderDone = true;

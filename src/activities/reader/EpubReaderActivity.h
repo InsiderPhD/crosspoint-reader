@@ -104,6 +104,9 @@ class EpubReaderActivity final : public Activity {
   // task about it. -1 while none.
   int buildDisplayedPage = -1;
   bool buildPopupShown = false;
+  // The parser asked for the Indexing popup (set from its first slice on the main task); it
+  // is painted only once the build has outlived that slice. See stepCurrentSectionBuild().
+  bool buildPopupWanted = false;
   // The build failed outright: render() shows the Index Failed popup once instead of
   // starting another build.
   bool buildFailed = false;

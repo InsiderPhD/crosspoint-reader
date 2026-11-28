@@ -72,6 +72,16 @@ class HalGPIO {
   // Takes the periodic sample for update(). Never blocks while a host is attached.
   bool sampleUsbConnected();
 
+  // Boot wake-press latch (suppressPowerUntilReleased): POWER is hidden from every
+  // query until the raw pin has read released for BOOT_POWER_RELEASE_STABLE_MS
+  // straight. Serviced from update().
+  bool bootPowerSuppressed = false;
+  bool bootPowerReleaseSeen = false;
+  unsigned long bootPowerReleasedAtMs = 0;
+  static constexpr unsigned long BOOT_POWER_RELEASE_STABLE_MS = 200;
+  void serviceBootPowerLatch();
+  uint8_t suppressedButtons() const { return bootPowerSuppressed ? static_cast<uint8_t>(1u << BTN_POWER) : 0; }
+
  public:
   enum class DeviceType : uint8_t { X4, X3 };
 
@@ -109,6 +119,33 @@ class HalGPIO {
   bool wasAnyReleased() const;
   unsigned long getHeldTime() const;
   unsigned long getHeldTime(uint8_t buttonIndex) const;
+  // Level, not an edge: true while ANY button is down. wasAnyPressed() is false on
+  // every frame after the press frame, so to an edge-only check a held button
+  // looks exactly like an idle device (the idle governor downclocked mid-hold).
+  bool isAnyPressed() const;
+
+  // "Is this button held right now?", from fresh hardware samples rather than the
+  // debounced cache isPressed() reads. The six front/side buttons are resistor
+  // dividers on two ADC pins, so a sample is one analogRead plus a band lookup:
+  // no debounce state to warm up, which makes this usable at boot before update()
+  // has run enough times to populate the cache. POWER is a digital pin, read
+  // directly. Every sample must agree, so a transient cannot produce a false
+  // positive; a genuinely held button is stable and passes. Blocks for
+  // (confirmSamples - 1) * 10 ms. On a board without the ADC ladder (plain GPIO
+  // keys) it answers from the debounced cache, so prime that with a few update()
+  // calls first.
+  bool isHeldNow(uint8_t buttonIndex, uint8_t confirmSamples = 4);
+
+  // The wake press is usually still held when setup() finishes. Instead of
+  // blocking boot until it is released (which charged the user's hold to the
+  // boot), arm this latch: POWER reports not pressed, no edges and no held time
+  // until the raw pin has read released for BOOT_POWER_RELEASE_STABLE_MS
+  // (mechanical release bounce is 10-50 ms, past InputManager's 5 ms debounce).
+  // So neither the boot press, its release, nor the bounce reaches an activity
+  // as a click, and the hold-to-sleep timer in loop() never sees a press edge
+  // for the wake press. Self-clears; see isBootPowerPressPending().
+  void suppressPowerUntilReleased();
+  bool isBootPowerPressPending() const { return bootPowerSuppressed; }
 
   // Virtual button injection (for Bluetooth HID remotes)
   void setVirtualButtonState(uint8_t buttonIndex, bool pressed);

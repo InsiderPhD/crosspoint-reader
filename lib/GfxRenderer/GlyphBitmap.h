@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "GlyphBlit.h"
+
 // Glyph rasterizer that resolves orientation, clipping and framebuffer
 // addressing once per glyph instead of once per pixel. It has no dependency
 // on GfxRenderer so it can be unit-tested on the host.
@@ -115,6 +117,18 @@ inline void draw(const uint8_t* bitmap, int width, int height, uint8_t bits, Lev
   const uint16_t painted = levels.setBits | levels.clearBits;
   const uint16_t clearBits = levels.clearBits;
   if (painted == 0) return;
+
+  // A whole 1-bit or 2-bit glyph goes out a framebuffer byte at a time
+  // (GlyphBlit.h); it applies the band clip itself, row by row, so the strip
+  // passes stay on this path. A caller-clipped glyph, or a 4-bit one, takes
+  // the per-pixel loop below.
+  if ((bits == 1 || bits == 2) && clip.left <= 0 && clip.top <= 0 && clip.right >= width && clip.bottom >= height) {
+    const glyphBlit::Placement placement{target.buffer,    target.width,     target.stride,   target.originY,
+                                         target.rows,      target.frame.x,   target.frame.y,  target.frame.dxX,
+                                         target.frame.dxY, target.frame.dyX, target.frame.dyY};
+    glyphBlit::blit(bitmap, width, height, bits, levels.setBits, clearBits, placement);
+    return;
+  }
 
   // Intersect with the glyph bounds, then with the panel width and the
   // buffered row band.

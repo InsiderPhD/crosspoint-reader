@@ -29,11 +29,13 @@ class BookContextMenu {
     RegenerateCover = 5,
     BookInfo = 6,
     ViewStats = 7,
-    Pin = 8,        // toggles: label reads Pin or Unpin from the store's current state
-    Rename = 9,     // host runs FileRenameFlow, then keeps its cursor on the book
-    SyncBook = 10,  // EPUB with a sync account only; host calls SyncBookLauncher::start
+    Pin = 8,         // toggles: label reads Pin or Unpin from the store's current state
+    Rename = 9,      // host runs FileRenameFlow, then keeps its cursor on the book
+    SyncBook = 10,   // EPUB with a sync account only; host calls SyncBookLauncher::start
+    Hardcover = 11,  // Dev Mode, EPUB, Hardcover token set: host opens HardcoverBookActivity
+    Debug = 12,      // Dev Mode: opens the second page of the popup; never reaches the host
   };
-  static constexpr int OPTIONS_COUNT = 11;
+  static constexpr int OPTIONS_COUNT = 13;
   static constexpr uint32_t DEFAULT_HOLD_MS = 700;
 
   bool isOpen() const { return showing_; }
@@ -108,5 +110,9 @@ class BookContextMenu {
   std::string author_;
   std::string tags_;
   int progressPercent_ = -1;
-  bool syncable_ = false;  // SyncBookLauncher::canSync, sampled when the menu opens
+  bool syncable_ = false;   // SyncBookLauncher::canSync, sampled when the menu opens
+  bool hardcover_ = false;  // Dev Mode + token + EPUB, sampled when the menu opens
+  // The Debug page (Reset Progress, Rename, Delete Book Cache, Regenerate Cover) is
+  // up; Back returns to the main page instead of dismissing.
+  bool debugPage_ = false;
 };

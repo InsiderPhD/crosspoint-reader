@@ -680,8 +680,7 @@ void SettingsActivity::render(RenderLock&&) {
           if (SETTINGS.sdFontFamilyName[0] != '\0') {
             valueText = SETTINGS.sdFontFamilyName;
           } else {
-            static const StrId builtinFontNames[] = {StrId::STR_BOOKERLY, StrId::STR_INTER, StrId::STR_OPEN_DYSLEXIC,
-                                                     StrId::STR_MONOSPACE};
+            static const StrId builtinFontNames[] = {StrId::STR_BOOKERLY};
             const uint8_t f = SETTINGS.fontFamily;
             if (f < sizeof(builtinFontNames) / sizeof(builtinFontNames[0])) {
               valueText = I18N.get(builtinFontNames[f]);

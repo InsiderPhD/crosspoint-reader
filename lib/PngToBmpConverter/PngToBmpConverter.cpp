@@ -93,7 +93,8 @@ void writeBmpHeader8bit(Print& bmpOut, const int width, const int height) {
   bmpOut.write('B');
   bmpOut.write('M');
   write32(bmpOut, fileSize);
-  write32(bmpOut, 0);
+  write16(bmpOut, GRAY8_COVER_STAMP);  // Reserved1: source tones, no shadow lift
+  write16(bmpOut, 0);                  // Reserved2
   write32(bmpOut, 14 + 40 + paletteSize);
 
   write32(bmpOut, 40);
@@ -415,7 +416,10 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(FsFile& pngFile, Print& sink,
                                                    bool oneBit, bool crop, bool eightBit) {
   // 8-bit grayscale output: every tone kept, no dithering (pngFileToGrayBmpStream).
   const bool eight = (USE_8BIT_OUTPUT || eightBit) && !oneBit;
-  LOG_DBG("PNG", "Converting PNG to %s BMP (target: %dx%d)", oneBit ? "1-bit" : eight ? "8-bit" : "2-bit",
+  LOG_DBG("PNG", "Converting PNG to %s BMP (target: %dx%d)",
+          oneBit  ? "1-bit"
+          : eight ? "8-bit"
+                  : "2-bit",
           targetWidth, targetHeight);
 
   // Verify PNG signature
@@ -604,18 +608,23 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(FsFile& pngFile, Print& sink,
   // no cheap reduced decode, so this is a full first inflate of the image —
   // covers convert once and are cached, so the one-time cost is accepted. A
   // failure here is not fatal: the cover converts with the identity curve.
+  // An 8-bit cover keeps the source tones (its 16-level draw shows them), so
+  // it skips the pre-pass, and the rewind, and takes the identity curve an
+  // empty histogram builds.
   LumaHistogram hist;
-  for (uint32_t y = 0; y < height; y++) {
-    if (!decodeScanline(ctx)) {
-      LOG_ERR("PNG", "Luminance pre-pass failed at scanline %u; converting without tone curve", y);
-      hist.reset();
-      break;
+  if (!eight) {
+    for (uint32_t y = 0; y < height; y++) {
+      if (!decodeScanline(ctx)) {
+        LOG_ERR("PNG", "Luminance pre-pass failed at scanline %u; converting without tone curve", y);
+        hist.reset();
+        break;
+      }
+      convertScanlineToGray(ctx, grayRow);
+      hist.addRow(grayRow, width);
+      uint8_t* temp = ctx.previousRow;
+      ctx.previousRow = ctx.currentRow;
+      ctx.currentRow = temp;
     }
-    convertScanlineToGray(ctx, grayRow);
-    hist.addRow(grayRow, width);
-    uint8_t* temp = ctx.previousRow;
-    ctx.previousRow = ctx.currentRow;
-    ctx.currentRow = temp;
   }
   CoverToneCurve& toneCurve = sharedCoverToneCurve();
   toneCurve.build(hist);
@@ -623,7 +632,7 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(FsFile& pngFile, Print& sink,
   LOG_DBG("PNG", "Cover luma: mean=%u gain=%u/256 black=%u%s", (unsigned)hist.mean(), (unsigned)toneCurve.gain256(),
           (unsigned)toneCurve.blackPoint(), toneCurve.isIdentity() ? " (identity)" : "");
 
-  if (!rewindToFirstIdat(ctx, firstIdatDataPos, firstIdatLen)) {
+  if (!eight && !rewindToFirstIdat(ctx, firstIdatDataPos, firstIdatLen)) {
     LOG_ERR("PNG", "Failed to rewind IDAT stream for the real pass");
     free(grayRow);
     free(ctx.currentRow);
@@ -754,9 +763,7 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(FsFile& pngFile, Print& sink,
       memset(rowBuffer, 0, bytesPerRow);
 
       if (eight) {
-        for (int x = 0; x < outWidth; x++) {
-          rowBuffer[x] = adjustPixel(toneLut[grayRow[x]]);
-        }
+        memcpy(rowBuffer, grayRow, outWidth);  // source tones as they are (see the pre-pass note)
       } else if (oneBit) {
         for (int x = 0; x < outWidth; x++) {
           const uint8_t gray = toneLut[grayRow[x]];
@@ -819,9 +826,8 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(FsFile& pngFile, Print& sink,
         memset(rowBuffer, 0, bytesPerRow);
 
         if (eight) {
-          for (int x = 0; x < outWidth; x++) {
-            const uint8_t gray = toneLut[static_cast<uint8_t>((rowCount[x] > 0) ? (rowAccum[x] / rowCount[x]) : 0)];
-            rowBuffer[x] = adjustPixel(gray);
+          for (int x = 0; x < outWidth; x++) {  // source tones (area-averaged) as they are
+            rowBuffer[x] = static_cast<uint8_t>((rowCount[x] > 0) ? (rowAccum[x] / rowCount[x]) : 0);
           }
         } else if (oneBit) {
           for (int x = 0; x < outWidth; x++) {

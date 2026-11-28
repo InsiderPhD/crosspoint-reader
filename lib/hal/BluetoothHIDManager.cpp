@@ -181,6 +181,14 @@ static ScanCallbacks scanCallbacks;
 class ClientCallbacks : public NimBLEClientCallbacks {
   void onConnect(NimBLEClient* pClient) override {
     LOG_INF("BT", "Client connected: %s", pClient->getPeerAddress().toString().c_str());
+    if (g_instance) g_instance->noteAsyncConnectResult(pClient, true, 0);
+  }
+
+  // Only ever called for an asynchronous connect (NimBLEClient.cpp): the
+  // procedure ended without a link — usually the timeout of a sleeping remote.
+  void onConnectFail(NimBLEClient* pClient, int reason) override {
+    LOG_INF("BT", "Client connect failed: %s (reason: %d)", pClient->getPeerAddress().toString().c_str(), reason);
+    if (g_instance) g_instance->noteAsyncConnectResult(pClient, false, reason);
   }
 
   void onDisconnect(NimBLEClient* pClient, int reason) override {
@@ -352,6 +360,9 @@ bool BluetoothHIDManager::disable() {
   if (_scanning) {
     stopScan();
   }
+  // A connect still looking for a sleeping remote must not be torn out from
+  // under the host: cancel it and wait for the GAP event before deinit.
+  abandonAsyncConnect("Bluetooth turned off");
 
   // Disconnect all devices
   while (!_connectedDevices.empty()) {
@@ -637,25 +648,153 @@ void BluetoothHIDManager::onScanResult(NimBLEAdvertisedDevice* advertisedDevice)
 }
 
 bool BluetoothHIDManager::connectToDevice(const std::string& address) {
+  // Connect + GATT discovery is the most timing-sensitive BLE procedure and can
+  // run from the idle main loop with the CPU clocked down; force full speed for
+  // its duration (same rationale as the disconnect path below).
+  HalPowerManager::Lock powerLock;
+  NimBLEClient* pClient = nullptr;
+  switch (startConnect(address, /*async=*/false, pClient)) {
+    case ConnectStep::Failed:
+      return false;
+    case ConnectStep::AlreadyConnected:
+      return true;
+    case ConnectStep::Pending:
+      // Not reachable for a synchronous connect, but keep the switch exhaustive.
+      lastError = "Connection failed";
+      lastStatus = BtStatus::ConnectFailed;
+      return false;
+    case ConnectStep::Linked:
+      break;
+  }
+  return finishConnectSetup(pClient, address);
+}
+
+// The loop task's automatic reconnects (BLE just came up with a bonded remote,
+// the remote woke, a device key was pressed while disconnected) used to call
+// connectToDevice(), which blocks until the link is up OR the connect times out
+// — BLE_CONNECT_TIMEOUT_MS, 10 s, which is the usual outcome because a sleeping
+// clicker never answers. For those 10 s nothing on the device responded, and
+// every key the user pressed to go and turn Bluetooth back off armed the next
+// one. This starts the same procedure through NimBLE's asynchronous connect
+// and returns at once; the GAP result arrives on the host task
+// (noteAsyncConnectResult) and the GATT setup finishes on the loop task
+// (serviceAsyncConnect), which is bounded by the peer, not by the timeout.
+bool BluetoothHIDManager::beginAsyncConnect(const std::string& address) {
+  if (asyncConnectInFlight()) {
+    LOG_DBG("BT", "Async connect already in flight to %s", _asyncAddr);
+    return false;
+  }
+  NimBLEClient* pClient = nullptr;
+  // Held until the procedure ends (serviceAsyncConnect / abandonAsyncConnect):
+  // the controller's connect window is as timing-sensitive as the blocking form.
+  _asyncPowerLock.emplace();
+  switch (startConnect(address, /*async=*/true, pClient)) {
+    case ConnectStep::Failed:
+      _asyncPowerLock.reset();
+      return false;
+    case ConnectStep::AlreadyConnected:
+      _asyncPowerLock.reset();
+      return true;
+    case ConnectStep::Linked: {
+      // A live link was adopted: nothing to wait for, finish right here.
+      const bool ok = finishConnectSetup(pClient, address);
+      _asyncPowerLock.reset();
+      return ok;
+    }
+    case ConnectStep::Pending:
+      break;
+  }
+  _asyncClient = pClient;
+  snprintf(_asyncAddr, sizeof(_asyncAddr), "%s", address.c_str());
+  _asyncStartedMs = millis();
+  _asyncLanded = false;
+  _asyncFailed = false;
+  LOG_INF("BT", "Async connect to %s started (up to %lu ms, device stays responsive)", _asyncAddr,
+          static_cast<unsigned long>(BLE_CONNECT_TIMEOUT_MS));
+  return true;
+}
+
+// Host-task context (ClientCallbacks). Flags only: the loop task does the work.
+void BluetoothHIDManager::noteAsyncConnectResult(NimBLEClient* pClient, const bool connected, const int reason) {
+  if (pClient != _asyncClient) return;
+  _asyncFailReason = reason;
+  if (connected) {
+    _asyncLanded = true;
+  } else {
+    _asyncFailed = true;
+  }
+}
+
+void BluetoothHIDManager::abandonAsyncConnect(const char* why) {
+  if (!asyncConnectInFlight()) return;
+  LOG_INF("BT", "Abandoning async connect to %s: %s", _asyncAddr, why);
+  if (ble_gap_conn_active()) {
+    ble_gap_conn_cancel();
+    for (int i = 0; i < 50 && ble_gap_conn_active(); i++) {
+      vTaskDelay(pdMS_TO_TICKS(10));
+    }
+  }
+  _asyncClient = nullptr;
+  _asyncAddr[0] = '\0';
+  _asyncLanded = false;
+  _asyncFailed = false;
+  _asyncPowerLock.reset();
+}
+
+// Loop task. Returns true when a link came up and its GATT setup succeeded.
+bool BluetoothHIDManager::serviceAsyncConnect() {
+  if (!asyncConnectInFlight()) return false;
+  if (_asyncLanded) {
+    NimBLEClient* pClient = _asyncClient;
+    const std::string address(_asyncAddr);
+    _asyncClient = nullptr;
+    _asyncAddr[0] = '\0';
+    _asyncLanded = false;
+    LOG_INF("BT", "Async connect to %s landed after %lu ms, finishing setup", address.c_str(),
+            static_cast<unsigned long>(millis() - _asyncStartedMs));
+    const bool ok = finishConnectSetup(pClient, address);
+    _asyncPowerLock.reset();
+    if (!ok) {
+      LOG_ERR("BT", "Async connect to %s: setup failed (%s)", address.c_str(), lastError.c_str());
+    }
+    return ok;
+  }
+  if (_asyncFailed) {
+    // Not an error worth surfacing: the remote is asleep or out of range. The
+    // background scan picks it up when it wakes.
+    LOG_INF("BT", "Async connect to %s did not land (rc=%d after %lu ms); falling back to the wake-up scan", _asyncAddr,
+            _asyncFailReason, static_cast<unsigned long>(millis() - _asyncStartedMs));
+    _asyncClient = nullptr;
+    _asyncAddr[0] = '\0';
+    _asyncFailed = false;
+    _asyncPowerLock.reset();
+    return false;
+  }
+  // Belt and braces: a procedure whose completion event never arrived.
+  if (millis() - _asyncStartedMs > BLE_CONNECT_TIMEOUT_MS + 2000) {
+    abandonAsyncConnect("no completion event");
+  }
+  return false;
+}
+
+BluetoothHIDManager::ConnectStep BluetoothHIDManager::startConnect(const std::string& address, const bool async,
+                                                                   NimBLEClient*& outClient) {
+  outClient = nullptr;
   if (!_enabled) {
     LOG_ERR("BT", "Cannot connect: Bluetooth not enabled");
     lastError = "Bluetooth not enabled";
     lastStatus = BtStatus::NotEnabled;
-    return false;
+    return ConnectStep::Failed;
   }
 
   // Check if already connected
   if (isConnected(address)) {
     LOG_INF("BT", "Already connected to %s", address.c_str());
-    return true;
+    return ConnectStep::AlreadyConnected;
   }
 
-  LOG_INF("BT", "Connecting to device %s", address.c_str());
+  LOG_INF("BT", "Connecting to device %s%s", address.c_str(), async ? " (async)" : "");
 
-  // Connect + GATT discovery is the most timing-sensitive BLE procedure and can
-  // run from the idle main loop with the CPU clocked down; force full speed for
-  // its duration (same rationale as the disconnect path below).
-  HalPowerManager::Lock powerLock;
   stopBackgroundScan();
 
   // A stray connect procedure can still be in flight here — NimBLE's
@@ -756,7 +895,7 @@ bool BluetoothHIDManager::connectToDevice(const std::string& address) {
     lastError = "Failed to create BLE client";
     lastStatus = BtStatus::ClientFailed;
     LOG_ERR("BT", "Failed to create BLE client");
-    return false;
+    return ConnectStep::Failed;
   }
 
   // Keep client lifetime under manager control so disconnect callbacks do not free it in NimBLE context.
@@ -777,15 +916,17 @@ bool BluetoothHIDManager::connectToDevice(const std::string& address) {
   // connect procedure is in flight even though the entry guard above saw none
   // — a timed-out attempt's ble_gap_conn_cancel() completes asynchronously and
   // can land between that check and this call. Cancel it and retry once.
-  const auto attemptConnect = [](NimBLEClient* client, const NimBLEAddress& addr) {
-    if (client->connect(addr)) return true;
+  // In async mode connect() returns as soon as the procedure is started; the
+  // outcome arrives through ClientCallbacks (see beginAsyncConnect).
+  const auto attemptConnect = [async](NimBLEClient* client, const NimBLEAddress& addr) {
+    if (client->connect(addr, /*deleteAttributes=*/true, async)) return true;
     if (client->getLastError() != BLE_HS_EALREADY) return false;
     LOG_INF("BT", "Connect blocked by an in-flight procedure, cancelling it and retrying");
     ble_gap_conn_cancel();
     for (int i = 0; i < 50 && ble_gap_conn_active(); i++) {
       vTaskDelay(pdMS_TO_TICKS(10));
     }
-    return client->connect(addr);
+    return client->connect(addr, /*deleteAttributes=*/true, async);
   };
 
   // Connect to device — unless a live link already exists. A stray connect
@@ -825,7 +966,7 @@ bool BluetoothHIDManager::connectToDevice(const std::string& address) {
       // Caveat: after an INSTANT failure the rc can be stale — NimBLE's early
       // guards return false without refreshing it.
       LOG_ERR("BT", "Failed to connect to %s (rc=%d)", address.c_str(), pClient->getLastError());
-      return false;
+      return ConnectStep::Failed;
     }
     LOG_INF("BT", "Reconnect with existing client failed for %s, retrying with fresh client", address.c_str());
     NimBLEClient* freshClient = NimBLEDevice::createClient(bleAddress);
@@ -833,7 +974,7 @@ bool BluetoothHIDManager::connectToDevice(const std::string& address) {
       lastError = "Failed to create BLE client";
       lastStatus = BtStatus::ClientFailed;
       LOG_ERR("BT", "Failed to create fresh BLE client for %s", address.c_str());
-      return false;
+      return ConnectStep::Failed;
     }
     pClient = freshClient;
     pClient->setSelfDelete(false, false);
@@ -846,10 +987,23 @@ bool BluetoothHIDManager::connectToDevice(const std::string& address) {
       lastError = "Connection failed";
       lastStatus = BtStatus::ConnectFailed;
       LOG_ERR("BT", "Failed to connect to %s (rc=%d)", address.c_str(), pClient->getLastError());
-      return false;
+      return ConnectStep::Failed;
     }
   }
 
+  outClient = pClient;
+  // Async: the procedure is running; the link (or its timeout) is reported later.
+  // A link adopted above, or one that raced to completion, is ready now.
+  if (async && !pClient->isConnected()) {
+    return ConnectStep::Pending;
+  }
+  return ConnectStep::Linked;
+}
+
+// Everything after the link is up: parameters, HID service discovery, report
+// subscription and the manager's bookkeeping. Blocks on the peer only (a few
+// hundred ms for a clicker), never on the connect timeout.
+bool BluetoothHIDManager::finishConnectSetup(NimBLEClient* pClient, const std::string& address) {
   const bool connParamsUpdated =
       pClient->updateConnParams(BLE_CONN_MIN_INTERVAL, BLE_CONN_MAX_INTERVAL, BLE_CONN_SETUP_LATENCY, BLE_CONN_TIMEOUT);
   LOG_INF("BT", "Connection params update request: %d", connParamsUpdated);
@@ -1722,6 +1876,18 @@ void BluetoothHIDManager::checkAutoReconnect(bool userInputDetected) {
   static unsigned long lastReconnectAttempt = 0;
   unsigned long now = millis();
 
+  // An asynchronous connect in flight: finish it when its result is in, and do
+  // not start another (the controller runs one initiating procedure at a time,
+  // and a scan cannot run beside it).
+  if (asyncConnectInFlight()) {
+    if (serviceAsyncConnect()) {
+      LOG_INF("BT", "Connected to bonded device %s", _bondedDeviceAddress.c_str());
+    }
+    if (asyncConnectInFlight()) {
+      return;
+    }
+  }
+
   // Advertisement-triggered reconnect: the background scan saw the bonded remote
   // advertising (= the user pressed one of ITS buttons). Connect right away —
   // these remotes only advertise for a short window after waking.
@@ -1743,8 +1909,7 @@ void BluetoothHIDManager::checkAutoReconnect(bool userInputDetected) {
     if (!_bondedDeviceAddress.empty() && now - lastReconnectAttempt >= 2000) {
       lastReconnectAttempt = now;
       LOG_INF("BT", "Bonded remote woke up, reconnecting to %s", _bondedDeviceAddress.c_str());
-      if (connectToDevice(_bondedDeviceAddress)) {
-        LOG_INF("BT", "Reconnected to bonded device %s", _bondedDeviceAddress.c_str());
+      if (beginAsyncConnect(_bondedDeviceAddress)) {
         return;
       }
       LOG_ERR("BT", "Wake reconnect to %s failed: %s", _bondedDeviceAddress.c_str(), lastError.c_str());
@@ -1752,12 +1917,12 @@ void BluetoothHIDManager::checkAutoReconnect(bool userInputDetected) {
   }
 
   // Bluetooth just came back up with a remote already bonded: go and get it,
-  // rather than waiting for it to advertise. Reader-only for the same reason as
-  // the physical-press fast path below — connectToDevice() blocks the loop task
-  // for the full connect timeout, and on the Bluetooth settings screen that
-  // freezes the pairing UI (the guided setup enables then scans, and the
-  // "Reconnect remote" row already connects on demand). The flag is consumed
-  // either way so it can't fire later at a surprising moment.
+  // rather than waiting for it to advertise. Reader-only: on the Bluetooth
+  // settings screen the guided setup enables then scans, and a connect
+  // procedure would stop that scan (the "Reconnect remote" row connects on
+  // demand). Asynchronous, so the reader keeps taking input while the
+  // controller looks for the remote. The flag is consumed either way so it
+  // can't fire later at a surprising moment.
   if (_pendingEnableConnect) {
     _pendingEnableConnect = false;
     const bool inReaderNow = _readerContextCallback && _readerContextCallback();
@@ -1766,13 +1931,12 @@ void BluetoothHIDManager::checkAutoReconnect(bool userInputDetected) {
     if (inReaderNow && !_scanning && _connectedDevices.empty() && !_bondedDeviceAddress.empty()) {
       lastReconnectAttempt = now;
       LOG_INF("BT", "Bluetooth back up, forcing a connect to bonded remote %s", _bondedDeviceAddress.c_str());
-      if (connectToDevice(_bondedDeviceAddress)) {
-        LOG_INF("BT", "Connected to bonded device %s", _bondedDeviceAddress.c_str());
+      if (beginAsyncConnect(_bondedDeviceAddress)) {
         return;
       }
       // Not an error worth surfacing: the remote is simply asleep or out of
       // range. The background scan below picks it up when it wakes.
-      LOG_INF("BT", "Forced connect to %s did not land (%s); falling back to the wake-up scan",
+      LOG_INF("BT", "Forced connect to %s could not start (%s); falling back to the wake-up scan",
               _bondedDeviceAddress.c_str(), lastError.c_str());
     }
   }
@@ -1805,18 +1969,17 @@ void BluetoothHIDManager::checkAutoReconnect(bool userInputDetected) {
 
   // Fast path: a physical button press on the device also tries a reconnect
   // (covers remotes that stay connectable without advertising). Reader only:
-  // connectToDevice() blocks the loop task for the full connect timeout, and in
-  // the Bluetooth settings screen every press is the user navigating — a
-  // blocking reconnect to the old bonded remote freezes the pairing UI. There
-  // the background scan (below) still reconnects a remote that wakes up, and
-  // the device list connects explicitly.
+  // in the Bluetooth settings screen every press is the user navigating, and a
+  // connect procedure to the old bonded remote would stop the pairing scan.
+  // There the background scan (below) still reconnects a remote that wakes up,
+  // and the device list connects explicitly. Asynchronous, so a press costs no
+  // freeze — and a connect already in flight is not restarted per press.
   const bool inReader = _readerContextCallback && _readerContextCallback();
   if (userInputDetected && inReader && !rememberedAddressIsRotating() && now - lastReconnectAttempt >= 2000) {
     lastReconnectAttempt = now;
     LOG_INF("BT", "Button activity detected while disconnected, reconnecting to bonded device %s",
             _bondedDeviceAddress.c_str());
-    if (connectToDevice(_bondedDeviceAddress)) {
-      LOG_INF("BT", "Reconnected to bonded device %s", _bondedDeviceAddress.c_str());
+    if (beginAsyncConnect(_bondedDeviceAddress)) {
       return;
     }
     LOG_ERR("BT", "Reconnect to bonded device %s failed: %s", _bondedDeviceAddress.c_str(), lastError.c_str());

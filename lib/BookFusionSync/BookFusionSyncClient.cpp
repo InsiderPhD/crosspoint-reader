@@ -1,6 +1,7 @@
 #include "BookFusionSyncClient.h"
 
 #include <ArduinoJson.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <SecureHttpClient.h>
 #include <Stream.h>
@@ -699,7 +700,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::requestDeviceCode(BookFusionDe
   JsonDocument body;
   body["client_id"] = CLIENT_ID;
   String bodyStr;
-  serializeJson(body, bodyStr);
+  JsonText::write(body, bodyStr);
 
   ResponseBuffer resp;
   const int httpCode = performRequest(url, "POST", "application/json", &bodyStr, &resp, nullptr, nullptr, false);
@@ -714,7 +715,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::requestDeviceCode(BookFusionDe
   }
 
   JsonDocument doc;
-  if (!resp.data || deserializeJson(doc, resp.data) != DeserializationError::Ok) {
+  if (!resp.data || JsonText::parseInPlace(doc, resp.data) != DeserializationError::Ok) {
     LOG_ERR("BFS", "requestDeviceCode JSON parse error");
     return JSON_ERROR;
   }
@@ -740,7 +741,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::pollForToken(const char* devic
   body["client_id"] = CLIENT_ID;
   body["device_code"] = deviceCode;
   String bodyStr;
-  serializeJson(body, bodyStr);
+  JsonText::write(body, bodyStr);
 
   ResponseBuffer resp;
   const int httpCode = performRequest(url, "POST", "application/json", &bodyStr, &resp, nullptr, nullptr, false);
@@ -752,7 +753,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::pollForToken(const char* devic
   }
 
   JsonDocument doc;
-  if (!resp.data || deserializeJson(doc, resp.data) != DeserializationError::Ok) {
+  if (!resp.data || JsonText::parseInPlace(doc, resp.data) != DeserializationError::Ok) {
     LOG_ERR("BFS", "pollForToken JSON parse error");
     return JSON_ERROR;
   }
@@ -799,7 +800,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::getProgress(uint32_t bookId, B
 
   if (httpCode == 200) {
     JsonDocument doc;
-    if (!resp.data || deserializeJson(doc, resp.data) != DeserializationError::Ok) {
+    if (!resp.data || JsonText::parseInPlace(doc, resp.data) != DeserializationError::Ok) {
       LOG_ERR("BFS", "getProgress JSON parse error");
       return JSON_ERROR;
     }
@@ -834,7 +835,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::setProgress(uint32_t bookId, c
   body["chapter_index"] = pos.chapterIndex;
   body["page_position_in_book"] = pos.pagePositionInBook;
   String bodyStr;
-  serializeJson(body, bodyStr);
+  JsonText::write(body, bodyStr);
 
   ResponseBuffer resp;
   const int httpCode = performRequest(url, "POST", "application/json", &bodyStr, &resp, nullptr, nullptr, true);
@@ -844,7 +845,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::setProgress(uint32_t bookId, c
   if (httpCode == 200 || httpCode == 201) {
     if (out != nullptr && resp.data != nullptr) {
       JsonDocument doc;
-      if (deserializeJson(doc, resp.data) == DeserializationError::Ok) {
+      if (JsonText::parseInPlace(doc, resp.data) == DeserializationError::Ok) {
         readBookFusionPosition(doc, *out);
       } else {
         LOG_DBG("BFS", "setProgress response JSON parse skipped");
@@ -895,7 +896,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
     reqBody["query"] = query;
   }
   String bodyStr;
-  serializeJson(reqBody, bodyStr);
+  JsonText::write(reqBody, bodyStr);
 
   // The response body streams through BookFusionSearchJsonStream during the
   // request; BookFusion's `Total-Count` header (total books across all pages)
@@ -963,7 +964,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::getDownloadUrl(uint32_t bookId
   if (httpCode != 200) return SERVER_ERROR;
 
   JsonDocument doc;
-  if (!resp.data || deserializeJson(doc, resp.data) != DeserializationError::Ok) {
+  if (!resp.data || JsonText::parseInPlace(doc, resp.data) != DeserializationError::Ok) {
     LOG_ERR("BFS", "getDownloadUrl JSON parse error");
     return JSON_ERROR;
   }
@@ -1005,7 +1006,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBookshelves(BookFusionBo
     reqBody["page"] = page;
     reqBody["per_page"] = SHELVES_PER_PAGE;
     String bodyStr;
-    serializeJson(reqBody, bodyStr);
+    JsonText::write(reqBody, bodyStr);
 
     const int countBeforePage = out.count;
     BookFusionBookshelfJsonStream responseStream(out);
@@ -1077,7 +1078,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::trackReadingTime(const uint32_
   record["foreground"] = true;
 
   String bodyStr;
-  serializeJson(body, bodyStr);
+  JsonText::write(body, bodyStr);
 
   const int httpCode = performRequest(url, "POST", "application/json", &bodyStr, nullptr, nullptr, nullptr, true);
 
@@ -1104,7 +1105,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::createBookmark(const uint32_t 
   body["page_position_in_chapter"] = bookmark.pagePositionInChapter;
   body["page_position_in_book"] = bookmark.pagePositionInBook;
   String bodyStr;
-  serializeJson(body, bodyStr);
+  JsonText::write(body, bodyStr);
 
   ResponseBuffer resp;
   const int httpCode = performRequest(url, "POST", "application/json", &bodyStr, &resp, nullptr, nullptr, true);
@@ -1120,7 +1121,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::createBookmark(const uint32_t 
     JsonDocument filter;
     filter["id"] = true;
     JsonDocument doc;
-    if (deserializeJson(doc, resp.data, DeserializationOption::Filter(filter)) == DeserializationError::Ok) {
+    if (JsonText::parseInPlace(doc, resp.data, DeserializationOption::Filter(filter)) == DeserializationError::Ok) {
       *outId = doc["id"] | 0u;
     }
   }
@@ -1158,7 +1159,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::countHighlights(const uint32_t
   JsonDocument body;
   body["book_id"] = bookId;
   String bodyStr;
-  serializeJson(body, bodyStr);
+  JsonText::write(body, bodyStr);
 
   JsonListCounterStream counter;
   int totalHeader = 0;
@@ -1198,7 +1199,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::createHighlight(const BookFusi
     body["chapter_path"].to<JsonArray>().add(highlight.chapterTitle);
   }
   String bodyStr;
-  serializeJson(body, bodyStr);
+  JsonText::write(body, bodyStr);
 
   ResponseBuffer resp;
   const int httpCode = performRequest(url, "POST", "application/json", &bodyStr, &resp, nullptr, nullptr, true);
@@ -1214,7 +1215,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::createHighlight(const BookFusi
   filter["id"] = true;
   JsonDocument doc;
   if (!resp.data ||
-      deserializeJson(doc, resp.data, DeserializationOption::Filter(filter)) != DeserializationError::Ok) {
+      JsonText::parseInPlace(doc, resp.data, DeserializationOption::Filter(filter)) != DeserializationError::Ok) {
     LOG_ERR("BFS", "createHighlight JSON parse error");
     return JSON_ERROR;
   }

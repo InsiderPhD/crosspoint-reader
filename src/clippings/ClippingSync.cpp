@@ -6,6 +6,7 @@
 #include <Epub.h>
 #include <GfxRenderer.h>
 #include <InflateReader.h>
+#include <JsonText.h>
 #include <KOReaderCredentialStore.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -53,11 +54,11 @@ bool request(freeink::SecureHttpClient& http, const std::string& url, char* buff
              const bool upload = false) {
   size_t payloadSize = 0;
   if (upload) {
-    if (doc.overflowed() || measureJson(doc) >= BUFFER_SIZE) {
+    if (doc.overflowed() || JsonText::measure(doc) >= BUFFER_SIZE) {
       LOG_ERR("CLIP", "Clipping request exceeds buffer");
       return false;
     }
-    payloadSize = serializeJson(doc, buffer, BUFFER_SIZE);
+    payloadSize = JsonText::write(doc, buffer, BUFFER_SIZE);
   }
   doc.clear();
   if (!http.begin(url)) {
@@ -85,7 +86,7 @@ bool request(freeink::SecureHttpClient& http, const std::string& url, char* buff
   }
   buffer[received] = '\0';
   // Mutable input lets ArduinoJson reference the response buffer without duplicating text.
-  const auto error = deserializeJson(doc, buffer, received, DeserializationOption::NestingLimit(4));
+  const auto error = JsonText::parseInPlace(doc, buffer, received, DeserializationOption::NestingLimit(4));
   if (error) {
     LOG_ERR("CLIP", "Invalid clipping response: %s", error.c_str());
     return false;

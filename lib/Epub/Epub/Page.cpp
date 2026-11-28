@@ -1,5 +1,6 @@
 #include "Page.h"
 
+#include <BufferedFile.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <Logging.h>
@@ -25,13 +26,13 @@ bool PageLine::serialize(Print& file) {
   return block->serialize(file);
 }
 
-std::unique_ptr<PageLine> PageLine::deserialize(FsFile& file) {
+std::unique_ptr<PageLine> PageLine::deserialize(serialization::BufferedFileReader& in) {
   int16_t xPos;
   int16_t yPos;
-  serialization::readPod(file, xPos);
-  serialization::readPod(file, yPos);
+  serialization::readPod(in, xPos);
+  serialization::readPod(in, yPos);
 
-  auto tb = TextBlock::deserialize(file);
+  auto tb = TextBlock::deserialize(in);
   if (!tb) {
     // A null block would leave a PageLine that renders nothing and crashes any
     // consumer that skips the getBlock() null check. Fail the page instead.
@@ -58,13 +59,13 @@ bool PageImage::serialize(Print& file) {
   return imageBlock->serialize(file);
 }
 
-std::unique_ptr<PageImage> PageImage::deserialize(FsFile& file) {
+std::unique_ptr<PageImage> PageImage::deserialize(serialization::BufferedFileReader& in) {
   int16_t xPos;
   int16_t yPos;
-  serialization::readPod(file, xPos);
-  serialization::readPod(file, yPos);
+  serialization::readPod(in, xPos);
+  serialization::readPod(in, yPos);
 
-  auto ib = ImageBlock::deserialize(file);
+  auto ib = ImageBlock::deserialize(in);
   if (!ib) {
     // Same contract as PageLine: a null block would crash render(), so fail the page.
     LOG_ERR("PGE", "Deserialization failed: null ImageBlock");
@@ -90,15 +91,15 @@ bool PageHorizontalRule::serialize(Print& file) {
   return true;
 }
 
-std::unique_ptr<PageHorizontalRule> PageHorizontalRule::deserialize(FsFile& file) {
+std::unique_ptr<PageHorizontalRule> PageHorizontalRule::deserialize(serialization::BufferedFileReader& in) {
   int16_t xPos = 0;
   int16_t yPos = 0;
   uint16_t width = 0;
   uint8_t thickness = 0;
-  serialization::readPod(file, xPos);
-  serialization::readPod(file, yPos);
-  serialization::readPod(file, width);
-  serialization::readPod(file, thickness);
+  serialization::readPod(in, xPos);
+  serialization::readPod(in, yPos);
+  serialization::readPod(in, width);
+  serialization::readPod(in, thickness);
 
   if (width == 0 || thickness == 0) {
     LOG_ERR("PGE", "Deserialization failed: invalid horizontal rule metadata (width=%u thickness=%u)", width,
@@ -191,26 +192,26 @@ bool PageBorderBox::serialize(Print& file) {
   return true;
 }
 
-std::unique_ptr<PageBorderBox> PageBorderBox::deserialize(FsFile& file) {
+std::unique_ptr<PageBorderBox> PageBorderBox::deserialize(serialization::BufferedFileReader& in) {
   int16_t xPos = 0;
   int16_t yPos = 0;
   uint16_t width = 0;
   uint16_t height = 0;
   CssBorderSide sides[4];
   bool shaded = false;
-  serialization::readPod(file, xPos);
-  serialization::readPod(file, yPos);
-  serialization::readPod(file, width);
-  serialization::readPod(file, height);
+  serialization::readPod(in, xPos);
+  serialization::readPod(in, yPos);
+  serialization::readPod(in, width);
+  serialization::readPod(in, height);
   for (CssBorderSide& side : sides) {
     uint8_t packed = 0;
-    serialization::readPod(file, packed);
+    serialization::readPod(in, packed);
     if (!CssBorderSide::unpack(packed, side)) {
       LOG_ERR("PGE", "Deserialization failed: invalid border edge 0x%02X", packed);
       return nullptr;
     }
   }
-  serialization::readPod(file, shaded);
+  serialization::readPod(in, shaded);
   if (width == 0 || height == 0) {
     LOG_ERR("PGE", "Deserialization failed: empty border box");
     return nullptr;
@@ -284,7 +285,7 @@ bool PageTableFragment::serialize(Print& file) {
   return true;
 }
 
-std::unique_ptr<PageTableFragment> PageTableFragment::deserialize(FsFile& file) {
+std::unique_ptr<PageTableFragment> PageTableFragment::deserialize(serialization::BufferedFileReader& in) {
   int16_t xPos = 0;
   int16_t yPos = 0;
   uint8_t columnCount = 0;
@@ -293,18 +294,18 @@ std::unique_ptr<PageTableFragment> PageTableFragment::deserialize(FsFile& file) 
   uint16_t totalHeight = 0;
   uint16_t rowCount = 0;
   bool hasBorder = true;
-  serialization::readPod(file, xPos);
-  serialization::readPod(file, yPos);
-  serialization::readPod(file, columnCount);
-  serialization::readPod(file, lineStep);
-  serialization::readPod(file, totalWidth);
-  serialization::readPod(file, totalHeight);
-  serialization::readPod(file, hasBorder);
+  serialization::readPod(in, xPos);
+  serialization::readPod(in, yPos);
+  serialization::readPod(in, columnCount);
+  serialization::readPod(in, lineStep);
+  serialization::readPod(in, totalWidth);
+  serialization::readPod(in, totalHeight);
+  serialization::readPod(in, hasBorder);
   if (columnCount == 0 || columnCount > MAX_TABLE_COLS) {
     LOG_ERR("PGE", "TableFragment: invalid columnCount %u", columnCount);
     return nullptr;
   }
-  serialization::readPod(file, rowCount);
+  serialization::readPod(in, rowCount);
   if (rowCount > MAX_TABLE_ROWS) {
     LOG_ERR("PGE", "TableFragment: invalid rowCount %u", rowCount);
     return nullptr;
@@ -314,9 +315,9 @@ std::unique_ptr<PageTableFragment> PageTableFragment::deserialize(FsFile& file) 
   for (uint16_t r = 0; r < rowCount; r++) {
     TableRow row;
     uint8_t cellCount = 0;
-    serialization::readPod(file, row.height);
-    serialization::readPod(file, row.isHeaderRow);
-    serialization::readPod(file, cellCount);
+    serialization::readPod(in, row.height);
+    serialization::readPod(in, row.isHeaderRow);
+    serialization::readPod(in, cellCount);
     if (cellCount > MAX_TABLE_COLS) {
       LOG_ERR("PGE", "TableFragment: invalid cellCount %u in row %u", cellCount, r);
       return nullptr;
@@ -325,20 +326,20 @@ std::unique_ptr<PageTableFragment> PageTableFragment::deserialize(FsFile& file) 
     for (uint8_t c = 0; c < cellCount; c++) {
       TableCell cell;
       uint8_t lineCount = 0;
-      serialization::readPod(file, cell.isHeader);
-      serialization::readPod(file, cell.colSpan);
+      serialization::readPod(in, cell.isHeader);
+      serialization::readPod(in, cell.colSpan);
       if (cell.colSpan == 0 || cell.colSpan > columnCount) {
         LOG_ERR("PGE", "TableFragment: invalid colSpan %u at row %u cell %u", cell.colSpan, r, c);
         return nullptr;
       }
-      serialization::readPod(file, lineCount);
+      serialization::readPod(in, lineCount);
       if (lineCount > MAX_CELL_LINES) {
         LOG_ERR("PGE", "TableFragment: invalid lineCount %u at row %u cell %u", lineCount, r, c);
         return nullptr;
       }
       cell.lines.reserve(lineCount);
       for (uint8_t l = 0; l < lineCount; l++) {
-        auto tb = TextBlock::deserialize(file);
+        auto tb = TextBlock::deserialize(in);
         if (!tb) {
           LOG_ERR("PGE", "TableFragment: TextBlock deserialize failed r%u c%u l%u", r, c, l);
           return nullptr;
@@ -646,42 +647,42 @@ bool Page::serialize(Print& file) const {
   return true;
 }
 
-std::unique_ptr<Page> Page::deserialize(FsFile& file) {
+std::unique_ptr<Page> Page::deserialize(serialization::BufferedFileReader& in) {
   auto page = std::unique_ptr<Page>(new (std::nothrow) Page());
 
   uint16_t count;
-  serialization::readPod(file, count);
+  serialization::readPod(in, count);
 
   for (uint16_t i = 0; i < count; i++) {
     uint8_t tag;
-    serialization::readPod(file, tag);
+    serialization::readPod(in, tag);
 
     if (tag == TAG_PageLine) {
-      auto pl = PageLine::deserialize(file);
+      auto pl = PageLine::deserialize(in);
       if (!pl) {
         return nullptr;
       }
       page->elements.push_back(std::move(pl));
     } else if (tag == TAG_PageImage) {
-      auto pi = PageImage::deserialize(file);
+      auto pi = PageImage::deserialize(in);
       if (!pi) {
         return nullptr;
       }
       page->elements.push_back(std::move(pi));
     } else if (tag == TAG_PageHorizontalRule) {
-      auto rule = PageHorizontalRule::deserialize(file);
+      auto rule = PageHorizontalRule::deserialize(in);
       if (!rule) {
         return nullptr;
       }
       page->elements.push_back(std::move(rule));
     } else if (tag == TAG_PageTable) {
-      auto table = PageTableFragment::deserialize(file);
+      auto table = PageTableFragment::deserialize(in);
       if (!table) {
         return nullptr;
       }
       page->elements.push_back(std::move(table));
     } else if (tag == TAG_PageBorderBox) {
-      auto box = PageBorderBox::deserialize(file);
+      auto box = PageBorderBox::deserialize(in);
       if (!box) {
         return nullptr;
       }
@@ -694,7 +695,7 @@ std::unique_ptr<Page> Page::deserialize(FsFile& file) {
 
   // Deserialize footnotes
   uint16_t fnCount;
-  serialization::readPod(file, fnCount);
+  serialization::readPod(in, fnCount);
   if (fnCount > MAX_FOOTNOTES_PER_PAGE) {
     LOG_ERR("PGE", "Invalid footnote count %u", fnCount);
     return nullptr;
@@ -702,8 +703,8 @@ std::unique_ptr<Page> Page::deserialize(FsFile& file) {
   page->footnotes.resize(fnCount);
   for (uint16_t i = 0; i < fnCount; i++) {
     auto& entry = page->footnotes[i];
-    if (file.read(entry.number, sizeof(entry.number)) != sizeof(entry.number) ||
-        file.read(entry.href, sizeof(entry.href)) != sizeof(entry.href)) {
+    if (in.read(entry.number, sizeof(entry.number)) != sizeof(entry.number) ||
+        in.read(entry.href, sizeof(entry.href)) != sizeof(entry.href)) {
       LOG_ERR("PGE", "Failed to read footnote %u", i);
       return nullptr;
     }
@@ -711,7 +712,7 @@ std::unique_ptr<Page> Page::deserialize(FsFile& file) {
     entry.href[sizeof(entry.href) - 1] = '\0';
 
     uint16_t textLen;
-    serialization::readPod(file, textLen);
+    serialization::readPod(in, textLen);
     if (textLen > MAX_FOOTNOTE_TEXT_BYTES) {
       LOG_ERR("PGE", "Invalid footnote text length %u", textLen);
       return nullptr;
@@ -723,8 +724,8 @@ std::unique_ptr<Page> Page::deserialize(FsFile& file) {
         // reference still works from the menu. The seek keeps the stream aligned
         // for the entries after it.
         LOG_ERR("PGE", "No heap for footnote text (%u bytes); skipping body", textLen);
-        if (!file.seekCur(textLen)) return nullptr;
-      } else if (file.read(buf.get(), textLen) != textLen) {
+        if (!in.seek(in.position() + textLen)) return nullptr;
+      } else if (in.read(buf.get(), textLen) != textLen) {
         LOG_ERR("PGE", "Failed to read footnote text %u", i);
         return nullptr;
       } else {

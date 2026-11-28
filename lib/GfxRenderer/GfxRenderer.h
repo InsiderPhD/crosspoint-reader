@@ -500,4 +500,14 @@ class GfxRenderer {
   bool copyRegionToBuffer(int logicalX, int logicalY, int logicalW, int logicalH, uint8_t* buf, size_t bufSize) const;
   bool copyBufferToRegion(int logicalX, int logicalY, int logicalW, int logicalH, const uint8_t* buf,
                           size_t bufSize) const;
+
+  // Two-call refresh split (HalDisplay::triggerDisplay/completeDisplay): the
+  // frame goes out and the waveform starts; completeDisplay() waits it out. On
+  // the X3 the call returns while the panel refreshes, so CPU-only work (strip
+  // renders into a scratch via beginStripTarget) can run meanwhile. The
+  // framebuffer must not be written before completeDisplay(). Elsewhere the
+  // refresh completes inside triggerDisplay() and completeDisplay() is a no-op.
+  // Same frame bookkeeping and fading-fix power-off as displayBuffer().
+  void triggerDisplay(HalDisplay::RefreshMode refreshMode = HalDisplay::FAST_REFRESH) const;
+  void completeDisplay() const;
 };

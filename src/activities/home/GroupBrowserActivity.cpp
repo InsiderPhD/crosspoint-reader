@@ -27,6 +27,7 @@
 #include "LibraryScan.h"
 #include "MappedInputManager.h"
 #include "ReadingStatsDetailActivity.h"
+#include "activities/settings/HardcoverBookActivity.h"
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -611,6 +612,10 @@ void GroupBrowserActivity::dispatchBookAction(BookContextMenu::Action action, co
     case BookContextMenu::Action::SyncBook:
       SyncBookLauncher::start(path);  // replaces this activity
       return;
+    case BookContextMenu::Action::Hardcover:
+      startActivityForResult(std::make_unique<HardcoverBookActivity>(renderer, mappedInput, path, title),
+                             [this](const ActivityResult&) { requestUpdate(); });
+      break;
     case BookContextMenu::Action::Rename:
       renameFlow.start(
           *this, renderer, mappedInput, path,

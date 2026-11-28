@@ -4,6 +4,7 @@
 // values are write-only: a GET only says whether one is set, and an update
 // that omits one keeps the stored value.
 #include <ArduinoJson.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <esp_task_wdt.h>
 
@@ -23,7 +24,7 @@ bool readRequestJson(WebServer& server, JsonDocument& doc) {
     server.send(400, "text/plain", "Missing JSON body");
     return false;
   }
-  const DeserializationError err = deserializeJson(doc, server.arg("plain"));
+  const DeserializationError err = JsonText::parse(doc, server.arg("plain"));
   if (err) {
     server.send(400, "text/plain", String("Invalid JSON: ") + err.c_str());
     return false;
@@ -38,7 +39,7 @@ bool hasString(JsonVariantConst value) { return value.is<const char*>(); }
 // Streams one serialised object of a JSON array; skips (logs) one that does
 // not fit the buffer rather than sending a truncated object.
 void sendArrayItem(WebServer& server, const JsonDocument& doc, char* buffer, const size_t size, bool& first) {
-  const size_t written = serializeJson(doc, buffer, size);
+  const size_t written = JsonText::write(doc, buffer, size);
   if (written >= size) {
     LOG_ERR("WEB", "API item over %u bytes skipped", static_cast<unsigned>(size));
     return;

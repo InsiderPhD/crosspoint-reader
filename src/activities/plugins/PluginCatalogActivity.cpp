@@ -7,6 +7,7 @@
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <MD5Builder.h>
 #include <SecureHttpClient.h>
@@ -453,7 +454,7 @@ void readTitleDesc(const std::string& path, PluginRef& ref, const bool deviceMan
   filter["description"] = true;
   if (deviceManifest) filter["browse"]["url"] = true;
   JsonDocument doc;
-  if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return;
+  if (JsonText::parse(doc, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return;
   if (doc["title"].is<const char*>()) ref.title = doc["title"].as<const char*>();
   if (doc["description"].is<const char*>()) ref.description = doc["description"].as<const char*>();
   if (deviceManifest) {
@@ -516,7 +517,7 @@ bool PluginCatalogActivity::loadManifest() {
   std::string raw;
   if (!Storage.readFileToString("PCAT", manifestPath, MAX_MANIFEST_SIZE, raw)) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, raw) != DeserializationError::Ok) return false;
+  if (JsonText::parse(doc, raw) != DeserializationError::Ok) return false;
 
   // Relative token / config paths live in the plugin's own folder.
   const std::string pluginDir = manifestPath.substr(0, manifestPath.rfind('/'));
@@ -648,7 +649,7 @@ bool PluginCatalogActivity::loadBrowseListIndex(int& status) {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, response) != DeserializationError::Ok) {
+  if (JsonText::parse(doc, response) != DeserializationError::Ok) {
     LOG_ERR("PCAT", "browse list index parse failed: %s", url.c_str());
     return false;
   }
@@ -1375,7 +1376,7 @@ void PluginCatalogActivity::computeInstallStatus() {
     }
     JsonDocument doc;
     std::string installed;
-    if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) == DeserializationError::Ok) {
+    if (JsonText::parse(doc, raw, DeserializationOption::Filter(filter)) == DeserializationError::Ok) {
       installed = doc["version"] | "";
     }
     item.status =
@@ -1391,7 +1392,7 @@ void PluginCatalogActivity::beginAuth() {
   const int status = apiRequest(substituted(manifest.authReq.url, nullptr), manifest.authReq.method,
                                 substituted(manifest.authReq.body, nullptr), headers, response);
   JsonDocument doc;
-  if (status < 200 || status >= 300 || deserializeJson(doc, response) != DeserializationError::Ok) {
+  if (status < 200 || status >= 300 || JsonText::parse(doc, response) != DeserializationError::Ok) {
     fail(StrId::STR_PLUGIN_AUTH_FAILED);
     return;
   }
@@ -1426,7 +1427,7 @@ void PluginCatalogActivity::pollAuth() {
   if (status < 0) return;  // transient transport failure: keep polling
 
   JsonDocument doc;
-  if (deserializeJson(doc, response) == DeserializationError::Ok) {
+  if (JsonText::parse(doc, response) == DeserializationError::Ok) {
     const JsonVariantConst root = doc.as<JsonVariantConst>();
     const std::string newToken = variantToString(resolvePath(root, manifest.authTokenPath));
     if (!newToken.empty()) {
@@ -1563,7 +1564,7 @@ void PluginCatalogActivity::downloadItem(const Item& item) {
       return;
     }
     JsonDocument doc;
-    if (deserializeJson(doc, response) != DeserializationError::Ok) {
+    if (JsonText::parse(doc, response) != DeserializationError::Ok) {
       fail(StrId::STR_DOWNLOAD_FAILED);
       return;
     }

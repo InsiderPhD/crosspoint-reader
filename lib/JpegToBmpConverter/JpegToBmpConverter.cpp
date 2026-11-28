@@ -52,7 +52,8 @@ void writeBmpHeader8bit(Print& bmpOut, const int width, const int height) {
   bmpOut.write('B');
   bmpOut.write('M');
   write32(bmpOut, fileSize);
-  write32(bmpOut, 0);                      // Reserved
+  write16(bmpOut, GRAY8_COVER_STAMP);      // Reserved1: source tones, no shadow lift
+  write16(bmpOut, 0);                      // Reserved2
   write32(bmpOut, 14 + 40 + paletteSize);  // Offset to pixel data
 
   // DIB Header (BITMAPINFOHEADER - 40 bytes)
@@ -285,9 +286,9 @@ static void writeOutputRow(BmpConvertCtx* ctx, const uint8_t* srcRow, int outY) 
   memset(ctx->bmpRow, 0, ctx->bytesPerRow);
 
   if ((USE_8BIT_OUTPUT || ctx->eightBit) && !ctx->oneBit) {
-    for (int x = 0; x < ctx->outWidth; x++) {
-      ctx->bmpRow[x] = adjustPixel(ctx->toneLut[srcRow[x]]);
-    }
+    // Source tones as they are: the 8-bit cover feeds a 16-level draw, which
+    // shows them; the shadow lift is for the dithered outputs below.
+    memcpy(ctx->bmpRow, srcRow, ctx->outWidth);
   } else if (ctx->oneBit) {
     for (int x = 0; x < ctx->outWidth; x++) {
       const uint8_t gray = ctx->toneLut[srcRow[x]];
@@ -336,8 +337,9 @@ static void flushScaledRow(BmpConvertCtx* ctx) {
   memset(ctx->bmpRow, 0, ctx->bytesPerRow);
 
   if ((USE_8BIT_OUTPUT || ctx->eightBit) && !ctx->oneBit) {
+    // Source tones (area-averaged) as they are, as in writeOutputRow.
     for (int x = 0; x < ctx->outWidth; x++) {
-      ctx->bmpRow[x] = adjustPixel(scaledGray(ctx, x));
+      ctx->bmpRow[x] = (ctx->rowCount[x] > 0) ? static_cast<uint8_t>(ctx->rowAccum[x] / ctx->rowCount[x]) : 0;
     }
   } else if (ctx->oneBit) {
     for (int x = 0; x < ctx->outWidth; x++) {
@@ -594,7 +596,10 @@ JpegScratchLease::~JpegScratchLease() {
 // Internal implementation with configurable target size and bit depth
 bool JpegToBmpConverter::jpegFileToBmpStreamInternal(FsFile& jpegFile, Print& sink, int targetWidth, int targetHeight,
                                                      bool oneBit, bool crop, bool eightBit) {
-  LOG_DBG("JPG", "Converting JPEG to %s BMP (target: %dx%d)", oneBit ? "1-bit" : eightBit ? "8-bit" : "2-bit",
+  LOG_DBG("JPG", "Converting JPEG to %s BMP (target: %dx%d)",
+          oneBit     ? "1-bit"
+          : eightBit ? "8-bit"
+                     : "2-bit",
           targetWidth, targetHeight);
 
   // The decoder object (and, below, the MCU buffer) comes from the scratch
@@ -654,12 +659,16 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(FsFile& jpegFile, Print& si
   // costs a fraction of the real pass — into a histogram, then the decoder is
   // re-opened for the real pass. A failure here is not fatal: the cover simply
   // converts with the identity curve.
+  // An 8-bit cover keeps the source tones (its 16-level draw shows them), so
+  // it skips the pre-pass and takes the identity curve an empty histogram builds.
   LumaHistogram hist;
-  jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
-  jpeg->setUserPointer(&hist);
-  if (jpeg->decode(0, 0, JPEG_SCALE_EIGHTH) != 1) {
-    LOG_ERR("JPG", "Luminance pre-pass failed (err=%d); converting without tone curve", jpeg->getLastError());
-    hist.reset();
+  if (!(eightBit && !oneBit)) {
+    jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
+    jpeg->setUserPointer(&hist);
+    if (jpeg->decode(0, 0, JPEG_SCALE_EIGHTH) != 1) {
+      LOG_ERR("JPG", "Luminance pre-pass failed (err=%d); converting without tone curve", jpeg->getLastError());
+      hist.reset();
+    }
   }
   jpeg->close();
   CoverToneCurve& toneCurve = sharedCoverToneCurve();

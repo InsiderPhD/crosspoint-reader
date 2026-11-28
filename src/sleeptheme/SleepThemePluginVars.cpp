@@ -8,6 +8,7 @@
 #if CROSSPOINT_SD_PLUGINS  // SD-card plugins: PSRAM boards only, see lib/DevicePolicy
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <Memory.h>
 
@@ -184,7 +185,7 @@ void mergeDaily(const std::string& dir, pluginhttp::Headers& out) {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, line.get(), lineLen) != DeserializationError::Ok || !doc.is<JsonObjectConst>()) {
+  if (JsonText::parseInPlace(doc, line.get(), lineLen) != DeserializationError::Ok || !doc.is<JsonObjectConst>()) {
     LOG_ERR("STH", "%s line %lu is not a JSON object", path.c_str(), static_cast<unsigned long>(target + 1));
     return;
   }

@@ -3,9 +3,11 @@
 #include <BitmapHelpers.h>
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
+#include <PackedPlaneTiles.h>
 #include <stdint.h>
 
 #include <cassert>
+#include <cstddef>
 
 #include "DitherUtils.h"
 
@@ -232,6 +234,124 @@ struct DirectPixelWriter {
       fb[byteIndex] &= ~bitMask;  // Clear bit (draw black)
     } else {
       fb[byteIndex] |= bitMask;  // Set bit (draw white)
+    }
+  }
+
+  // --- Byte-at-a-time rows (PackedPlaneTiles.h) --------------------------------
+  // What writePixel() does to each 2-bit tone in this mode, as the two pens the
+  // tile blitters merge in one write. False when a pixel's fate depends on more
+  // than its tone: the B/W Bayer dither (threshold per position) and 4-bit .px4
+  // levels stay per-pixel.
+  bool packedPens(packedPlane::Pens& pens, const bool writeWhiteInBw = false) const {
+    if (bwDither || levels4Bit) return false;
+    uint8_t set = 0;
+    uint8_t clear = 0;
+    switch (mode) {
+      case GfxRenderer::BW:
+        clear = 0x07;  // tones 0..2 are ink; white is left unless the caller paints it
+        if (writeWhiteInBw) set = 0x08;
+        break;
+      case GfxRenderer::GRAYSCALE_MSB:
+      case GfxRenderer::GRAYSCALE_LSB:
+        for (uint8_t tone = 0; tone < 4; tone++) {
+          const auto pixel = grayPlanePixel(tone, mode == GfxRenderer::GRAYSCALE_MSB, absolute);
+          if (!pixel.write) continue;
+          (pixel.black ? clear : set) |= static_cast<uint8_t>(1u << tone);
+        }
+        break;
+      case GfxRenderer::GRAY16_PLANE:
+        for (uint8_t tone = 0; tone < 4; tone++) {
+          const bool ink = (gray16Mask >> gray16planes::kImage2BitInk[tone]) & 1;
+          if (ink) {
+            clear |= static_cast<uint8_t>(1u << tone);
+          } else if (writeWhiteInBw) {
+            set |= static_cast<uint8_t>(1u << tone);
+          }
+        }
+        break;
+      default:
+        return false;
+    }
+    pens = packedPlane::pensOf(set, clear);
+    return true;
+  }
+
+  // A picture row runs down one physical column (portrait, either way up): rows are drawn a byte column at a time.
+  bool drawsByteColumns() const { return phyXStepX == 0; }
+
+  // How many rows from logical row y drawRows() takes in one call (at most 8): in portrait the rows up to the edge
+  // of the framebuffer byte column row y lies in, so one call fills whole bytes; in landscape eight.
+  int rowRun(const int y, const int maxRows) const {
+    int run = 8;
+    if (drawsByteColumns()) {
+      const int phyX = phyXBase + y * phyXStepY;
+      run = phyXStepY > 0 ? 8 - (phyX & 7) : (phyX & 7) + 1;
+    }
+    return run < maxRows ? run : maxRows;
+  }
+
+  // For a loop that reads rows in batches: the most rows, up to maxRows, from logical row y whose end is the edge of
+  // a byte column, so a column is not split between two reads (each half would merge the same bytes again). maxRows
+  // itself where it cannot or need not.
+  int alignedRowCount(const int y, const int maxRows) const {
+    if (!drawsByteColumns() || maxRows < 8) return maxRows;
+    for (int n = maxRows; n > maxRows - 8; n--) {
+      const int nextPhyX = phyXBase + (y + n) * phyXStepY;
+      if ((nextPhyX & 7) == (phyXStepY > 0 ? 0 : 7)) return n;
+    }
+    return maxRows;
+  }
+
+  // Draw `count` (1..8, as rowRun() gives) rows of 2-bit tones (MSB first), rows[i] holding logical row y + i,
+  // columns [colStart, colEnd) of each with the picture's left edge at logical x: the same bits as beginRow() +
+  // writePixel() for every pixel of them, under `pens` (packedPens()). Columns the band does not hold are skipped.
+  void drawRows(const uint8_t* const* rows, const int count, const int x, const int y, const int colStart,
+                const int colEnd, const packedPlane::Pens& pens) {
+    if (count <= 0 || colStart >= colEnd || !pens.any()) return;
+    const int frameBits = static_cast<int>(displayWidthBytes) * 8;
+    const int rowBytes = (colEnd + 3) / 4;  // the bytes a row needs for columns < colEnd
+    if (!drawsByteColumns()) {
+      // Landscape: a picture row runs along one physical row, which it lies on wholly or not at all.
+      for (int r = 0; r < count; r++) {
+        beginRow(y + r);
+        int first = colStart, end = colEnd;
+        int bandStart, bandEnd;
+        bandColRange(x, colEnd, bandStart, bandEnd);
+        if (bandStart > first) first = bandStart;
+        if (bandEnd < end) end = bandEnd;
+        if (first >= end) continue;
+        packedPlane::drawRowSpan(rows[r], rowBytes, first, end,
+                                 fb + static_cast<ptrdiff_t>(rowPhyYBase - originY) * displayWidthBytes,
+                                 rowPhyXBase + x * phyXStepX, phyXStepX, frameBits, pens);
+      }
+      return;
+    }
+    // Portrait: every row here shares one physical byte column (rowRun()); the rows beyond it, should a caller pass
+    // more, go round again.
+    const ptrdiff_t columnStep = static_cast<ptrdiff_t>(phyYStepX) * displayWidthBytes;
+    for (int r = 0; r < count;) {
+      beginRow(y + r);
+      const int phyX = rowPhyXBase;
+      int run = phyXStepY > 0 ? 8 - (phyX & 7) : (phyX & 7) + 1;
+      if (run > count - r) run = count - r;
+      if (phyX >= 0 && phyX < frameBits) {
+        int first = colStart, end = colEnd;
+        int bandStart, bandEnd;
+        bandColRange(x, colEnd, bandStart, bandEnd);
+        if (bandStart > first) first = bandStart;
+        if (bandEnd < end) end = bandEnd;
+        if (first < end) {
+          const uint8_t* lanes[8] = {};
+          for (int i = 0; i < run; i++) {
+            lanes[(phyX + i * phyXStepY) & 7] = rows[r + i];
+          }
+          const int sy = rowPhyYBase + (x + first) * phyYStepX - originY;
+          packedPlane::drawByteColumn(lanes, rowBytes, first, end,
+                                      fb + static_cast<ptrdiff_t>(sy) * displayWidthBytes + (phyX >> 3), columnStep,
+                                      pens);
+        }
+      }
+      r += run;
     }
   }
 };

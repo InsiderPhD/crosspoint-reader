@@ -23,6 +23,7 @@ static_assert(gray16planes::kImage2BitInk[1] == freeink::gray16::image2BitToInk4
               gray16planes::kImage2BitInk[2] == freeink::gray16::image2BitToInk4(2));
 #endif
 #include "GlyphBitmap.h"
+#include "PackedBitmapRows.h"
 
 namespace {
 // Letter spacing goes between two visible glyphs only: never beside a space (word gaps have
@@ -1241,6 +1242,46 @@ void GfxRenderer::drawIcon(const uint8_t bitmap[], const int x, const int y, con
   }
 }
 
+namespace {
+
+// PackedBitmapRows.h names the orientations in GfxRenderer's order.
+static_assert(static_cast<int>(packedBitmap::Turn::Portrait) == GfxRenderer::Portrait &&
+              static_cast<int>(packedBitmap::Turn::LandscapeClockwise) == GfxRenderer::LandscapeClockwise &&
+              static_cast<int>(packedBitmap::Turn::PortraitInverted) == GfxRenderer::PortraitInverted &&
+              static_cast<int>(packedBitmap::Turn::LandscapeCounterClockwise) ==
+                  GfxRenderer::LandscapeCounterClockwise);
+
+// What drawPixel() does to each 2-bit bitmap value (0 black .. 3 white) in the renderer's mode, as PackedPlaneTiles.h
+// pens: B/W inks everything but white; the gray planes follow grayPlanePixel() (overlay masks set the two mid tones,
+// absolute planes write every pixel); a 16-level plane inks the tones whose anchor level its mask has and writes the
+// rest white, as drawBitmap()'s drawPixelRaw() call does.
+packedPlane::Pens bitmapPens(const GfxRenderer& r) {
+  const GfxRenderer::RenderMode mode = r.getRenderMode();
+  uint8_t set = 0;
+  uint8_t clear = 0;
+  for (uint8_t val = 0; val < 4; val++) {
+    const auto bit = static_cast<uint8_t>(1u << val);
+    if (mode == GfxRenderer::BW) {
+      if (val < 3) clear |= bit;
+    } else if (mode == GfxRenderer::GRAYSCALE_LSB || mode == GfxRenderer::GRAYSCALE_MSB) {
+      const auto pixel = grayPlanePixel(val, mode == GfxRenderer::GRAYSCALE_MSB, r.grayPlanesAreAbsolute());
+      if (pixel.write) (pixel.black ? clear : set) |= bit;
+    } else if (mode == GfxRenderer::GRAY16_PLANE) {
+      (r.gray16PlaneInk(gray16planes::kImage2BitInk[val]) ? clear : set) |= bit;
+    }
+  }
+  return packedPlane::pensOf(set, clear);
+}
+
+// drawBitmap1Bit()'s drawPixel(x, y, true) for every non-white value: ink, except in a 16-level plane whose mask
+// has no black (level 15), where it writes nothing.
+packedPlane::Pens bitmap1BitPens(const GfxRenderer& r) {
+  const bool inks = r.getRenderMode() != GfxRenderer::GRAY16_PLANE || r.gray16PlaneInk(15);
+  return packedPlane::pensOf(0, inks ? 0x07 : 0);
+}
+
+}  // namespace
+
 void GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, const int maxWidth, const int maxHeight,
                              const float cropX, const float cropY) const {
   if (fontCacheManager_ && fontCacheManager_->isScanning()) return;
@@ -1311,6 +1352,25 @@ void GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
     LOG_DBG("GFX", "x-map alloc failed (%d entries); using the per-pixel path", xSpan);
   }
 
+  // Unscaled rows go out a framebuffer byte at a time (PackedBitmapRows.h) instead of a drawPixel() per pixel: in
+  // portrait eight rows per byte column, which needs 8 x outputRowSize of lanes (a heap temporary, freed with the row
+  // buffers; too large for the stack at 1.6 KB for an 800 px row); in landscape a row at a time with no lanes. The
+  // visible source columns are the per-pixel loop's: screen x in [0, screen width). A scaled draw, or no room for the
+  // lanes, keeps the per-pixel loop.
+  const int screenWidth = getScreenWidth();
+  const int shownFirst = cropPixX + std::max(0, -x);
+  const int shownEnd = cropPixX + std::min(xSpan, screenWidth - x);
+  const bool portraitTurn = orientation == Portrait || orientation == PortraitInverted;
+  uint8_t* lanes = nullptr;
+  if (!isScaled && portraitTurn && shownFirst < shownEnd) {
+    lanes = static_cast<uint8_t*>(malloc(static_cast<size_t>(outputRowSize) * 8));
+    if (!lanes) LOG_DBG("GFX", "lane alloc failed (%d bytes); using the per-pixel path", outputRowSize * 8);
+  }
+  packedBitmap::Rows packed(getWriteTarget(), panelWidthBytes, getWriteOriginY(), getWriteRows(), panelWidth,
+                            panelHeight, static_cast<packedBitmap::Turn>(orientation), bitmapPens(*this), outputRowSize,
+                            lanes, shownFirst, shownEnd, std::max(x, 0));
+  const bool usePacked = !isScaled && packed.usable();
+
   for (int bmpY = 0; bmpY < (bitmap.getHeight() - cropPixY); bmpY++) {
     // The BMP's (0, 0) is the bottom-left corner (if the height is positive, top-left if negative).
     // Screen's (0, 0) is the top-left corner.
@@ -1325,6 +1385,8 @@ void GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
 
     if (bitmap.readNextRow(outputRow, rowBytes) != BmpReaderError::Ok) {
       LOG_ERR("GFX", "Failed to read row %d from bitmap", bmpY);
+      packed.flush();  // the rows read so far are drawn, as the per-pixel path had drawn them
+      free(lanes);
       free(xMap);
       return;
     }
@@ -1335,6 +1397,11 @@ void GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
 
     if (bmpY < cropPixY) {
       // Skip the row if it's outside the crop area
+      continue;
+    }
+
+    if (usePacked) {
+      packed.add(outputRow, screenY);
       continue;
     }
 
@@ -1369,6 +1436,8 @@ void GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
     }
   }
 
+  packed.flush();
+  free(lanes);
   free(xMap);
 }
 
@@ -1395,6 +1464,54 @@ void GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
   }
   auto* outputRow = rowScratch.get();
   auto* rowBytes = rowScratch.get() + outputRowSize;
+
+  // Unscaled: rows are read a batch at a time (one read through the storage lock for ~2 KB of rows instead of one
+  // ~25-byte read per row), expanded to the 2-bit packing through the image's two levels (Bitmap::expandOneBitRow,
+  // the bytes readNextRow() would give), and drawn a framebuffer byte at a time (PackedBitmapRows.h). The batch
+  // (2 KB) and the portrait lanes (8 x outputRowSize) are heap temporaries freed before return: a Recent Books grid
+  // draws several covers in a row, and both are too large for the stack. Without the memory, or scaled, the row-by-row
+  // per-pixel loop below draws as before.
+  if (!isScaled && bitmap.getHeight() > 0) {
+    const int srcW = bitmap.getWidth();
+    const int srcH = bitmap.getHeight();
+    const int srcRowBytes = bitmap.getRowBytes();
+    constexpr int kBatchBytes = 2048;
+    const int batchRows = std::max(1, std::min(srcH, kBatchBytes / std::max(1, srcRowBytes)));
+    const int screenWidth = getScreenWidth();
+    const int screenHeight = getScreenHeight();
+    const int shownFirst = std::max(0, -x);
+    const int shownEnd = std::min(srcW, screenWidth - x);
+    const bool portraitTurn = orientation == Portrait || orientation == PortraitInverted;
+    auto batch = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(batchRows) * srcRowBytes);
+    uint8_t* lanes = nullptr;
+    if (batch && portraitTurn) lanes = static_cast<uint8_t*>(malloc(static_cast<size_t>(outputRowSize) * 8));
+    packedBitmap::Rows packed(getWriteTarget(), panelWidthBytes, getWriteOriginY(), getWriteRows(), panelWidth,
+                              panelHeight, static_cast<packedBitmap::Turn>(orientation), bitmap1BitPens(*this),
+                              outputRowSize, lanes, shownFirst, shownEnd, std::max(x, 0));
+    if (batch && (packed.usable() || shownFirst >= shownEnd)) {
+      uint8_t zero, one;
+      bitmap.oneBitLevels(zero, one);
+      for (int bmpY = 0; bmpY < srcH && packed.usable(); bmpY += batchRows) {
+        const int rows = std::min(batchRows, srcH - bmpY);
+        if (bitmap.readRawRows(batch.get(), rows) != BmpReaderError::Ok) {
+          LOG_ERR("GFX", "Failed to read rows %d-%d from 1-bit bitmap", bmpY, bmpY + rows - 1);
+          break;
+        }
+        for (int r = 0; r < rows; ++r) {
+          const int bmpYOffset = bitmap.isTopDown() ? bmpY + r : srcH - 1 - (bmpY + r);
+          const int screenY = y + bmpYOffset;
+          if (screenY < 0 || screenY >= screenHeight) continue;
+          Bitmap::expandOneBitRow(zero, one, batch.get() + static_cast<size_t>(r) * srcRowBytes, outputRow, srcW);
+          packed.add(outputRow, screenY);
+        }
+      }
+      packed.flush();
+      free(lanes);
+      return;
+    }
+    free(lanes);
+    LOG_DBG("GFX", "1-bit batch buffers unavailable; using the per-pixel path");
+  }
 
   for (int bmpY = 0; bmpY < bitmap.getHeight(); bmpY++) {
     // Read rows sequentially using readNextRow
@@ -2525,3 +2642,16 @@ void GfxRenderer::getOrientedViewableTRBL(int* outTop, int* outRight, int* outBo
       break;
   }
 }
+
+void GfxRenderer::triggerDisplay(const HalDisplay::RefreshMode refreshMode) const {
+  // Same per-frame bookkeeping as displayBuffer(): the off-panel pixel tally
+  // belongs to the frame that is leaving now.
+  if (outOfRangePixels > MAX_LOGGED_OUT_OF_RANGE) {
+    LOG_ERR("GFX", "!! %lu more off-panel pixels this frame (not logged)",
+            static_cast<unsigned long>(outOfRangePixels - MAX_LOGGED_OUT_OF_RANGE));
+  }
+  outOfRangePixels = 0;
+  display.triggerDisplay(refreshMode, fadingFix);
+}
+
+void GfxRenderer::completeDisplay() const { display.completeDisplay(); }

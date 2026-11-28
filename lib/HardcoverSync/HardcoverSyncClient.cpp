@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <SecureHttpClient.h>
@@ -58,7 +59,8 @@ constexpr char Q_EDITION_BY_ISBN[] =
     "{id pages book{id pages}}}";
 constexpr char Q_SEARCH[] = "query($q:String!){search(query:$q,query_type:\"Book\",per_page:5,page:1){ids}}";
 constexpr char Q_BOOKS[] =
-    "query($ids:[Int!]){books(where:{id:{_in:$ids}}){id title pages default_ebook_edition{id pages}}}";
+    "query($ids:[Int!]){books(where:{id:{_in:$ids}}){id title pages default_ebook_edition{id pages isbn_13}"
+    "contributions{author{name}}}}";
 constexpr char Q_USER_BOOK[] =
     "query($b:Int!,$u:Int!){user_books(where:{book_id:{_eq:$b},user_id:{_eq:$u}},limit:1)"
     "{id status_id user_book_reads(order_by:{id:desc},limit:1){id started_at finished_at}}}";
@@ -168,7 +170,7 @@ Error runQuery(const JsonDocument& request, JsonDocument& response) {
   }
 
   String body;
-  serializeJson(request, body);
+  JsonText::write(request, body);
 
   if (!g_client->begin(API_URL)) {
     LOG_ERR("HCS", "HTTP begin failed");
@@ -236,7 +238,7 @@ Error runQuery(const JsonDocument& request, JsonDocument& response) {
   // const input: ArduinoJson copies the strings it keeps, so the parsed document
   // stays valid after `resp` is freed on return.
   if (!resp.data ||
-      deserializeJson(response, static_cast<const char*>(resp.data), resp.len) != DeserializationError::Ok) {
+      JsonText::parse(response, static_cast<const char*>(resp.data), resp.len) != DeserializationError::Ok) {
     LOG_ERR("HCS", "Response JSON parse failed");
     return Error::JSON_ERROR;
   }
@@ -336,17 +338,18 @@ Error linkByIsbn(const char* isbn13, HardcoverBookLink& link) {
   link.editionId = edition["id"] | 0;
   link.pages = edition["pages"] | 0;
   if (link.pages <= 0) link.pages = edition["book"]["pages"] | 0;
+  link.verified = false;  // an EPUB's ISBN can belong to another title; checked on the next push
   LOG_INF("HCS", "Linked by ISBN %s: book %d edition %d (%d pages)", isbn13, static_cast<int>(link.bookId),
           static_cast<int>(link.editionId), static_cast<int>(link.pages));
   return Error::OK;
 }
 
 // Title key for matching: lowercase ASCII letters and digits, non-ASCII bytes
-// kept as-is, everything else dropped, cut at a subtitle colon.
-// "The Hobbit: or There and Back Again" -> "thehobbit".
-void titleKey(const char* title, char* out, const size_t outLen) {
+// kept as-is, everything else dropped. With cutAtSubtitle the key stops at the
+// first colon: "The Hobbit: or There and Back Again" -> "thehobbit".
+void titleKey(const char* title, char* out, const size_t outLen, const bool cutAtSubtitle) {
   size_t n = 0;
-  for (const char* p = title; *p && *p != ':' && n + 1 < outLen; ++p) {
+  for (const char* p = title; *p && !(cutAtSubtitle && *p == ':') && n + 1 < outLen; ++p) {
     const auto c = static_cast<unsigned char>(*p);
     if (c >= 0x80) {
       out[n++] = static_cast<char>(c);
@@ -357,69 +360,208 @@ void titleKey(const char* title, char* out, const size_t outLen) {
   out[n] = '\0';
 }
 
-// Search by title + first author, then accept the first candidate (in search
-// rank order) whose title matches the EPUB's. Fuzzy search alone would link a
-// book to whatever ranked first, and a wrong link silently logs progress
-// against someone else's book.
-Error linkByTitle(const char* title, const char* author, HardcoverBookLink& link) {
-  if (!title || title[0] == '\0') return Error::NOT_FOUND;
+// The EPUB's first author's surname as a key: "Suzanne Collins" and
+// "Collins, Suzanne" both give "collins". Empty when there is no author.
+void authorSurnameKey(const char* author, char* out, const size_t outLen) {
+  out[0] = '\0';
+  if (!author || author[0] == '\0') return;
+  // Only the first of several " & "-joined authors.
+  const char* amp = strstr(author, " & ");
+  const size_t len = amp ? static_cast<size_t>(amp - author) : strlen(author);
+  const char* comma = static_cast<const char*>(memchr(author, ',', len));
+  size_t from = 0;
+  size_t to = len;
+  if (comma) {
+    to = static_cast<size_t>(comma - author);  // "Surname, Given"
+  } else {
+    for (size_t i = len; i > 0; --i) {  // "Given Surname": the last word
+      if (author[i - 1] == ' ') {
+        from = i;
+        break;
+      }
+    }
+  }
+  size_t n = 0;
+  for (size_t i = from; i < to && n + 1 < outLen; ++i) {
+    const auto c = static_cast<unsigned char>(author[i]);
+    if (c >= 0x80) {
+      out[n++] = static_cast<char>(c);
+    } else if (isalnum(c)) {
+      out[n++] = static_cast<char>(tolower(c));
+    }
+  }
+  out[n] = '\0';
+}
 
-  char wanted[64];
-  titleKey(title, wanted, sizeof(wanted));
-  if (wanted[0] == '\0') return Error::NOT_FOUND;
+// True when any of the Hardcover book's contributors carries the surname, or
+// when the EPUB names no author to check against.
+bool authorMatches(JsonVariantConst book, const char* surname) {
+  if (surname[0] == '\0') return true;
+  for (JsonVariantConst contribution : book["contributions"].as<JsonArrayConst>()) {
+    char key[64];
+    titleKey(contribution["author"]["name"] | "", key, sizeof(key), false);
+    if (strstr(key, surname) != nullptr) return true;
+  }
+  return false;
+}
 
-  // Subtitle dropped; only the first of several " & "-joined authors.
+// Study guides, summaries and reviews are listed on Hardcover under the book's
+// own title plus a subtitle; cut at the colon they look like the book.
+bool looksLikeCompanion(const char* fullKey) {
+  static constexpr const char* kMarkers[] = {"review", "summary", "studyguide", "analysis", "workbook", "sparknotes"};
+  for (const char* marker : kMarkers) {
+    if (strstr(fullKey, marker) != nullptr) return true;
+  }
+  return false;
+}
+
+// How well a Hardcover book fits the EPUB: 3 = whole title equal and the author
+// present; 2 = title up to its subtitle equal (or the EPUB's title with a series
+// tag after it) and the author present, never a companion title; 1 = the same
+// without an author to check against; 0 = not this book. A fuzzy search alone
+// would link a book to whatever ranked first, and a wrong link silently logs
+// progress against someone else's book: "Mockingjay" once linked to
+// "Mockingjay: by Suzanne Collins - Review" (2026-11-28).
+struct TitleWanted {
+  char full[96];
+  char cut[64];
+  char surname[32];
+};
+
+void wantedFor(const char* title, const char* author, TitleWanted& wanted) {
+  titleKey(title, wanted.cut, sizeof(wanted.cut), true);
+  titleKey(title, wanted.full, sizeof(wanted.full), false);
+  authorSurnameKey(author, wanted.surname, sizeof(wanted.surname));
+}
+
+int matchQuality(JsonVariantConst book, const TitleWanted& wanted) {
+  const char* foundTitle = book["title"] | "";
+  char foundCut[64];
+  char foundFull[96];
+  titleKey(foundTitle, foundCut, sizeof(foundCut), true);
+  titleKey(foundTitle, foundFull, sizeof(foundFull), false);
+  const bool authorOk = authorMatches(book, wanted.surname);
+  if (strcmp(foundFull, wanted.full) == 0 && authorOk) return 3;
+  if (looksLikeCompanion(foundFull)) return 0;
+  const size_t cutLen = strlen(wanted.cut);
+  const bool cutMatches = strcmp(foundCut, wanted.cut) == 0 ||
+                          // "The Hunger Games (The Hunger Games, #1)" for "The Hunger Games"
+                          (cutLen > 0 && strncmp(foundCut, wanted.cut, cutLen) == 0 && foundCut[cutLen] != '\0');
+  if (!cutMatches) return 0;
+  if (wanted.surname[0] == '\0') return 1;
+  return authorOk ? 2 : 0;
+}
+
+// A book from a Q_BOOKS response as the link screen shows it.
+void fillCandidate(JsonVariantConst book, HardcoverCandidate& out) {
+  out = HardcoverCandidate{};
+  out.bookId = jsonId(book["id"]);
+  out.editionId = book["default_ebook_edition"]["id"] | 0;
+  out.pages = book["default_ebook_edition"]["pages"] | 0;
+  if (out.pages <= 0) out.pages = book["pages"] | 0;
+  strlcpy(out.title, book["title"] | "", sizeof(out.title));
+  strlcpy(out.author, book["contributions"][0]["author"]["name"] | "", sizeof(out.author));
+  strlcpy(out.isbn13, book["default_ebook_edition"]["isbn_13"] | "", sizeof(out.isbn13));
+}
+
+// "title author" (subtitle and co-authors dropped) into Hardcover's search; the
+// ids come back in rank order.
+Error searchIds(const char* title, const char* author, int32_t* candidates, const size_t max, size_t& count,
+                char* searchText, const size_t searchTextLen) {
+  count = 0;
   const char* colon = strchr(title, ':');
   const int titleLen = colon ? static_cast<int>(colon - title) : static_cast<int>(strlen(title));
   const char* amp = author ? strstr(author, " & ") : nullptr;
   const int authorLen = !author ? 0 : (amp ? static_cast<int>(amp - author) : static_cast<int>(strlen(author)));
-  char searchText[128];
-  snprintf(searchText, sizeof(searchText), "%.*s %.*s", titleLen, title, authorLen, author ? author : "");
-
-  int32_t candidates[MAX_SEARCH_CANDIDATES] = {};
-  size_t candidateCount = 0;
-  {
-    JsonDocument request;
-    request["query"] = Q_SEARCH;
-    request["variables"]["q"] = searchText;
-    JsonDocument response;
-    const Error err = runQuery(request, response);
-    if (err != Error::OK) return err;
-    for (JsonVariantConst id : response["data"]["search"]["ids"].as<JsonArrayConst>()) {
-      if (candidateCount >= MAX_SEARCH_CANDIDATES) break;
-      const int32_t value = jsonId(id);
-      if (value > 0) candidates[candidateCount++] = value;
-    }
-  }
-  if (candidateCount == 0) return Error::NOT_FOUND;
-
+  snprintf(searchText, searchTextLen, "%.*s %.*s", titleLen, title, authorLen, author ? author : "");
   JsonDocument request;
-  request["query"] = Q_BOOKS;
-  JsonArray ids = request["variables"]["ids"].to<JsonArray>();
-  for (size_t i = 0; i < candidateCount; i++) ids.add(candidates[i]);
+  request["query"] = Q_SEARCH;
+  request["variables"]["q"] = searchText;
   JsonDocument response;
   const Error err = runQuery(request, response);
   if (err != Error::OK) return err;
+  for (JsonVariantConst id : response["data"]["search"]["ids"].as<JsonArrayConst>()) {
+    if (count >= max) break;
+    const int32_t value = jsonId(id);
+    if (value > 0) candidates[count++] = value;
+  }
+  return count == 0 ? Error::NOT_FOUND : Error::OK;
+}
 
+Error queryBooks(const int32_t* ids, const size_t count, JsonDocument& response) {
+  JsonDocument request;
+  request["query"] = Q_BOOKS;
+  JsonArray list = request["variables"]["ids"].to<JsonArray>();
+  for (size_t i = 0; i < count; i++) list.add(ids[i]);
+  return runQuery(request, response);
+}
+
+Error linkByTitle(const char* title, const char* author, HardcoverBookLink& link) {
+  if (!title || title[0] == '\0') return Error::NOT_FOUND;
+  TitleWanted wanted;
+  wantedFor(title, author, wanted);
+  if (wanted.cut[0] == '\0') return Error::NOT_FOUND;
+
+  char searchText[128];
+  int32_t candidates[MAX_SEARCH_CANDIDATES] = {};
+  size_t candidateCount = 0;
+  Error err =
+      searchIds(title, author, candidates, MAX_SEARCH_CANDIDATES, candidateCount, searchText, sizeof(searchText));
+  if (err != Error::OK) return err;
+  JsonDocument response;
+  err = queryBooks(candidates, candidateCount, response);
+  if (err != Error::OK) return err;
   JsonArrayConst books = response["data"]["books"];
+
+  // The best fit wins; search rank breaks ties.
+  int bestQuality = 0;
+  JsonVariantConst best;
   for (size_t i = 0; i < candidateCount; i++) {
     for (JsonVariantConst book : books) {
       if (jsonId(book["id"]) != candidates[i]) continue;
-      char found[64];
-      titleKey(book["title"] | "", found, sizeof(found));
-      if (strcmp(found, wanted) != 0) break;
-
-      link.bookId = candidates[i];
-      link.editionId = book["default_ebook_edition"]["id"] | 0;
-      link.pages = book["default_ebook_edition"]["pages"] | 0;
-      if (link.pages <= 0) link.pages = book["pages"] | 0;
-      LOG_INF("HCS", "Linked by title \"%s\": book %d edition %d (%d pages)", searchText, static_cast<int>(link.bookId),
-              static_cast<int>(link.editionId), static_cast<int>(link.pages));
-      return Error::OK;
+      const int quality = matchQuality(book, wanted);
+      if (quality == 0) {
+        LOG_DBG("HCS", "Rejected candidate %d \"%s\"", static_cast<int>(candidates[i]), book["title"] | "");
+      } else if (quality > bestQuality) {
+        bestQuality = quality;
+        best = book;
+      }
+      break;
     }
   }
-  LOG_INF("HCS", "No title match among %u results for \"%s\"", static_cast<unsigned>(candidateCount), searchText);
-  return Error::NOT_FOUND;
+  if (bestQuality == 0) {
+    LOG_INF("HCS", "No title match among %u results for \"%s\"", static_cast<unsigned>(candidateCount), searchText);
+    return Error::NOT_FOUND;
+  }
+  link.bookId = jsonId(best["id"]);
+  link.editionId = best["default_ebook_edition"]["id"] | 0;
+  link.pages = best["default_ebook_edition"]["pages"] | 0;
+  if (link.pages <= 0) link.pages = best["pages"] | 0;
+  link.verified = true;
+  LOG_INF("HCS", "Linked by title \"%s\" -> \"%s\": book %d edition %d (%d pages)", searchText, best["title"] | "",
+          static_cast<int>(link.bookId), static_cast<int>(link.editionId), static_cast<int>(link.pages));
+  return Error::OK;
+}
+
+// A link made before the author and companion checks existed, or by ISBN, is
+// checked once against the same rules: NOT_FOUND means the linked Hardcover
+// book is not this EPUB. One request, then never again for that link.
+Error verifyLink(const HardcoverBookInfo& book, HardcoverBookLink& link) {
+  TitleWanted wanted;
+  wantedFor(book.title ? book.title : "", book.author, wanted);
+  if (wanted.cut[0] == '\0') return Error::OK;  // nothing to check against
+  JsonDocument response;
+  const Error err = queryBooks(&link.bookId, 1, response);
+  if (err != Error::OK) return err;
+  JsonVariantConst found = response["data"]["books"][0];
+  if (found.isNull()) return Error::NOT_FOUND;  // the book is gone from Hardcover
+  if (matchQuality(found, wanted) == 0) {
+    LOG_INF("HCS", "Cached link for \"%s\" is \"%s\" (book %d): not this book, matching again", wanted.full,
+            found["title"] | "", static_cast<int>(link.bookId));
+    return Error::NOT_FOUND;
+  }
+  link.verified = true;
+  return Error::OK;
 }
 
 // An unlinked book whose last match attempt failed within the retry window.
@@ -430,7 +572,13 @@ bool recentlyMissed(const HardcoverBookLink& link) {
 }
 
 Error ensureLinked(const HardcoverBookInfo& book, HardcoverBookLink& link) {
-  if (link.bookId != 0) return Error::OK;
+  if (link.bookId != 0) {
+    if (link.verified) return Error::OK;
+    const Error check = verifyLink(book, link);
+    if (check != Error::NOT_FOUND) return Error::OK;  // verified, or Hardcover unreachable: push as before
+    // Wrong book: everything on Hardcover's side belonged to it. Start over.
+    link = HardcoverBookLink{};
+  }
 
   const uint32_t now = static_cast<uint32_t>(time(nullptr));
   Error err = Error::NOT_FOUND;
@@ -597,7 +745,7 @@ Error updateRead(HardcoverBookLink& link, const ProgressStep& step, bool& outSta
 // routinely short of "completed" (finished at 97%, marked read by hand, stats
 // switched on later).
 Error pushOnce(HardcoverBookLink& link, const ProgressStep* steps, const size_t stepCount, const bool finished,
-               bool& outStale, bool& outAlreadyRead) {
+               const bool reread, bool& outStale, bool& outAlreadyRead) {
   outStale = false;
   outAlreadyRead = false;
 
@@ -609,8 +757,15 @@ Error pushOnce(HardcoverBookLink& link, const ProgressStep* steps, const size_t 
     Error err = lookupUserBook(link, status);
     if (err != Error::OK) return err;
     if (status == STATUS_READ) {
-      outAlreadyRead = true;
-      return Error::OK;
+      if (!reread) {
+        outAlreadyRead = true;
+        return Error::OK;
+      }
+      // A re-read: back to Currently Reading, and the steps below open a new
+      // read (lookupUserBook left readId 0, the old read being finished).
+      LOG_INF("HCS", "Re-reading a book Hardcover has as Read; starting a new read");
+      link.readId = 0;
+      link.startedAt[0] = '\0';
     }
     // Missing from the shelves, or shelved as Want to Read / DNF: reading it
     // on the device makes it Currently Reading.
@@ -763,7 +918,7 @@ HardcoverSyncClient::Error HardcoverSyncClient::pushProgress(const HardcoverBook
   bool stale = false;
   bool alreadyRead = false;
   for (int attempt = 0; attempt < 2; attempt++) {
-    err = pushOnce(link, steps, stepCount, finished, stale, alreadyRead);
+    err = pushOnce(link, steps, stepCount, finished, book.reread, stale, alreadyRead);
     if (err != OK || !stale) break;
     LOG_INF("HCS", "Cached Hardcover ids were stale; looking them up again");
     link.userBookId = 0;
@@ -834,4 +989,58 @@ const char* HardcoverSyncClient::errorString(const Error error) {
       return "Book not found on Hardcover";
   }
   return "Unknown error";
+}
+
+HardcoverSyncClient::Error HardcoverSyncClient::describeLink(const char* epubPath, HardcoverCandidate& out) {
+  out = HardcoverCandidate{};
+  if (!HC_TOKEN_STORE.hasToken()) return NO_TOKEN;
+  HardcoverBookLink link;
+  if (!HardcoverBookStore::load(epubPath, link) || link.bookId == 0) return NOT_FOUND;
+  ConnectionScope scope;
+  JsonDocument response;
+  const Error err = queryBooks(&link.bookId, 1, response);
+  if (err != OK) return err;
+  JsonVariantConst found = response["data"]["books"][0];
+  if (found.isNull()) return NOT_FOUND;
+  fillCandidate(found, out);
+  return OK;
+}
+
+HardcoverSyncClient::Error HardcoverSyncClient::searchCandidates(const char* title, const char* author,
+                                                                 HardcoverCandidate* out, const size_t max,
+                                                                 size_t& count) {
+  count = 0;
+  if (!HC_TOKEN_STORE.hasToken()) return NO_TOKEN;
+  if (!title || title[0] == '\0' || max == 0) return NOT_FOUND;
+  ConnectionScope scope;
+  char searchText[128];
+  int32_t ids[MAX_SEARCH_CANDIDATES] = {};
+  size_t idCount = 0;
+  Error err = searchIds(title, author, ids, max < MAX_SEARCH_CANDIDATES ? max : MAX_SEARCH_CANDIDATES, idCount,
+                        searchText, sizeof(searchText));
+  if (err != OK) return err;
+  JsonDocument response;
+  err = queryBooks(ids, idCount, response);
+  if (err != OK) return err;
+  JsonArrayConst books = response["data"]["books"];
+  for (size_t i = 0; i < idCount && count < max; i++) {
+    for (JsonVariantConst book : books) {
+      if (jsonId(book["id"]) != ids[i]) continue;
+      fillCandidate(book, out[count++]);
+      break;
+    }
+  }
+  return count == 0 ? NOT_FOUND : OK;
+}
+
+bool HardcoverSyncClient::linkTo(const char* epubPath, const HardcoverCandidate& pick) {
+  if (pick.bookId == 0) return false;
+  HardcoverBookLink link;  // everything on the account's side belonged to the old book
+  link.bookId = pick.bookId;
+  link.editionId = pick.editionId;
+  link.pages = pick.pages;
+  link.verified = true;
+  LOG_INF("HCS", "Linked by hand to \"%s\": book %d edition %d (%d pages)", pick.title, static_cast<int>(pick.bookId),
+          static_cast<int>(pick.editionId), static_cast<int>(pick.pages));
+  return HardcoverBookStore::save(epubPath, link);
 }

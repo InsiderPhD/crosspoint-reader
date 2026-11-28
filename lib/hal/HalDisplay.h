@@ -58,6 +58,13 @@ class HalDisplay {
   // partial-refresh baseline. No-op if they are already down. Must be called with
   // the render lock held — it drives the same SPI bus as the render task.
   void powerOffIdle();
+  // Drop the panel's booster between frames on drivers that keep it up after a
+  // refresh (X3 UC8253; no-op elsewhere), retaining controller RAM so the next
+  // refresh keeps its differential baseline and FAST mode. Waits out a pending
+  // refresh first. Must be called with the render lock held. The next refresh
+  // pays the PON ramp (~130 ms on the X3), so this is for a device that has
+  // gone idle, not for between page turns.
+  void powerOffBetweenFrames() { einkDisplay.powerOffBetweenFrames(); }
 
   // Arm a full DC-balanced (GC) flash for the next refresh regardless of the
   // mode the caller requests. Used to scrub accumulated partial-refresh
@@ -102,6 +109,10 @@ class HalDisplay {
   // maintenance (S3) flashes the screen once it passes 5 minutes, so a refresh
   // path that forgets it gets a full flash mid-reading.
   unsigned long msSinceLastRefresh() const { return millis() - _lastRefreshMs; }
+  // The millis() stamp behind msSinceLastRefresh(): a caller that acts once per
+  // frame (the idle panel power-off) latches it to tell a new frame from the one
+  // it already handled.
+  unsigned long lastRefreshMs() const { return _lastRefreshMs; }
 
   void copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_t* msbBuffer);
   void copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer);
@@ -206,6 +217,22 @@ class HalDisplay {
   unsigned long _lastRefreshMs = 0;
   uint16_t _fastRefreshStreak = 0;
   bool _fastScrubSuspended = false;
+
+ public:
+  // Two-call refresh split (EInkDisplay::triggerDisplay/completeDisplay). On the
+  // X3 triggerDisplay() pushes the frame, fires the waveform and returns while it
+  // runs (~130-770 ms); completeDisplay() waits it out and performs the
+  // post-waveform DTM1 sync. The framebuffer must not be written between the two
+  // calls (the sync re-reads it); strip renders into a scratch buffer are fine.
+  // On the X4 family the refresh completes inside triggerDisplay() and
+  // completeDisplay() is a no-op, so this is displayBuffer() by another name
+  // there. Same refresh policy and timestamp bookkeeping as displayBuffer().
+  void triggerDisplay(RefreshMode mode = RefreshMode::FAST_REFRESH, bool turnOffScreen = false) {
+    applyRefreshPolicy(mode);
+    einkDisplay.triggerDisplay(static_cast<EInkDisplay::RefreshMode>(mode), turnOffScreen);
+    _lastRefreshMs = millis();
+  }
+  void completeDisplay() { einkDisplay.completeDisplay(); }
 };
 
 extern HalDisplay display;

@@ -106,5 +106,8 @@ charge strip, touch-controller sleep). Unverified on hardware:
 
 - **Swipe directions.** Assumed to share the tap frame
   (`MappedInputManager::processTouchInput`).
-- **GPIO5.** The SDK carries it as a provisional Confirm input; nothing on the
-  front of the device is known to drive it.
+- **GPIO5.** Not a button: it reads active whenever a magnet sits on the back
+  (a magnetic stand or cover), so it is a hall sensor. It was carried as Confirm
+  until 2026-11-27, when a stand made Power open the RAM investigator, blocked
+  sleep and turned page presses into the long-press-Confirm action. It is now
+  unassigned; a cover/dock sensor built on it is a possible follow-up.

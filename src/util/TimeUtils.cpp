@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <ctime>
 
+#include "AsciiParse.h"
 #include "CrossPointSettings.h"
 #include "TimeZoneRegistry.h"
 
@@ -281,10 +282,17 @@ uint32_t TimeUtils::getDayOrdinalForDate(const int year, const unsigned month, c
 }
 
 bool TimeUtils::parseIsoUtc(const char* iso, uint32_t& epochOut) {
-  int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
-  if (iso == nullptr || sscanf(iso, "%d-%d-%dT%d:%d:%d", &year, &month, &day, &hour, &minute, &second) != 6) {
-    return false;
-  }
+  // "YYYY-MM-DDThh:mm:ss"; anything after the seconds ("Z", ".123Z") is ignored, as sscanf's
+  // "%d-%d-%dT%d:%d:%d" ignored it. Hand-parsed: one sscanf links newlib's whole scanf engine and
+  // its float parser (AsciiParse.h).
+  int date[3] = {0, 0, 0};
+  int clock[3] = {0, 0, 0};
+  const char* p = iso;
+  if (iso == nullptr || ascii_parse::decimalFields(p, '-', date, 3) != 3 || *p != 'T') return false;
+  p++;
+  if (ascii_parse::decimalFields(p, ':', clock, 3) != 3) return false;
+  const int year = date[0], month = date[1], day = date[2];
+  const int hour = clock[0], minute = clock[1], second = clock[2];
   if (year < 2024 || month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 ||
       minute > 59 || second < 0 || second > 60) {
     return false;

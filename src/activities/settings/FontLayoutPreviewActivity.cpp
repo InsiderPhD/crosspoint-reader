@@ -21,8 +21,7 @@
 // Enum value labels reuse the StrIds already defined for the flat Reader
 // settings list (SettingsList.h) so translations stay in one place.
 namespace {
-constexpr StrId kFamilyLabels[] = {StrId::STR_BOOKERLY, StrId::STR_INTER, StrId::STR_OPEN_DYSLEXIC,
-                                   StrId::STR_MONOSPACE};
+constexpr StrId kFamilyLabels[] = {StrId::STR_BOOKERLY};
 constexpr StrId kSizeLabels[] = {StrId::STR_SMALL, StrId::STR_MEDIUM, StrId::STR_LARGE, StrId::STR_X_LARGE};
 // Same order as the persisted index (CrossPointSettings::LINE_COMPRESSION).
 constexpr StrId kSpacingLabels[] = {

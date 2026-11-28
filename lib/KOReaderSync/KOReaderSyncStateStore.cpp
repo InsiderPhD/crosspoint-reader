@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <MD5Builder.h>
 
@@ -31,7 +32,7 @@ bool KOReaderSyncStateStore::loadLastSyncTimestamp(const char* epubPath, int64_t
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, json) != DeserializationError::Ok) {
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) {
     LOG_ERR("KRS", "Sidecar JSON parse error: %s", sidecarPath);
     return false;
   }
@@ -58,14 +59,14 @@ bool KOReaderSyncStateStore::saveLastSyncTimestamp(const char* epubPath, const i
   if (Storage.exists(sidecarPath)) {
     String existing = Storage.readFile(sidecarPath);
     if (!existing.isEmpty()) {
-      deserializeJson(doc, existing);
+      JsonText::parse(doc, existing);
     }
   }
 
   doc["last_sync_timestamp"] = timestamp;
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
 
   const bool ok = Storage.writeFile(sidecarPath, json);
   if (!ok) {
@@ -87,7 +88,7 @@ bool KOReaderSyncStateStore::loadLastSyncedPosition(const char* epubPath, KORead
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, json) != DeserializationError::Ok) {
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) {
     LOG_ERR("KRS", "Sidecar JSON parse error: %s", sidecarPath);
     return false;
   }
@@ -113,7 +114,7 @@ bool KOReaderSyncStateStore::saveLastSyncedPosition(const char* epubPath, const 
   if (Storage.exists(sidecarPath)) {
     String existing = Storage.readFile(sidecarPath);
     if (!existing.isEmpty()) {
-      deserializeJson(doc, existing);
+      JsonText::parse(doc, existing);
     }
   }
 
@@ -123,7 +124,7 @@ bool KOReaderSyncStateStore::saveLastSyncedPosition(const char* epubPath, const 
   doc["last_sync_total_pages"] = position.totalPages;
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
 
   const bool ok = Storage.writeFile(sidecarPath, json);
   if (!ok) {

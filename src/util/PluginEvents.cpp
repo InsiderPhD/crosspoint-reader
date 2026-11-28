@@ -6,6 +6,7 @@
 #include <FsHelpers.h>
 #include <HalPowerManager.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <KOReaderDocumentId.h>
 #include <Logging.h>
 #include <WiFi.h>
@@ -131,7 +132,7 @@ bool sidecarHas(const char* book, const char* key) {
   JsonDocument filter;
   filter[key] = true;
   JsonDocument doc;
-  if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return false;
+  if (JsonText::parse(doc, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return false;
   const JsonVariantConst v = doc[key];
   if (v.is<const char*>()) return v.as<const char*>()[0] != '\0';
   return v.is<long long>() && !v.is<bool>();
@@ -168,7 +169,7 @@ void refreshSubscriptions() {
     JsonDocument filter;
     filter["events"] = true;
     JsonDocument doc;
-    if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) continue;
+    if (JsonText::parse(doc, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) continue;
     Subscriber sub;
     for (JsonPairConst kv : doc["events"].as<JsonObjectConst>()) {
       const int e = eventFromName(kv.key().c_str());
@@ -249,7 +250,7 @@ void emit(const Event e, const Var* vars, const size_t varCount) {
   }
   std::string line;
   line.reserve(160);
-  serializeJson(doc, line);
+  JsonText::write(doc, line);
   line += '\n';
   if (line.size() > MAX_EVENT_LINE) {
     LOG_ERR("PEVT", "event line too large (%u); dropped", static_cast<unsigned>(line.size()));
@@ -299,7 +300,7 @@ bool loadDrainManifest(const Subscriber& sub, DrainManifest& out) {
   filter["auth"] = true;
   filter["events"] = true;
   JsonDocument doc;
-  if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return false;
+  if (JsonText::parse(doc, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return false;
 
   out.tokenFile = pluginhttp::inPluginDir(sub.dir, doc["token"]["file"] | "");
   out.tokenPath = doc["token"]["path"] | "token";
@@ -361,7 +362,7 @@ uint32_t timeoutFor(const uint32_t deadline) {
 bool deliverLine(const DrainManifest& mf, const std::string& lineText, std::string& token,
                  const pluginhttp::Headers& config, const uint32_t deadline) {
   JsonDocument doc;
-  if (deserializeJson(doc, lineText) != DeserializationError::Ok) return true;
+  if (JsonText::parse(doc, lineText) != DeserializationError::Ok) return true;
   const int e = eventFromName(doc["e"] | "");
   const DrainManifest::Handler* handler = nullptr;
   for (const auto& h : mf.handlers) {
@@ -485,7 +486,7 @@ void drainQueued(size_t budget, const DrainMode mode, const uint32_t deadline) {
         filter["e"] = true;
         JsonDocument event;
         const int e =
-            deserializeJson(event, lineText, DeserializationOption::Filter(filter)) == DeserializationError::Ok
+            JsonText::parse(event, lineText, DeserializationOption::Filter(filter)) == DeserializationError::Ok
                 ? eventFromName(event["e"] | "")
                 : -1;
         eligible = e >= 0 && (sub.connectMask & (1u << e));

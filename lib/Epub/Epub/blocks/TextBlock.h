@@ -9,6 +9,10 @@
 #include "Block.h"
 #include "BlockStyle.h"
 
+namespace serialization {
+class BufferedFileReader;  // lib/Serialization: the window a block reads itself back through
+}
+
 // Represents a line of text on a page.
 //
 // All per-word data lives in ONE flat heap allocation (the arena) rather than
@@ -38,9 +42,38 @@
 // word start to the regular suffix. Both arrays are omitted from the arena
 // entirely when no word on the line has a split (zero per-word RAM cost when
 // bionic reading is disabled).
+//
+// The slice of BlockStyle a laid-out line still needs once it is resident (ported from
+// witchhunt-reader 0e290c0d9). A TextBlock is the product of layout: the parser has consumed
+// the block's margins, padding and indent into each word's xpos and the line's y before the
+// block exists, and nothing read them back; yet every resident line carried the full
+// BlockStyle (~36 B) and the section cache 26 B of it per line. What rendering reads is the font
+// selection (fontOverride), the letter spacing the positions were computed for
+// (characterSpacing), and the alignment, kept as layout provenance. 8 B in RAM, 6 B on disk.
+// The parser keeps the full style on the ParsedText that produced the line (addLineToPage).
+struct RenderStyle {
+  CssTextAlign alignment = CssTextAlign::Justify;
+  int8_t characterSpacing = 0;  // half-pixel steps, see GfxRenderer::drawText
+  int fontOverride = 0;         // 0 = use default reader font; non-zero overrides fontId for this block
+
+  RenderStyle() = default;
+  explicit RenderStyle(const BlockStyle& style)
+      : alignment(style.alignment), characterSpacing(style.characterSpacing), fontOverride(style.fontOverride) {}
+  // Compatibility for callers written against the full BlockStyle (`const BlockStyle& s =
+  // block.getBlockStyle()`): the three fields above, the rest defaulted. Binding to a const
+  // reference extends the temporary's life to the caller's scope.
+  operator BlockStyle() const {
+    BlockStyle style;
+    style.alignment = alignment;
+    style.characterSpacing = characterSpacing;
+    style.fontOverride = fontOverride;
+    return style;
+  }
+};
+
 class TextBlock final : public Block {
  private:
-  BlockStyle blockStyle;
+  RenderStyle renderStyle;
   uint16_t numWords = 0;
   uint16_t textBytes = 0;  // total size of the text region, including NULs
   bool bionicPresent = false;
@@ -72,8 +105,12 @@ class TextBlock final : public Block {
   TextBlock(const TextBlock&) = delete;
   TextBlock& operator=(const TextBlock&) = delete;
 
-  void setBlockStyle(const BlockStyle& blockStyle) { this->blockStyle = blockStyle; }
-  const BlockStyle& getBlockStyle() const { return blockStyle; }
+  // Only the render slice of `blockStyle` is kept (see RenderStyle).
+  void setBlockStyle(const BlockStyle& blockStyle) { renderStyle = RenderStyle(blockStyle); }
+  // The render slice: fontOverride, characterSpacing and alignment. Converts to a BlockStyle
+  // with the other fields defaulted for callers that still name that type.
+  const RenderStyle& getBlockStyle() const { return renderStyle; }
+  const RenderStyle& getRenderStyle() const { return renderStyle; }
   bool isEmpty() override { return numWords == 0; }
   bool valid() const { return isValid; }
   uint16_t wordCount() const { return numWords; }
@@ -96,5 +133,5 @@ class TextBlock final : public Block {
   void render(const GfxRenderer& renderer, int fontId, int x, int y) const;
   BlockType getType() override { return TEXT_BLOCK; }
   bool serialize(Print& file) const;
-  static std::unique_ptr<TextBlock> deserialize(FsFile& file);
+  static std::unique_ptr<TextBlock> deserialize(serialization::BufferedFileReader& in);
 };

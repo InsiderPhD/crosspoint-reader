@@ -75,8 +75,16 @@ class BufferedFileReader {
  public:
   BufferedFileReader(HalFile& file, const size_t capacity)
       : file(file), buf(makeUniqueNoThrow<uint8_t[]>(capacity)), cap(buf ? capacity : 0), bufStart(file.position()) {}
+  // Reads through a window the caller owns (null or zero bytes: passthrough). For a caller that
+  // reads many records through one handle and keeps the window with itself instead of taking a
+  // block per read (Section's page loads); `window` must outlive this reader.
+  BufferedFileReader(HalFile& file, uint8_t* window, const size_t capacity)
+      : file(file), ext(window), cap(window ? capacity : 0), bufStart(file.position()) {}
   BufferedFileReader(const BufferedFileReader&) = delete;
   BufferedFileReader& operator=(const BufferedFileReader&) = delete;
+
+  // False when there is no window: every read goes straight to the file.
+  bool buffered() const { return cap != 0; }
 
   size_t read(void* dst, size_t len) {
     auto* p = static_cast<uint8_t*>(dst);
@@ -91,14 +99,23 @@ class BufferedFileReader {
       if (off == fill) {
         bufStart += fill;
         off = 0;
-        const int n = file.read(buf.get(), cap);
+        fill = 0;
+        if (len >= cap) {
+          // A payload at least a window long (a line's word arena, a long alt text) is read
+          // straight past the window in one call instead of being pumped through it cap bytes
+          // at a time; the window is empty here, so the position stays exact.
+          const int n = file.read(p, len);
+          const size_t got = n < 0 ? 0 : static_cast<size_t>(n);
+          bufStart += got;
+          total += got;
+          break;
+        }
+        const int n = file.read(data(), cap);
         fill = n < 0 ? 0 : static_cast<size_t>(n);
         if (fill == 0) break;  // EOF or error
       }
       const size_t chunk = std::min(len, fill - off);
-      // Typed local: cppcheck misreads unique_ptr<uint8_t[]>::get() arithmetic as void*.
-      const uint8_t* const data = buf.get();
-      memcpy(p, data + off, chunk);
+      memcpy(p, data() + off, chunk);
       p += chunk;
       off += chunk;
       len -= chunk;
@@ -124,8 +141,12 @@ class BufferedFileReader {
   }
 
  private:
+  // Typed accessor: cppcheck misreads unique_ptr<uint8_t[]>::get() arithmetic as void*.
+  uint8_t* data() const { return ext ? ext : buf.get(); }
+
   HalFile& file;
-  std::unique_ptr<uint8_t[]> buf;
+  std::unique_ptr<uint8_t[]> buf;  // owned window, or
+  uint8_t* ext = nullptr;          // the caller's; never both
   const size_t cap;
   size_t fill = 0;
   size_t off = 0;

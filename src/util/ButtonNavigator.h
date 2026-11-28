@@ -1,13 +1,19 @@
 #pragma once
 
-#include <functional>
+#include <functional>  // not used here; kept because includers have relied on it transitively
 #include <initializer_list>
 #include <vector>  // not used here; kept because includers have relied on it transitively
 
+#include "FunctionRef.h"
 #include "MappedInputManager.h"
 
 class ButtonNavigator final {
-  using Callback = std::function<void()>;
+  // Every list screen calls in here on every loop pass, pressed or not, so nothing on these
+  // paths may touch the heap. Callbacks run before the call returns and are never kept, so
+  // they are FunctionRefs: on the C3 a std::function keeps only 8 bytes inline, and a lambda
+  // with three captures (XtcReaderChapterSelectionActivity, ClipSelectionActivity) went to the
+  // heap on every pass.
+  using Callback = FunctionRef<void()>;
   // A borrowed view over a constant array: consumed synchronously inside the
   // on*() call and never stored. This was std::vector, so every poll of every
   // list screen heap-allocated (and freed) a two-element vector per on*() call,
@@ -31,21 +37,21 @@ class ButtonNavigator final {
 
   static void setMappedInputManager(const MappedInputManager& mappedInputManager) { mappedInput = &mappedInputManager; }
 
-  void onNext(const Callback& callback);
-  void onPrevious(const Callback& callback);
-  void onPressAndContinuous(const Buttons& buttons, const Callback& callback);
+  void onNext(Callback callback);
+  void onPrevious(Callback callback);
+  void onPressAndContinuous(const Buttons& buttons, Callback callback);
 
-  void onNextPress(const Callback& callback);
-  void onPreviousPress(const Callback& callback);
-  void onPress(const Buttons& buttons, const Callback& callback);
+  void onNextPress(Callback callback);
+  void onPreviousPress(Callback callback);
+  void onPress(const Buttons& buttons, Callback callback);
 
-  void onNextRelease(const Callback& callback);
-  void onPreviousRelease(const Callback& callback);
-  void onRelease(const Buttons& buttons, const Callback& callback);
+  void onNextRelease(Callback callback);
+  void onPreviousRelease(Callback callback);
+  void onRelease(const Buttons& buttons, Callback callback);
 
-  void onNextContinuous(const Callback& callback);
-  void onPreviousContinuous(const Callback& callback);
-  void onContinuous(const Buttons& buttons, const Callback& callback);
+  void onNextContinuous(Callback callback);
+  void onPreviousContinuous(Callback callback);
+  void onContinuous(const Buttons& buttons, Callback callback);
 
   [[nodiscard]] static int nextIndex(int currentIndex, int totalItems);
   [[nodiscard]] static int previousIndex(int currentIndex, int totalItems);

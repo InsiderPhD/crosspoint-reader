@@ -13,6 +13,9 @@
 #include "TextLayoutOptions.h"
 
 struct Gray16Sink;
+namespace serialization {
+class BufferedFileReader;  // lib/Serialization: the window a page reads itself back through
+}
 #include "blocks/ImageBlock.h"
 #include "blocks/TextBlock.h"
 
@@ -59,7 +62,7 @@ class PageLine final : public PageElement {
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) override;
   bool serialize(Print& file) override;
   PageElementTag getTag() const override { return TAG_PageLine; }
-  static std::unique_ptr<PageLine> deserialize(FsFile& file);
+  static std::unique_ptr<PageLine> deserialize(serialization::BufferedFileReader& in);
 };
 
 // New PageImage class
@@ -75,7 +78,7 @@ class PageImage final : public PageElement {
   void renderPlaceholder(GfxRenderer& renderer, int xOffset, int yOffset) const;
   bool serialize(Print& file) override;
   PageElementTag getTag() const override { return TAG_PageImage; }
-  static std::unique_ptr<PageImage> deserialize(FsFile& file);
+  static std::unique_ptr<PageImage> deserialize(serialization::BufferedFileReader& in);
   const ImageBlock& getImageBlock() const { return *imageBlock; }
 };
 
@@ -90,7 +93,7 @@ class PageHorizontalRule final : public PageElement {
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) override;
   bool serialize(Print& file) override;
   PageElementTag getTag() const override { return TAG_PageHorizontalRule; }
-  static std::unique_ptr<PageHorizontalRule> deserialize(FsFile& file);
+  static std::unique_ptr<PageHorizontalRule> deserialize(serialization::BufferedFileReader& in);
 };
 
 // A CSS border and/or light background shade around a block element's slice of this page.
@@ -113,7 +116,7 @@ class PageBorderBox final : public PageElement {
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) override;
   bool serialize(Print& file) override;
   PageElementTag getTag() const override { return TAG_PageBorderBox; }
-  static std::unique_ptr<PageBorderBox> deserialize(FsFile& file);
+  static std::unique_ptr<PageBorderBox> deserialize(serialization::BufferedFileReader& in);
 };
 
 struct TableCell {
@@ -155,7 +158,7 @@ class PageTableFragment final : public PageElement {
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) override;
   bool serialize(Print& file) override;
   PageElementTag getTag() const override { return TAG_PageTable; }
-  static std::unique_ptr<PageTableFragment> deserialize(FsFile& file);
+  static std::unique_ptr<PageTableFragment> deserialize(serialization::BufferedFileReader& in);
   uint16_t getTotalHeight() const { return totalHeight; }
   // Cell geometry for callers that locate words inside the grid (see render()).
   uint16_t getTotalWidth() const { return totalWidth; }
@@ -223,7 +226,7 @@ class Page {
   // pass a HalFile here even though it converts: wrap it in serialization::HalFilePrint, or
   // every block write degrades to one locked call per byte on the device.
   bool serialize(Print& file) const;
-  static std::unique_ptr<Page> deserialize(FsFile& file);
+  static std::unique_ptr<Page> deserialize(serialization::BufferedFileReader& in);
 
   // Check if page contains any images (used to force full refresh)
   bool hasImages() const {

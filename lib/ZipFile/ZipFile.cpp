@@ -208,12 +208,12 @@ int zipReadCallback(uzlib_uncomp* uncomp) {
 }
 }  // namespace
 
-// Single non-template body for enumerateFilePaths(): the header's template is
-// now a thin stack-only adapter, so flash holds one copy of this scan however
-// many distinct callback types instantiate it.
-bool ZipFile::enumerateFilePathsImpl(void* context, void (*callback)(void*, std::string_view)) {
+// Single non-template body for enumerateFilePaths() / enumerateEntries(): the header's
+// templates are thin stack-only adapters, so flash holds one copy of this scan however
+// many distinct callback types instantiate them.
+bool ZipFile::enumerateEntriesImpl(void* context, void (*callback)(void*, std::string_view, const FileStatSlim&)) {
   if (!fileStatSlimCache.empty()) {
-    for (const auto& entry : fileStatSlimCache) callback(context, std::string_view{entry.first});
+    for (const auto& entry : fileStatSlimCache) callback(context, std::string_view{entry.first}, entry.second);
     return true;
   }
 
@@ -226,9 +226,36 @@ bool ZipFile::enumerateFilePathsImpl(void* context, void (*callback)(void*, std:
   CentralDirCursor cursor(file, zipDetails.centralDirOffset);
   CentralDirEntry entry;
   while (cursor.next(entry, itemName)) {
-    if (entry.nameStored) callback(context, std::string_view{itemName, entry.nameLen});
+    if (!entry.nameStored) continue;
+    const FileStatSlim stat = {entry.method, entry.compressedSize, entry.uncompressedSize, entry.localHeaderOffset};
+    callback(context, std::string_view{itemName, entry.nameLen}, stat);
   }
   return true;
+}
+
+ZipFile::StatTarget ZipFile::StatTarget::named(const std::string_view path) {
+  StatTarget t;
+  t.hash = fnvHash64(path.data(), path.size());
+  t.len = static_cast<uint16_t>(path.size());
+  return t;
+}
+
+bool ZipFile::KnownEntries::add(const std::string_view name, const FileStatSlim& stat) {
+  if (count_ == CAPACITY || name.size() > NAME_BYTES - used_) {
+    overflowed_ = true;
+    return false;
+  }
+  memcpy(names_ + used_, name.data(), name.size());
+  entries_[count_++] = {static_cast<uint16_t>(used_), static_cast<uint16_t>(name.size()), stat};
+  used_ += name.size();
+  return true;
+}
+
+const ZipFile::FileStatSlim* ZipFile::KnownEntries::find(const std::string_view name) const {
+  for (size_t i = 0; i < count_; i++) {
+    if (this->name(i) == name) return &entries_[i].stat;
+  }
+  return nullptr;
 }
 
 bool ZipFile::loadAllFileStatSlims() {
@@ -261,6 +288,12 @@ bool ZipFile::loadAllFileStatSlims() {
 }
 
 bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
+  if (knownEntries_ != nullptr) {
+    if (const FileStatSlim* known = knownEntries_->find(filename)) {
+      *fileStat = *known;
+      return true;
+    }
+  }
   if (!fileStatSlimCache.empty()) {
     const auto it = fileStatSlimCache.find(filename);
     if (it != fileStatSlimCache.end()) {
@@ -317,7 +350,7 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
   return found;
 }
 
-long ZipFile::getDataOffset(const FileStatSlim& fileStat) {
+long ZipFile::getDataOffset(const FileStatSlim& fileStat, const char* expectedName) {
   const ScopedOpenClose zip{*this};
   if (!zip) return -1;
 
@@ -342,6 +375,19 @@ long ZipFile::getDataOffset(const FileStatSlim& fileStat) {
 
   const uint16_t filenameLength = pLocalHeader[26] + (pLocalHeader[27] << 8);
   const uint16_t extraOffset = pLocalHeader[28] + (pLocalHeader[29] << 8);
+  if (expectedName != nullptr) {
+    // The name follows the header, almost always in the sector just read. A stat recorded in a
+    // cache (book.bin) for an archive since replaced in place would otherwise extract whatever
+    // entry now sits at that offset; the caller falls back to a lookup by name.
+    const size_t expectedLen = strlen(expectedName);
+    char name[ZIP_MAX_STORED_NAME_LEN + 1];
+    if (filenameLength != expectedLen || filenameLength > ZIP_MAX_STORED_NAME_LEN ||
+        file.read(name, filenameLength) != static_cast<int>(filenameLength) ||
+        memcmp(name, expectedName, filenameLength) != 0) {
+      LOG_ERR("ZIP", "Local header at %lu is not %s", static_cast<unsigned long>(fileOffset), expectedName);
+      return -1;
+    }
+  }
   return fileOffset + localHeaderSize + filenameLength + extraOffset;
 }
 
@@ -375,11 +421,14 @@ bool ZipFile::loadZipDetails() {
     return false;
   }
 
-  // Scan backwards for the signature
+  // Scan backwards for the signature. The record sits at an arbitrary byte offset, so every
+  // multi-byte field is copied out with memcpy (RISC-V faults on an unaligned load).
   int foundOffset = -1;
   for (int i = scanRange - 22; i >= 0; i--) {
     constexpr uint32_t signature = 0x06054b50;
-    if (*reinterpret_cast<uint32_t*>(&buffer[i]) == signature) {
+    uint32_t candidate = 0;
+    memcpy(&candidate, &buffer[i], sizeof(candidate));
+    if (candidate == signature) {
       foundOffset = i;
       break;
     }
@@ -395,8 +444,8 @@ bool ZipFile::loadZipDetails() {
   // Relative positions within EOCD:
   // Offset 10: Total number of entries (2 bytes)
   // Offset 16: Offset of start of central directory with respect to the starting disk number (4 bytes)
-  zipDetails.totalEntries = *reinterpret_cast<uint16_t*>(&buffer[foundOffset + 10]);
-  zipDetails.centralDirOffset = *reinterpret_cast<uint32_t*>(&buffer[foundOffset + 16]);
+  memcpy(&zipDetails.totalEntries, &buffer[foundOffset + 10], sizeof(zipDetails.totalEntries));
+  memcpy(&zipDetails.centralDirOffset, &buffer[foundOffset + 16], sizeof(zipDetails.centralDirOffset));
   zipDetails.isSet = true;
 
   free(buffer);
@@ -415,8 +464,9 @@ bool ZipFile::close() {
     // Explicit close() required: member variable persists beyond function scope
     file.close();
   }
-  lastCentralDirPos = 0;
-  lastCentralDirPosValid = false;
+  // The lookup cursor is an archive offset, as valid after a close as before it: it is kept so
+  // the next lookup (this instance's or, through lookupCursor(), the next instance's) carries on
+  // from where this one found its entry.
   return true;
 }
 
@@ -430,7 +480,7 @@ bool ZipFile::getInflatedFileSize(const char* filename, size_t* size) {
   return true;
 }
 
-int ZipFile::fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<uint32_t>& sizes) {
+int ZipFile::fillFileStats(std::deque<StatTarget>& targets) {
   if (targets.empty()) {
     return 0;
   }
@@ -449,19 +499,14 @@ int ZipFile::fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<u
   while (cursor.next(entry, itemName)) {
     if (!entry.nameStored) continue;
 
-    const uint16_t nameLen = entry.nameLen;
-    const uint64_t hash = fnvHash64(itemName, nameLen);
-    const SizeTarget key = {hash, nameLen, 0};
-
-    auto it = std::lower_bound(targets.begin(), targets.end(), key, [](const SizeTarget& a, const SizeTarget& b) {
-      return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
-    });
-
-    while (it != targets.end() && it->hash == hash && it->len == nameLen) {
-      if (it->index < sizes.size()) {
-        sizes[it->index] = entry.uncompressedSize;
-        matched++;
-      }
+    const StatTarget key = StatTarget::named(std::string_view{itemName, entry.nameLen});
+    auto it = std::lower_bound(targets.begin(), targets.end(), key, StatTarget::before);
+    while (it != targets.end() && it->hash == key.hash && it->len == key.len) {
+      it->method = entry.method;
+      it->compressedSize = entry.compressedSize;
+      it->uncompressedSize = entry.uncompressedSize;
+      it->localHeaderOffset = entry.localHeaderOffset;
+      matched++;
       ++it;
     }
 
@@ -479,8 +524,15 @@ uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const boo
 
   FileStatSlim fileStat = {};
   if (!loadFileStatSlim(filename, &fileStat)) return nullptr;
+  return readFileToMemory(fileStat, nullptr, size, trailingNullByte);
+}
 
-  const long fileOffset = getDataOffset(fileStat);
+uint8_t* ZipFile::readFileToMemory(const FileStatSlim& fileStat, const char* expectedName, size_t* size,
+                                   const bool trailingNullByte) {
+  const ScopedOpenClose zip{*this};
+  if (!zip) return nullptr;
+
+  const long fileOffset = getDataOffset(fileStat, expectedName);
   if (fileOffset < 0) return nullptr;
 
   file.seek(fileOffset);
@@ -556,8 +608,15 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
 
   FileStatSlim fileStat = {};
   if (!loadFileStatSlim(filename, &fileStat)) return false;
+  return readFileToStream(fileStat, nullptr, out, chunkSize);
+}
 
-  const long fileOffset = getDataOffset(fileStat);
+bool ZipFile::readFileToStream(const FileStatSlim& fileStat, const char* expectedName, Print& out,
+                               const size_t chunkSize) {
+  const ScopedOpenClose zip{*this};
+  if (!zip) return false;
+
+  const long fileOffset = getDataOffset(fileStat, expectedName);
   if (fileOffset < 0) return false;
 
   file.seek(fileOffset);

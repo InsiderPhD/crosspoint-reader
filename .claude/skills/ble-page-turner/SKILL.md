@@ -157,7 +157,18 @@ Remote presses become **virtual presses of physical buttons** via
 A disconnected remote advertises only after **its own** button is pressed. A
 passive low-duty background scan (interval 1600 / window 80) watches for the
 bonded MAC and sets `_pendingBondedConnect`, consumed in the loop task. Physical
-device presses also trigger a reconnect attempt. Never call `connectToDevice()`
+device presses also trigger a reconnect attempt. **All three automatic reconnects
+(enable-time forced connect, wake-up connect, physical-press fast path) go through
+`beginAsyncConnect()` (2026-11-27)**: NimBLE's `connect(addr, true, /*async*/true)`
+returns at once, `ClientCallbacks::onConnect/onConnectFail` set flags on the host
+task, and `checkAutoReconnect()` finishes the GATT setup via `serviceAsyncConnect()`
+on the loop task. Before this, each of them blocked the loop task for the full
+`BLE_CONNECT_TIMEOUT_MS` (10 s) whenever the remote was asleep — that was the
+"device freezes after turning Bluetooth on" and the reason a user could not turn
+it straight back off (every press armed another 10 s connect). While one is in
+flight no second connect starts and no scan runs; `disable()` cancels it
+(`abandonAsyncConnect`) before deinit. The settings screen's explicit connects stay
+synchronous behind their popup. Never call `connectToDevice()`
 from the NimBLE callback context.
 
 Both scans run `setMaxResults(0)` — the app keeps its own device list, so

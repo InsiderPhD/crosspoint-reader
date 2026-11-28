@@ -257,6 +257,7 @@ void HalGPIO::update() {
   pendingVirtualPresses = 0;
 
   inputMgr.update();
+  serviceBootPowerLatch();
 
   // An edge is reported for exactly one update(), as before; ticks that skip the
   // sample report no edge.
@@ -351,27 +352,123 @@ bool HalGPIO::wasTouchActivity() const { return inputMgr.wasTouchActivity(); }
 void HalGPIO::suppressTouchContact() { inputMgr.suppressTouchContact(); }
 
 bool HalGPIO::isPressed(uint8_t buttonIndex) const {
+  if (suppressedButtons() & (1 << buttonIndex)) return false;
   return inputMgr.isPressed(buttonIndex) || (virtualButtonState & (1 << buttonIndex));
 }
 
+bool HalGPIO::isAnyPressed() const {
+  for (uint8_t buttonIndex = 0; buttonIndex <= BTN_POWER; ++buttonIndex) {
+    if (isPressed(buttonIndex)) return true;
+  }
+  return false;
+}
+
 bool HalGPIO::wasPressed(uint8_t buttonIndex) const {
+  if (suppressedButtons() & (1 << buttonIndex)) return false;
   const uint8_t virtualPressed = virtualButtonState & ~previousVirtualButtonState;
   return inputMgr.wasPressed(buttonIndex) || (virtualPressed & (1 << buttonIndex));
 }
 
 bool HalGPIO::wasAnyPressed() const {
+  if (suppressedButtons() != 0) {
+    // Rare (the first loop passes after boot): per-button, so the latched POWER
+    // press does not count.
+    for (uint8_t buttonIndex = 0; buttonIndex <= BTN_POWER; ++buttonIndex) {
+      if (wasPressed(buttonIndex)) return true;
+    }
+    return false;
+  }
   const uint8_t virtualPressed = virtualButtonState & ~previousVirtualButtonState;
   return inputMgr.wasAnyPressed() || (virtualPressed > 0);
 }
 
 bool HalGPIO::wasReleased(uint8_t buttonIndex) const {
+  if (suppressedButtons() & (1 << buttonIndex)) return false;
   const uint8_t virtualRelease = previousVirtualButtonState & ~virtualButtonState;
   return inputMgr.wasReleased(buttonIndex) || (virtualRelease & (1 << buttonIndex));
 }
 
 bool HalGPIO::wasAnyReleased() const {
+  if (suppressedButtons() != 0) {
+    for (uint8_t buttonIndex = 0; buttonIndex <= BTN_POWER; ++buttonIndex) {
+      if (wasReleased(buttonIndex)) return true;
+    }
+    return false;
+  }
   const uint8_t virtualRelease = previousVirtualButtonState & ~virtualButtonState;
   return inputMgr.wasAnyReleased() || (virtualRelease > 0);
+}
+
+bool HalGPIO::isHeldNow(uint8_t buttonIndex, uint8_t confirmSamples) {
+  constexpr unsigned long SAMPLE_GAP_MS = 10;
+  // Raw values from the deciding sample, logged below: a negative verdict on the ADC
+  // ladder is either a button that is not held or a divider reading outside the band
+  // the firmware expects, and only the raw value tells them apart. The boot-time
+  // callers run before any UI exists to report a misdetected combo.
+  int raw1 = -1;
+  int raw2 = -1;
+  int classified1 = -1;
+  int classified2 = -1;
+  bool held = true;
+
+  for (uint8_t i = 0; i < confirmSamples; i++) {
+    if (i > 0) delay(SAMPLE_GAP_MS);
+    if (buttonIndex == BTN_POWER) {
+      if (!inputMgr.isPowerButtonPhysicallyPressed()) {
+        held = false;
+        break;
+      }
+      continue;
+    }
+    InputManager::ButtonAdcSample group1{};
+    InputManager::ButtonAdcSample group2{};
+    inputMgr.readButtonAdc(group1, group2);
+    if (group1.raw < 0 && group2.raw < 0) {
+      // No ADC ladder on this board (Picco: plain GPIO keys): the debounced
+      // level the caller has just primed with update() is the only answer.
+      return isPressed(buttonIndex);
+    }
+    raw1 = group1.raw;
+    raw2 = group2.raw;
+    classified1 = group1.button;
+    classified2 = group2.button;
+    if (group1.button != buttonIndex && group2.button != buttonIndex) {
+      held = false;
+      break;
+    }
+  }
+
+  if (buttonIndex != BTN_POWER) {
+    LOG_DBG("GPIO", "isHeldNow(btn=%u) -> %d (adc1 raw=%d btn=%d, adc2 raw=%d btn=%d)", buttonIndex, held ? 1 : 0, raw1,
+            classified1, raw2, classified2);
+  }
+  return held;
+}
+
+void HalGPIO::suppressPowerUntilReleased() {
+  bootPowerSuppressed = true;
+  bootPowerReleaseSeen = false;
+  bootPowerReleasedAtMs = 0;
+}
+
+void HalGPIO::serviceBootPowerLatch() {
+  if (!bootPowerSuppressed) return;
+  // The raw pin rather than the debounced state, for the same reason the old
+  // blocking wait read it: the 5 ms debounce is too short for release bounce.
+  const unsigned long now = millis();
+  if (inputMgr.isPowerButtonPhysicallyPressed()) {
+    bootPowerReleaseSeen = false;
+    return;
+  }
+  if (!bootPowerReleaseSeen) {
+    bootPowerReleaseSeen = true;
+    bootPowerReleasedAtMs = now;
+    return;
+  }
+  if (now - bootPowerReleasedAtMs >= BOOT_POWER_RELEASE_STABLE_MS) {
+    bootPowerSuppressed = false;
+    LOG_DBG("GPIO", "Wake press released at %lu ms (boot was not blocked on it)", now);
+  }
 }
 
 unsigned long HalGPIO::getHeldTime() const {
@@ -395,6 +492,7 @@ unsigned long HalGPIO::getHeldTime() const {
 
 unsigned long HalGPIO::getHeldTime(uint8_t buttonIndex) const {
   const uint8_t mask = (1 << buttonIndex);
+  if (suppressedButtons() & mask) return 0;
   if (virtualButtonState & mask) {
     // A PULSE — a BLE remote click, a touch tap, a swipe — is set and released
     // between two update()s and update() then exposes it as "pressed" for one

@@ -7,6 +7,7 @@
 #include <HalStorage.h>
 #include <I18n.h>
 #include <JsonSettingsIO.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <Serialization.h>
 
@@ -489,7 +490,7 @@ void writeCompatSettings(const JsonDocument& shared) {
 
   JsonDocument merged;
   if (!existing.empty()) {
-    const DeserializationError err = deserializeJson(merged, existing);
+    const DeserializationError err = JsonText::parse(merged, existing);
     if (err) {
       LOG_ERR("CPS", "settings.json does not parse (%s); not updating it", err.c_str());
       return;
@@ -531,8 +532,8 @@ void writeCompatSettings(const JsonDocument& shared) {
   }
 
   String out;
-  serializeJson(merged, out);
-  if (out.length() != measureJson(merged)) {
+  JsonText::write(merged, out);
+  if (out.length() != JsonText::measure(merged)) {
     LOG_ERR("CPS", "Out of memory serialising settings.json; not updating it");
     return;
   }
@@ -571,7 +572,7 @@ bool CrossPointSettings::saveToFile() const {
     JsonDocument doc;
     JsonSettingsIO::serializeSettings(*this, doc);
     String json;
-    serializeJson(doc, json);
+    JsonText::write(doc, json);
     if (json.length() == 0 || !Storage.writeFile(SETTINGS_FILE_TMP, json)) {
       LOG_ERR("CPS", "Failed to write %s; settings left untouched", SETTINGS_FILE_TMP);
       Storage.remove(SETTINGS_FILE_TMP);
@@ -599,7 +600,7 @@ bool CrossPointSettings::loadOwnFile() {
     std::string json;
     if (!Storage.readFileToString("CPS", path, SETTINGS_MAX_BYTES, json)) continue;
     doc.clear();
-    const DeserializationError err = deserializeJson(doc, json);
+    const DeserializationError err = JsonText::parse(doc, json);
     if (err) {
       LOG_ERR("CPS", "%s does not parse: %s", path, err.c_str());
       continue;
@@ -649,7 +650,7 @@ bool CrossPointSettings::importLegacyJson() {
       return false;
     }
     JsonDocument doc;
-    const DeserializationError err = deserializeJson(doc, json);
+    const DeserializationError err = JsonText::parse(doc, json);
     if (err) {
       LOG_ERR("CPS", "settings.json does not parse (%s); not importing it", err.c_str());
       return false;
@@ -840,7 +841,7 @@ TextLayoutOptions CrossPointSettings::readerTextLayout() const {
   // family exists at one size, so its ladder stays empty and headings keep the reader font.
   const int readerFontId = getReaderFontId();
   static_assert(TextLayoutOptions::FONT_SIZE_STEPS == FONT_SIZE_COUNT, "one ladder step per font size setting");
-  static constexpr uint8_t BUILTIN_POINTS[FONT_SIZE_COUNT] = {6, 8, 10, 12};
+  static constexpr uint8_t BUILTIN_POINTS[FONT_SIZE_COUNT] = {8, 10, 12, 14};
   bool onLadder = false;
   if (sdFontFamilyName[0] != '\0' && sdFontLadderResolver) {
     sdFontLadderResolver(sdFontResolverCtx, options.fontSizeLadder, options.fontSizeLadderPoints);
@@ -916,28 +917,15 @@ int CrossPointSettings::getRefreshFrequency() const {
 }
 
 int CrossPointSettings::getCodeFontId() const {
-  // Sizes match Bookerly (6/8/10/12) so code blocks read at the same scale as body text.
-  switch (fontSize) {
-    case SMALL:
-      return MONO_6_FONT_ID;
-    case MEDIUM:
-    default:
-      return MONO_8_FONT_ID;
-    case LARGE:
-      return MONO_10_FONT_ID;
-    case EXTRA_LARGE:
-      return MONO_12_FONT_ID;
-  }
+  // No built-in monospace family any more: 0 means <pre> blocks keep the body font
+  // (ChapterHtmlSlimParser treats 0 as "no override").
+  return 0;
 }
 
 int CrossPointSettings::builtInReaderFontId(const uint8_t family, const uint8_t size) {
-  // All families normalised to the same point sizes (6/8/10/12) so switching family
-  // or size keeps text at a consistent scale. Rows: FONT_FAMILY, columns: FONT_SIZE.
+  // Rows: FONT_FAMILY (Bookerly only), columns: FONT_SIZE at 8/10/12/14 pt.
   static constexpr int FONT_IDS[FONT_FAMILY_COUNT][FONT_SIZE_COUNT] = {
-      {BOOKERLY_6_FONT_ID, BOOKERLY_8_FONT_ID, BOOKERLY_10_FONT_ID, BOOKERLY_12_FONT_ID},
-      {INTER_6_FONT_ID, INTER_8_FONT_ID, INTER_10_FONT_ID, INTER_12_FONT_ID},
-      {OPENDYSLEXIC_6_FONT_ID, OPENDYSLEXIC_8_FONT_ID, OPENDYSLEXIC_10_FONT_ID, OPENDYSLEXIC_12_FONT_ID},
-      {MONO_6_FONT_ID, MONO_8_FONT_ID, MONO_10_FONT_ID, MONO_12_FONT_ID},
+      {BOOKERLY_8_FONT_ID, BOOKERLY_10_FONT_ID, BOOKERLY_12_FONT_ID, BOOKERLY_14_FONT_ID},
   };
   // Out-of-range values fall back as the old switch did: Bookerly, Medium.
   return FONT_IDS[family < FONT_FAMILY_COUNT ? family : BOOKERLY][size < FONT_SIZE_COUNT ? size : MEDIUM];

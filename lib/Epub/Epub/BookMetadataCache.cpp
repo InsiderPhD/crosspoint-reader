@@ -27,7 +27,10 @@ constexpr uint32_t BOOK_CACHE_MAGIC = 0x42504BFF;  // bytes: 0xFF, "KPB"
 // v13: the publisher page list is written to pagelist.bin during the TOC pass (PageList.h).
 // book.bin itself is unchanged; the bump only makes existing books rebuild so they gain it.
 // v14: header gains the BOOK_CACHE_MAGIC prefix (fork namespace); body unchanged.
-constexpr uint8_t BOOK_CACHE_VERSION = 14;
+// v15: a spine record carries its item's ZIP central-directory stat (BOOK_SPINE_STAT_BYTES:
+//      method u16, compressed u32, uncompressed u32, local-header offset u32) after tocIndex, so
+//      a chapter opens without a directory walk; a v14 record ends at tocIndex.
+constexpr uint8_t BOOK_CACHE_VERSION = 15;
 constexpr char bookBinFile[] = "/book.bin";
 // Cap on the in-RAM cumulative spine size table: 1024 x 4 bytes = 4KB, held for
 // the reading session. Books with more spine items keep the on-disk lookup.
@@ -197,20 +200,24 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   serialization::writeString(out, metadata.rating);
   serialization::writeString(out, metadata.bookshelf);
 
-  // Loop through spine entries, writing LUT positions
+  // Loop through spine entries, writing LUT positions. A book.bin spine record is its temp record
+  // and the ZIP stat after it, so record i sits BOOK_SPINE_STAT_BYTES * i past its temp position.
   spineIn.seek(0);
   for (int i = 0; i < spineCount; i++) {
     uint32_t pos = spineIn.position();
     auto spineEntry = readSpineEntry(spineIn);
-    serialization::writePod(out, pos + lutOffset + lutSize);
+    serialization::writePod(out, pos + lutOffset + lutSize + static_cast<uint32_t>(i) * BOOK_SPINE_STAT_BYTES);
   }
+  // Total bytes of spine records: the offset the TOC records start at, past the LUTs.
+  const uint32_t spineBytesTotal =
+      static_cast<uint32_t>(spineIn.position()) + static_cast<uint32_t>(spineCount) * BOOK_SPINE_STAT_BYTES;
 
   // Loop through toc entries, writing LUT positions
   tocIn.seek(0);
   for (int i = 0; i < tocCount; i++) {
     uint32_t pos = tocIn.position();
     auto tocEntry = readTocEntry(tocIn);
-    serialization::writePod(out, pos + lutOffset + lutSize + static_cast<uint32_t>(spineIn.position()));
+    serialization::writePod(out, pos + lutOffset + lutSize + spineBytesTotal);
   }
 
   // LUTs complete
@@ -245,50 +252,44 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   // directory once per chunk and matches against spine targets using hash comparison.
   // This is O(n*log(m)) instead of O(n*m) while avoiding memory exhaustion.
   // See: https://github.com/crosspoint-reader/crosspoint-reader/issues/134
-
-  std::deque<uint32_t> spineSizes;
-  bool useBatchSizes = false;
-
-  if (spineCount >= LARGE_SPINE_THRESHOLD) {
-    LOG_DBG("BMC", "Using batch size lookup for %d spine items", spineCount);
-
-    // Targets cost 16 bytes per spine item. Building them for the whole spine at
-    // once is 80KB for a 5000-chapter book, so look sizes up in bounded chunks
-    // (512 targets = ~8KB) at the price of one central-directory scan per chunk.
-    constexpr size_t SIZE_TARGET_CHUNK = 512;
-    std::deque<ZipFile::SizeTarget> targets;
-    spineSizes.resize(spineCount, 0);
-    int matched = 0;
-
-    spineIn.seek(0);
-    for (int i = 0; i < spineCount; i++) {
-      auto entry = readSpineEntry(spineIn);
-      std::string path = FsHelpers::normalisePath(entry.href);
-
-      ZipFile::SizeTarget t;
-      t.hash = ZipFile::fnvHash64(path.c_str(), path.size());
-      t.len = static_cast<uint16_t>(path.size());
-      t.index = static_cast<uint16_t>(i);
-      targets.push_back(t);
-      if (targets.size() < SIZE_TARGET_CHUNK && i + 1 < spineCount) continue;
-
-      std::sort(targets.begin(), targets.end(), [](const ZipFile::SizeTarget& a, const ZipFile::SizeTarget& b) {
-        return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
-      });
-      matched += zip.fillUncompressedSizes(targets, spineSizes);
-      targets.clear();
+  //
+  // The walk finds each spine item's whole central-directory stat, not just its size, and the
+  // stat is written into the item's book.bin record so a chapter opens without a lookup
+  // (witchhunt-reader 2d89787c5). Stats are resolved a chunk of STAT_TARGET_CHUNK items at a
+  // time: 24 B a target, 12 KB a chunk, in deque nodes (no large contiguous block), freed with
+  // the deque at the end of the build; previously 8 KB of targets plus 4 B a spine item.
+  constexpr size_t STAT_TARGET_CHUNK = 512;
+  const bool batched = spineCount >= LARGE_SPINE_THRESHOLD;
+  std::deque<ZipFile::StatTarget> targets;
+  if (batched) LOG_DBG("BMC", "Using batch stat lookup for %d spine items", spineCount);
+  int walks = 0;
+  // Fills `targets` with the stats of the next `count` spine records, sorted by name for the
+  // lookup below, and leaves the spine reader where it found it.
+  const auto resolveStats = [&](const int count) {
+    const uint32_t resumeAt = spineIn.position();
+    targets.clear();
+    for (int j = 0; j < count; j++) {
+      const auto entry = readSpineEntry(spineIn);
+      // Cached hrefs are already decoded (see ContentOpfParser); decoding again would corrupt
+      // filenames that legitimately contain '%' sequences.
+      const std::string path = FsHelpers::normalisePath(entry.href);
+      targets.push_back(ZipFile::StatTarget::named(path));
     }
-    LOG_DBG("BMC", "Batch lookup matched %d/%d spine items", matched, spineCount);
-
-    targets.shrink_to_fit();
-
-    useBatchSizes = true;
-  }
+    std::sort(targets.begin(), targets.end(), ZipFile::StatTarget::before);
+    zip.fillFileStats(targets);
+    walks++;
+    spineIn.seek(resumeAt);
+  };
 
   uint32_t cumSize = 0;
   spineIn.seek(0);
   int lastSpineTocIndex = -1;
+  int tableEnd = 0;  // spine items [tableEnd - targets.size(), tableEnd) have their stats in `targets`
   for (int i = 0; i < spineCount; i++) {
+    if (batched && i == tableEnd) {
+      tableEnd = i + static_cast<int>(std::min<size_t>(STAT_TARGET_CHUNK, spineCount - i));
+      resolveStats(tableEnd - i);
+    }
     auto spineEntry = readSpineEntry(spineIn);
 
     spineEntry.tocIndex = spineToTocIndex[i];
@@ -302,28 +303,37 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
     }
     lastSpineTocIndex = spineEntry.tocIndex;
 
-    size_t itemSize = 0;
-    if (useBatchSizes) {
-      itemSize = spineSizes[i];
-      if (itemSize == 0) {
-        const std::string path = FsHelpers::normalisePath(spineEntry.href);
-        if (!zip.getInflatedFileSize(path.c_str(), &itemSize)) {
-          LOG_ERR("BMC", "Warning: Could not get size for spine item: %s", path.c_str());
-        }
-      }
-    } else {
-      const std::string path = FsHelpers::normalisePath(spineEntry.href);
-      if (!zip.getInflatedFileSize(path.c_str(), &itemSize)) {
-        LOG_ERR("BMC", "Warning: Could not get size for spine item: %s", path.c_str());
+    const std::string path = FsHelpers::normalisePath(spineEntry.href);
+    ZipFile::FileStatSlim stat = {};
+    bool found = false;
+    if (batched) {
+      const ZipFile::StatTarget key = ZipFile::StatTarget::named(path);
+      const auto it = std::lower_bound(targets.begin(), targets.end(), key, ZipFile::StatTarget::before);
+      if (it != targets.end() && it->hash == key.hash && it->len == key.len && it->found()) {
+        stat = it->stat();
+        found = true;
       }
     }
+    // Not matched by the walk, which compares names byte for byte (an entry stored in another
+    // case or with backslashes): looked up on its own, and still unknown if that fails too.
+    if (!found && !zip.getFileStat(path.c_str(), &stat)) {
+      LOG_ERR("BMC", "Warning: Could not get size for spine item: %s", path.c_str());
+      stat = {};
+    }
 
-    cumSize += itemSize;
+    cumSize += stat.uncompressedSize;
     spineEntry.cumulativeSize = cumSize;
+    spineEntry.zipMethod = stat.method;
+    spineEntry.zipCompressedSize = stat.compressedSize;
+    spineEntry.zipUncompressedSize = stat.uncompressedSize;
+    spineEntry.zipLocalHeaderOffset = stat.localHeaderOffset;
 
     // Write out spine data to book.bin
-    writeSpineEntry(out, spineEntry);
+    writeBookSpineEntry(out, spineEntry);
   }
+  if (batched) LOG_DBG("BMC", "Spine stats: %d items in %d central-directory walks", spineCount, walks);
+  targets.clear();
+  targets.shrink_to_fit();
   // Close opened zip file
   zip.close();
 
@@ -366,6 +376,15 @@ uint32_t BookMetadataCache::writeSpineEntry(serialization::BufferedFileWriter& o
   serialization::writeString(out, entry.href);
   serialization::writePod(out, entry.cumulativeSize);
   serialization::writePod(out, entry.tocIndex);
+  return pos;
+}
+
+uint32_t BookMetadataCache::writeBookSpineEntry(serialization::BufferedFileWriter& out, const SpineEntry& entry) const {
+  const uint32_t pos = writeSpineEntry(out, entry);
+  serialization::writePod(out, entry.zipMethod);
+  serialization::writePod(out, entry.zipCompressedSize);
+  serialization::writePod(out, entry.zipUncompressedSize);
+  serialization::writePod(out, entry.zipLocalHeaderOffset);
   return pos;
 }
 
@@ -567,7 +586,7 @@ BookMetadataCache::SpineEntry BookMetadataCache::getSpineEntry(const int index) 
   uint32_t spineEntryPos;
   serialization::readPod(bookFile, spineEntryPos);
   bookFile.seek(spineEntryPos);
-  return readSpineEntry(bookFile);
+  return readBookSpineEntry(bookFile);
 }
 
 void BookMetadataCache::cacheSpineCumulativeSizes() {
@@ -619,14 +638,17 @@ void BookMetadataCache::cacheSpineCumulativeSizes() {
   };
 
   for (uint16_t i = 0; i < spineCount; ++i) {
-    // Entry layout (writeSpineEntry): u32 hrefLen, href bytes, u32 cumulativeSize, i16 tocIndex.
-    // Fields are copied out bytewise: they sit at unaligned offsets in the chunk.
+    // Entry layout (writeBookSpineEntry): u32 hrefLen, href bytes, u32 cumulativeSize, i16 tocIndex,
+    // then BOOK_SPINE_STAT_BYTES of ZIP stat. Fields are copied out bytewise: they sit at
+    // unaligned offsets in the chunk.
     uint32_t hrefLen = 0;
     uint8_t raw[sizeof(uint32_t)];
     uint32_t size = 0;
     if (!pull(raw, sizeof(raw))) break;
     memcpy(&hrefLen, raw, sizeof(hrefLen));
-    if (!pull(nullptr, hrefLen) || !pull(raw, sizeof(raw)) || !pull(nullptr, sizeof(int16_t))) break;
+    if (!pull(nullptr, hrefLen) || !pull(raw, sizeof(raw)) || !pull(nullptr, sizeof(int16_t) + BOOK_SPINE_STAT_BYTES)) {
+      break;
+    }
     memcpy(&size, raw, sizeof(size));
     sizes[i] = size;
     cumulativeSizeCount = static_cast<uint16_t>(i + 1);
@@ -698,6 +720,35 @@ BookMetadataCache::SpineEntry BookMetadataCache::readSpineEntry(FsFile& file) co
   serialization::readString(file, entry.href);
   serialization::readPod(file, entry.cumulativeSize);
   serialization::readPod(file, entry.tocIndex);
+  return entry;
+}
+
+BookMetadataCache::SpineEntry BookMetadataCache::readBookSpineEntry(FsFile& file) const {
+  SpineEntry entry;
+  serialization::readString(file, entry.href);
+  // The fixed fields in one call, not one each (every call takes the storage mutex). Copied out
+  // field by field: they sit at arbitrary offsets in the byte buffer.
+  uint8_t fixed[BOOK_SPINE_FIXED_BYTES];
+  if (!readExact(file, fixed, sizeof(fixed))) {
+    LOG_ERR("BMC", "Short spine record for %s", entry.href.c_str());
+    return entry;
+  }
+  size_t at = 0;
+  const auto get = [&fixed, &at](auto& field) {
+    memcpy(&field, fixed + at, sizeof(field));
+    at += sizeof(field);
+  };
+  get(entry.cumulativeSize);
+  get(entry.tocIndex);
+  get(entry.zipMethod);
+  get(entry.zipCompressedSize);
+  get(entry.zipUncompressedSize);
+  get(entry.zipLocalHeaderOffset);
+  static_assert(sizeof(entry.cumulativeSize) + sizeof(entry.tocIndex) + sizeof(entry.zipMethod) +
+                        sizeof(entry.zipCompressedSize) + sizeof(entry.zipUncompressedSize) +
+                        sizeof(entry.zipLocalHeaderOffset) ==
+                    BOOK_SPINE_FIXED_BYTES,
+                "book.bin spine record changed: update BOOK_SPINE_FIXED_BYTES and bump BOOK_CACHE_VERSION");
   return entry;
 }
 

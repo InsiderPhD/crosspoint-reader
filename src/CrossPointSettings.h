@@ -202,11 +202,13 @@ class CrossPointSettings {
     READER_HOLD_MODE_COUNT
   };
 
-  // Font family options (built-in fonts only; SD card fonts use sdFontFamilyName)
-  enum FONT_FAMILY { BOOKERLY = 0, INTER = 1, OPENDYSLEXIC = 2, MONOSPACE = 3, FONT_FAMILY_COUNT };
+  // Built-in font families: Bookerly only (every other family is an SD font named by
+  // sdFontFamilyName). Persisted: a settings file from a build that still had Inter /
+  // OpenDyslexic / Monospace at 1..3 falls back to Bookerly through the range check.
+  enum FONT_FAMILY { BOOKERLY = 0, FONT_FAMILY_COUNT };
   static constexpr uint8_t BUILTIN_FONT_COUNT = FONT_FAMILY_COUNT;
-  // Font size options. All families are normalised to the same point sizes (6/8/10/12)
-  // so switching family keeps text at the same scale.
+  // Font size options: Bookerly 8/10/12/14 pt. An SD .cpfont family maps the four slots onto
+  // its own sizes by rank; a vector font uses the same point sizes (SdCardFontSystem).
   enum FONT_SIZE { SMALL = 0, MEDIUM = 1, LARGE = 2, EXTRA_LARGE = 3, FONT_SIZE_COUNT };
   // Line spacing: distance between baselines as a percentage of the font size, CrossPoint
   // 2.0's 7-step table and numbering (JSON key "lineHeight"). Persisted: append only.

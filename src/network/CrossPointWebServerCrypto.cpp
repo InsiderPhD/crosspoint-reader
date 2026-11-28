@@ -18,6 +18,7 @@
 // path this firmware must not carry.
 
 #include <ArduinoJson.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <base64.h>
 #include <esp_heap_caps.h>
@@ -530,7 +531,7 @@ void CrossPointWebServer::handleCrypto() {
   }
 
   String out;
-  serializeJson(resp, out);
+  JsonText::write(resp, out);
   server->send(200, "application/json", out);
 }
 

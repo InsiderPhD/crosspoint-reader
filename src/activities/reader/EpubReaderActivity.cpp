@@ -2051,6 +2051,9 @@ void EpubReaderActivity::pageTurn(bool isForwardTurn) {
   sessionPageTurns++;
   READING_STATS.noteActivity();
   PowerHistory::recordReaderPageTurn();
+  // Every path below ends in a render (a page, the next chapter's build pass or the end-of-book
+  // screen), so the panel's power-on can start now and run under the page load and render.
+  ReaderUtils::prewarmPanelForTurn(renderer);
   if (section->hasActiveBuild()) {
     // The chapter is still being laid out, so its page count is not known yet. Forward moves
     // the target optimistically (the popup covers it until the build gets there; completion
@@ -2931,11 +2934,15 @@ void EpubReaderActivity::render(RenderLock&& lock) {
         buildBlePause.emplace();
       }
 
-      const auto popupFn = [this]() {
-        openingFeedback.finish();  // Indexing supersedes Loading
-        GUI.drawPopup(renderer, tr(STR_INDEXING));
-        buildPopupShown = true;
-      };
+      // The parser asks for the Indexing popup at the start of its first slice (chapters over
+      // its size threshold). Painting it there cost a FAST refresh (~0.5 s) inside the slice
+      // for a frame the page replaced moments later when the first slices finished the
+      // chapter, and left a dark box the page then had to diff against. Deferred instead
+      // (Witchhunt-reader 5563a5bb1): the request is only noted here, and
+      // stepCurrentSectionBuild() asks for a render once the build has outlived its first
+      // slice; renderSectionBuildingPass() then paints the page if it is readable by then,
+      // the popup otherwise. A build the first slice finishes never shows one.
+      const auto popupFn = [this]() { buildPopupWanted = true; };
 
       // The page target is consumed now, so a turn made during the build moves from it. A
       // target that needs the final page count (last page, percent) or an anchor the parser
@@ -2945,6 +2952,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       // the settings-changed case, not the cache-wipe or first-open one.
       buildDisplayedPage = -1;
       buildPopupShown = false;
+      buildPopupWanted = false;
       buildStartMs = millis();
       if (pendingPageJump.has_value() && *pendingPageJump != std::numeric_limits<uint16_t>::max()) {
         section->currentPage = *pendingPageJump;
@@ -3172,6 +3180,7 @@ void EpubReaderActivity::finishSectionBuild() {
   buildBlePause.reset();
   buildDisplayedPage = -1;
   buildPopupShown = false;
+  buildPopupWanted = false;
 }
 
 void EpubReaderActivity::stepCurrentSectionBuild() {
@@ -3191,6 +3200,14 @@ void EpubReaderActivity::stepCurrentSectionBuild() {
     return;
   }
 
+  // Layout needs glyph metrics only (the SD fonts' persistent advance tables, which survive
+  // this), never bitmaps. Anything drawn between slices (the popup, a menu, a mid-build page)
+  // leaves page-scoped glyph bitmaps and decompressor scratch wired in the middle of the heap
+  // the parser is working in; hand them back before every slice, as the build did once before
+  // it started and drawBuildPage() does after its draw (Witchhunt-reader 253a8fa64 does the
+  // same at every Building slice). Pointer resets and a few frees when there is nothing cached.
+  if (auto* fcm = renderer.getFontCacheManager()) fcm->clearCache();
+
   Section::BuildStep step;
   {
     // Full clock for the slice: a build long enough to matter has outlasted the idle
@@ -3200,6 +3217,12 @@ void EpubReaderActivity::stepCurrentSectionBuild() {
   }
 
   if (step == Section::BuildStep::More) {
+    // The build has outlived a slice and the parser asked for the Indexing popup: have the
+    // render task paint it (renderSectionBuildingPass draws the page instead if the target
+    // is readable by then). A build that finished in this slice never shows one.
+    if (buildPopupWanted && !buildPopupShown) {
+      requestUpdate();
+    }
     // A link into this chapter resolves as soon as the parser has passed its anchor, so the
     // reader does not sit behind the popup for the whole build when its page was among the
     // first laid out. The answer is the one the finished cache gives.
@@ -4171,6 +4194,16 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
   // rather than using the overlay-only supportsStripGrayscale().
   const auto grayCaps = renderer.grayscaleCapabilities(absoluteImageGrayscale ? HalDisplay::GrayscaleMode::Absolute
                                                                               : HalDisplay::GrayscaleMode::Overlay);
+  // X3 (UC8253) text pages with a grey pass to follow: the B/W page goes out through the
+  // two-call split (triggerDisplay/completeDisplay) so the first grey strip renders while the
+  // ~380 ms FAST waveform runs, instead of after it. Strips render into scratch, so the
+  // framebuffer the post-waveform DTM1 sync re-reads is untouched. Not with the fading fix,
+  // which parks the rails after every refresh (nothing may overlap it), and never on the X4
+  // family, where the ordinary blocking call keeps its exact behaviour (its triggerDisplay()
+  // completes inline anyway). The image branches above keep their own refresh sequence.
+  const bool overlapBwWaveform = needsAnyGrayscale && grayCaps.stripUploads && gpio.deviceIsX3() &&
+                                 !SETTINGS.fadingFix && !absoluteImageGrayscale && !needsImageGrayscale;
+  bool bwRefreshPending = false;
 
   // What each grayscale plane pass has to draw. With text AA on that is the whole
   // page (glyphs carry the anti-aliasing); with it off only the images do, and
@@ -4298,9 +4331,24 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
     pagesUntilFullRefresh = 1;
   } else {
     if (SETTINGS.darkMode) renderer.invertScreen();
-    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+    if (overlapBwWaveform) {
+      ReaderUtils::triggerWithRefreshCycle(renderer, pagesUntilFullRefresh);
+      bwRefreshPending = true;
+    } else {
+      ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+    }
   }
   const auto tDisplay = millis();
+  // Every exit from here on must have waited the split refresh out: the next render writes the
+  // framebuffer, which the X3's post-waveform DTM1 sync still has to read. No-op without a split.
+  unsigned long waveformWaitMs = 0;
+  const auto finishBwRefresh = [&]() {
+    if (!bwRefreshPending) return;
+    const auto tWait = millis();
+    renderer.completeDisplay();
+    waveformWaitMs = millis() - tWait;
+    bwRefreshPending = false;
+  };
 
   // Tiled grayscale: render each plane band-by-band into a small scratch and
   // stream straight to the controller, leaving the BW framebuffer intact so no
@@ -4316,6 +4364,7 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
   // on the X4 Pro), so they are dropped and the page stays plain. Witchhunt-reader's rule.
   if (needsAnyGrayscale && queuedPageTurns.load(std::memory_order_relaxed) != 0) {
     LOG_DBG("ERS", "Grey pass skipped: a page turn is waiting");
+    finishBwRefresh();
     return;
   }
 
@@ -4337,37 +4386,71 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
       }
     }
     if (!scratch) {
+      finishBwRefresh();
       LOG_ERR("ERS", "OOM: grayscale strip scratch (even %d bytes); skipping AA this page", gwBytes * 20);
     } else {
       if (stripRows != 80) {
         LOG_INF("ERS", "Grayscale strip scratch degraded to %d rows (%d bytes)", stripRows, gwBytes * stripRows);
       }
-      // Bands may be streamed in any order: X4 windows each via setRamArea, X3
-      // via PTL.
-      renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
-      for (int y = 0; y < gh; y += stripRows) {
-        const int rows = (gh - y < stripRows) ? (gh - y) : stripRows;
+      // One band of the current plane into the scratch; the framebuffer is untouched.
+      const auto renderStrip = [&](const int y, const int rows) {
         renderer.beginStripTarget(scratch.get(), y, rows);
         renderer.clearScreen(absoluteImageGrayscale ? 0xFF : 0x00);
         renderGrayscalePass();
         maskClippingHighlightsInGrayPlane();
         renderer.endStripTarget();
+      };
+      // A turn that lands while a strip is drawn wants the next page, not this one's grey.
+      // Witchhunt-reader checks between its planes; the strips are our finer grain. The pass
+      // stops at the next strip boundary, nothing is committed, and the cleanup below rebases
+      // the controller on the B/W frame already on the panel.
+      const auto turnWaiting = [this]() { return queuedPageTurns.load(std::memory_order_relaxed) != 0; };
+      bool aborted = false;
+      int stripsDone = 0;
+
+      // Bands may be streamed in any order: X4 windows each via setRamArea, X3
+      // via PTL. With the split refresh the first strip renders while the B/W
+      // waveform runs; finishBwRefresh() waits the rest out before its upload
+      // (the controller cannot take plane data mid-waveform) and is a no-op
+      // from the second strip on.
+      renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+      for (int y = 0; y < gh; y += stripRows) {
+        if (turnWaiting()) {
+          aborted = true;
+          break;
+        }
+        const int rows = (gh - y < stripRows) ? (gh - y) : stripRows;
+        renderStrip(y, rows);
+        finishBwRefresh();
         renderer.writeGrayscalePlaneStrip(true, scratch.get(), y, rows);
+        ++stripsDone;
       }
       const auto tGrayLsb = millis();
 
       // MSB plane.
       renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
-      for (int y = 0; y < gh; y += stripRows) {
+      for (int y = 0; !aborted && y < gh; y += stripRows) {
+        if (turnWaiting()) {
+          aborted = true;
+          break;
+        }
         const int rows = (gh - y < stripRows) ? (gh - y) : stripRows;
-        renderer.beginStripTarget(scratch.get(), y, rows);
-        renderer.clearScreen(absoluteImageGrayscale ? 0xFF : 0x00);
-        renderGrayscalePass();
-        maskClippingHighlightsInGrayPlane();
-        renderer.endStripTarget();
+        renderStrip(y, rows);
         renderer.writeGrayscalePlaneStrip(false, scratch.get(), y, rows);
+        ++stripsDone;
       }
       const auto tGrayMsb = millis();
+
+      if (aborted) {
+        finishBwRefresh();  // aborted before the first upload: the waveform is still owed
+        LOG_DBG("ERS", "Grey pass aborted after %d strip(s): a page turn is waiting", stripsDone);
+        // Leaving grayscale mode first cancels an armed absolute pass, so the partial planes
+        // are dropped rather than committed; the cleanup then re-syncs controller RAM from the
+        // intact B/W framebuffer, as it does after a complete pass.
+        renderer.setRenderMode(GfxRenderer::BW);
+        renderer.cleanupGrayscaleWithFrameBuffer();
+        return;
+      }
 
       // Commit the planes before leaving grayscale mode. setRenderMode(BW)
       // cancels an armed absolute pass, so doing it first would throw the
@@ -4383,11 +4466,17 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
       const auto tCleanup = millis();
 
       const auto tEnd = millis();
+      // With the split refresh, display= is the trigger alone and gray_lsb= carries the wait
+      // for the waveform's remainder; the line below says how much of it the first strip hid.
       LOG_DBG("ERS",
               "Page render (tiled): prewarm=%lums bw_render=%lums display=%lums gray_lsb=%lums "
               "gray_msb=%lums gray_display=%lums cleanup=%lums total=%lums",
               tPrewarm - t0, tBwRender - tPrewarm, tDisplay - tBwRender, tGrayLsb - tDisplay, tGrayMsb - tGrayLsb,
               tGrayDisplay - tGrayMsb, tCleanup - tGrayDisplay, tEnd - t0);
+      if (overlapBwWaveform) {
+        LOG_DBG("ERS", "Grey pass overlap: first strip drawn under the B/W waveform, waited %lums for its end",
+                waveformWaitMs);
+      }
     }
   } else {
     // Fallback path for a controller without strip support. grayscale rendering

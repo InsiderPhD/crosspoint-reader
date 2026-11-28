@@ -23,6 +23,10 @@ struct HardcoverBookLink {
   uint32_t syncedThroughDay = 0;  // last local day ordinal whose progress was replayed
   bool finished = false;          // Hardcover already has this book as Read
   uint32_t lastMissEpoch = 0;     // last failed match; retried after a cool-off
+  // The linked book passed the title and author check (HardcoverSyncClient's
+  // matchQuality). False for links made before the check existed and for ISBN
+  // links, which the next push checks once; a failure re-matches the book.
+  bool verified = false;
 };
 
 /**

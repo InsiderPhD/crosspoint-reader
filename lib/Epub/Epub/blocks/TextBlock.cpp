@@ -1,5 +1,6 @@
 #include "TextBlock.h"
 
+#include <BufferedFile.h>
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -39,7 +40,9 @@ void TextBlock::bindArenaPointers() {
 TextBlock::TextBlock(const std::vector<std::string>& words, const std::vector<int16_t>& wordXpos,
                      const std::vector<EpdFontFamily::Style>& wordStyles, const BlockStyle& blockStyle,
                      const std::vector<uint8_t>& bionicBoundary, const std::vector<uint16_t>& bionicSuffixX)
-    : blockStyle(blockStyle) {
+    // The parser's full BlockStyle narrowed to the render slice: its spacing has already been
+    // consumed into wordXpos and the line's y by layout.
+    : renderStyle(blockStyle) {
   // Bionic annotations are optional: empty vectors mean no word in this block has a split.
   // When present, they must be sized in lockstep with words[].
   const bool hasBionic = !bionicBoundary.empty();
@@ -114,10 +117,10 @@ void TextBlock::render(const GfxRenderer& renderer, const int fontId, const int 
     return;
   }
 
-  const int effectiveFontId = blockStyle.fontOverride != 0 ? blockStyle.fontOverride : fontId;
+  const int effectiveFontId = renderStyle.fontOverride != 0 ? renderStyle.fontOverride : fontId;
   const int ascender = renderer.getFontAscenderSize(effectiveFontId);
   // Must be the value layout measured with, or words drift off their stored x positions.
-  const int8_t tracking = blockStyle.characterSpacing;
+  const int8_t tracking = renderStyle.characterSpacing;
   for (uint16_t i = 0; i < numWords; i++) {
     const int wordX = xposArr[i] + x;
     const EpdFontFamily::Style currentStyle = wordStyle(i);
@@ -207,32 +210,24 @@ bool TextBlock::serialize(Print& file) const {
     }
   }
 
-  // Style (alignment + margins/padding/indent)
-  serialization::writePod(file, blockStyle.alignment);
-  serialization::writePod(file, blockStyle.textAlignDefined);
-  serialization::writePod(file, blockStyle.marginTop);
-  serialization::writePod(file, blockStyle.marginBottom);
-  serialization::writePod(file, blockStyle.marginLeft);
-  serialization::writePod(file, blockStyle.marginRight);
-  serialization::writePod(file, blockStyle.paddingTop);
-  serialization::writePod(file, blockStyle.paddingBottom);
-  serialization::writePod(file, blockStyle.paddingLeft);
-  serialization::writePod(file, blockStyle.paddingRight);
-  serialization::writePod(file, blockStyle.textIndent);
-  serialization::writePod(file, blockStyle.textIndentDefined);
-  serialization::writePod(file, blockStyle.fontOverride);
-  serialization::writePod(file, blockStyle.characterSpacing);
+  // Style: the render slice only (see RenderStyle in TextBlock.h). The margins, padding, indent
+  // and their defined flags used to follow `alignment` here, 20 dead bytes a line: layout had
+  // already consumed them into the word positions and nothing read them back. Dropping them is
+  // a format change: SECTION_FILE_VERSION is bumped (53).
+  serialization::writePod(file, renderStyle.alignment);
+  serialization::writePod(file, renderStyle.fontOverride);
+  serialization::writePod(file, renderStyle.characterSpacing);
 
   return true;
 }
 
-std::unique_ptr<TextBlock> TextBlock::deserialize(FsFile& file) {
+std::unique_ptr<TextBlock> TextBlock::deserialize(serialization::BufferedFileReader& in) {
   uint16_t wc;
   uint8_t hasBionic;
   uint16_t textBytes;
-  serialization::readPod(file, wc);
-  serialization::readPod(file, hasBionic);
-  serialization::readPod(file, textBytes);
+  serialization::readPod(in, wc);
+  serialization::readPod(in, hasBionic);
+  serialization::readPod(in, textBytes);
 
   // Sanity checks: cap the arena allocation and reject impossible geometry
   // (every word carries at least its NUL terminator).
@@ -261,7 +256,7 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(FsFile& file) {
       LOG_ERR("TXB", "OOM: arena %u bytes", static_cast<uint32_t>(size));
       return nullptr;
     }
-    if (file.read(block->arena.get(), size) != static_cast<int>(size)) {
+    if (in.read(block->arena.get(), size) != size) {
       LOG_ERR("TXB", "Deserialization failed: arena read (%u bytes)", static_cast<uint32_t>(size));
       return nullptr;
     }
@@ -284,22 +279,11 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(FsFile& file) {
     }
   }
 
-  // Style (alignment + margins/padding/indent)
-  BlockStyle& blockStyle = block->blockStyle;
-  serialization::readPod(file, blockStyle.alignment);
-  serialization::readPod(file, blockStyle.textAlignDefined);
-  serialization::readPod(file, blockStyle.marginTop);
-  serialization::readPod(file, blockStyle.marginBottom);
-  serialization::readPod(file, blockStyle.marginLeft);
-  serialization::readPod(file, blockStyle.marginRight);
-  serialization::readPod(file, blockStyle.paddingTop);
-  serialization::readPod(file, blockStyle.paddingBottom);
-  serialization::readPod(file, blockStyle.paddingLeft);
-  serialization::readPod(file, blockStyle.paddingRight);
-  serialization::readPod(file, blockStyle.textIndent);
-  serialization::readPod(file, blockStyle.textIndentDefined);
-  serialization::readPod(file, blockStyle.fontOverride);
-  serialization::readPod(file, blockStyle.characterSpacing);
+  // Style: the render slice only (see serialize).
+  RenderStyle& renderStyle = block->renderStyle;
+  serialization::readPod(in, renderStyle.alignment);
+  serialization::readPod(in, renderStyle.fontOverride);
+  serialization::readPod(in, renderStyle.characterSpacing);
 
   return block;
 }

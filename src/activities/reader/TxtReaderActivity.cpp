@@ -129,6 +129,7 @@ void TxtReaderActivity::loop() {
     const int progressPercent = (totalPages > 1) ? static_cast<int>((currentPage * 100) / (totalPages - 1)) : 0;
     READING_STATS.updateProgress(static_cast<uint8_t>(std::clamp(progressPercent, 0, 100)),
                                  progressPercent >= READING_COMPLETED_PERCENT);
+    ReaderUtils::prewarmPanelForTurn(renderer);
     requestUpdate();
   } else if (nextTriggered) {
     if (currentPage < totalPages - 1) {
@@ -136,6 +137,7 @@ void TxtReaderActivity::loop() {
       const int progressPercent = (totalPages > 1) ? static_cast<int>((currentPage * 100) / (totalPages - 1)) : 0;
       READING_STATS.updateProgress(static_cast<uint8_t>(std::clamp(progressPercent, 0, 100)),
                                    progressPercent >= READING_COMPLETED_PERCENT);
+      ReaderUtils::prewarmPanelForTurn(renderer);
       requestUpdate();
     } else {
       onGoHome();

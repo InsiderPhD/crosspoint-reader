@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <ObfuscationUtils.h>
 
@@ -135,12 +136,12 @@ void JsonSettingsIO::serializeState(const CrossPointState& s, String& json) {
   }
 
   json = "";
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
 }
 
 bool JsonSettingsIO::loadState(CrossPointState& s, const char* json) {
   JsonDocument doc;
-  auto error = deserializeJson(doc, json);
+  auto error = JsonText::parse(doc, json);
   if (error) {
     LOG_ERR("CPS", "JSON parse error: %s", error.c_str());
     return false;
@@ -216,7 +217,7 @@ bool JsonSettingsIO::saveSettings(const CrossPointSettings& s, const char* path)
   JsonDocument doc;
   serializeSettings(s, doc);
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   return Storage.writeFile(path, json);
 }
 
@@ -360,7 +361,7 @@ void JsonSettingsIO::serializeSettings(const CrossPointSettings& s, JsonDocument
 bool JsonSettingsIO::loadSettings(CrossPointSettings& s, const char* json, bool* needsResave) {
   if (needsResave) *needsResave = false;
   JsonDocument doc;
-  auto error = deserializeJson(doc, json);
+  auto error = JsonText::parse(doc, json);
   if (error) {
     LOG_ERR("CPS", "JSON parse error: %s", error.c_str());
     return false;
@@ -744,14 +745,14 @@ bool JsonSettingsIO::saveKOReader(const KOReaderCredentialStore& store, const ch
   doc["cfgVersion"] = KOREADER_CONFIG_VERSION;
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   return Storage.writeFile(path, json);
 }
 
 bool JsonSettingsIO::loadKOReader(KOReaderCredentialStore& store, const char* json, bool* needsResave) {
   if (needsResave) *needsResave = false;
   JsonDocument doc;
-  auto error = deserializeJson(doc, json);
+  auto error = JsonText::parse(doc, json);
   if (error) {
     LOG_ERR("KRS", "JSON parse error: %s", error.c_str());
     return false;
@@ -836,14 +837,14 @@ bool JsonSettingsIO::saveWifi(const WifiCredentialStore& store, const char* path
   }
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   return Storage.writeFile(path, json);
 }
 
 bool JsonSettingsIO::loadWifi(WifiCredentialStore& store, const char* json, bool* needsResave) {
   if (needsResave) *needsResave = false;
   JsonDocument doc;
-  auto error = deserializeJson(doc, json);
+  auto error = JsonText::parse(doc, json);
   if (error) {
     LOG_ERR("WCS", "JSON parse error: %s", error.c_str());
     return false;
@@ -898,13 +899,13 @@ bool JsonSettingsIO::saveRecentBooks(const RecentBooksStore& store, const char* 
   for (const auto& path : store.getPinnedPaths()) pinned.add(path);
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   return Storage.writeFile(path, json);
 }
 
 bool JsonSettingsIO::loadRecentBooks(RecentBooksStore& store, const char* json) {
   JsonDocument doc;
-  auto error = deserializeJson(doc, json);
+  auto error = JsonText::parse(doc, json);
   if (error) {
     LOG_ERR("RBS", "JSON parse error: %s", error.c_str());
     return false;
@@ -1021,13 +1022,13 @@ bool JsonSettingsIO::saveReadingStats(const ReadingStatsStore& store, const char
   }
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   return Storage.writeFile(path, json);
 }
 
 bool JsonSettingsIO::loadReadingStats(ReadingStatsStore& store, const char* json) {
   JsonDocument doc;
-  auto error = deserializeJson(doc, json);
+  auto error = JsonText::parse(doc, json);
   if (error) {
     LOG_ERR("RST", "JSON parse error: %s", error.c_str());
     return false;
@@ -1186,8 +1187,19 @@ bool JsonSettingsIO::loadReadingStatsFromFile(ReadingStatsStore& store, const ch
   if (!Storage.exists(path)) {
     return false;
   }
-  const String json = Storage.readFile(path);
-  if (json.isEmpty()) {
+  // Not Storage.readFile(): its 50 000-byte ceiling silently refused a stats
+  // file that had grown to 50 KB (30 books, 97 days, the 256-entry session
+  // log), the store then came up empty, and the next endSession() overwrote a
+  // year of history with a 2 KB file (2026-11-26). The stats file is the one
+  // JSON on the card that grows for the life of the device, so it gets its own
+  // ceiling. ArduinoJson copies every string, so parsing takes roughly the
+  // file size again on the heap; the ceiling is where the C3 boards would OOM
+  // in the parser anyway, and ReadingStatsStore::loadFromFile() preserves the
+  // file when a load fails for any reason.
+  static constexpr size_t STATS_MAX_BYTES = 256 * 1024;
+  std::string json;
+  if (!Storage.readFileToString("RST", path, STATS_MAX_BYTES, json)) {
+    LOG_ERR("RST", "Could not read %s", path);
     return false;
   }
   return loadReadingStats(store, json.c_str());
@@ -1200,13 +1212,13 @@ bool JsonSettingsIO::saveBookFusion(const BookFusionTokenStore& store, const cha
   doc["access_token_obf"] = obfuscation::obfuscateToBase64(store.getToken());
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   return Storage.writeFile(path, json);
 }
 
 bool JsonSettingsIO::loadBookFusion(BookFusionTokenStore& store, const char* json) {
   JsonDocument doc;
-  auto error = deserializeJson(doc, json);
+  auto error = JsonText::parse(doc, json);
   if (error) {
     LOG_ERR("BFS", "JSON parse error: %s", error.c_str());
     return false;
@@ -1248,13 +1260,13 @@ bool JsonSettingsIO::saveBookmarks(const std::vector<BookmarkEntry>& bookmarks, 
   }
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   return Storage.writeFile(path, json);
 }
 
 bool JsonSettingsIO::loadBookmarks(std::vector<BookmarkEntry>& bookmarks, const char* json) {
   JsonDocument doc;
-  auto error = deserializeJson(doc, json);
+  auto error = JsonText::parse(doc, json);
   if (error) {
     LOG_ERR("BKM", "JSON parse error: %s", error.c_str());
     return false;

@@ -9,6 +9,13 @@
 
 struct BmpHeader;
 
+// bfReserved1 of an 8-bit cover BMP (cover_gray.bmp, the 16-level sleep
+// screen's source) written with the source tones untouched. Earlier 8-bit
+// covers (reserved 0) had the 1-bit thumbnails' shadow lift (CoverToneCurve)
+// baked in and drew washed out on a panel that shows the tones; a reader
+// treats them as stale (SleepCover::grayVersionOf).
+constexpr uint16_t GRAY8_COVER_STAMP = 0x4731;  // 'G','1'
+
 // Helper functions
 uint8_t quantize(int gray, int x, int y);
 uint8_t quantizeSimple(int gray);

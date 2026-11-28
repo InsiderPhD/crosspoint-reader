@@ -8,6 +8,7 @@
 #include <HalFrontlight.h>
 #include <HalGPIO.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <TtfEpdFont.h>
@@ -576,7 +577,7 @@ void CrossPointWebServer::handleStatus() const {
 #endif
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   server->send(200, "application/json", json);
 }
 
@@ -725,7 +726,7 @@ void CrossPointWebServer::handleFileListData() const {
         doc["isDirectory"] = info.isDirectory;
         doc["isEpub"] = info.isEpub;
 
-        const size_t written = serializeJson(doc, output, outputSize);
+        const size_t written = JsonText::write(doc, output, outputSize);
         if (written >= outputSize) {
           // JSON output truncated; skip this entry to avoid sending malformed JSON
           LOG_DBG("WEB", "Skipping file entry with oversized JSON for name: %s", info.name.c_str());
@@ -1174,7 +1175,7 @@ void CrossPointWebServer::handleBookReplace() {
     JsonDocument doc;
     doc["error"] = upload.error.isEmpty() ? "upload failed" : upload.error.c_str();
     String json;
-    serializeJson(doc, json);
+    JsonText::write(doc, json);
     server->send(400, "application/json", json);
     return;
   }
@@ -1190,7 +1191,7 @@ void CrossPointWebServer::handleBookReplace() {
   doc["ok"] = true;
   doc["keptReadingState"] = keep;
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   server->send(200, "application/json", json);
 }
 
@@ -1448,7 +1449,7 @@ void CrossPointWebServer::handleDelete() const {
   DeserializationError error = DeserializationError(DeserializationError::Code::Ok);
   if (hasPathsArg) {
     pathsArg = server->arg("paths");
-    error = deserializeJson(doc, pathsArg);
+    error = JsonText::parse(doc, pathsArg);
   } else {
     pathsArg = server->arg("path");
     doc.add(pathsArg);
@@ -1631,15 +1632,15 @@ void CrossPointWebServer::handleGetSettings() const {
     // option list grows with every SD font family, and skipping it left the
     // web Settings page without a font picker. Sized exactly, freed per entry.
     std::unique_ptr<char[]> large;
-    size_t len = serializeJson(doc, output, outputSize);
+    size_t len = JsonText::write(doc, output, outputSize);
     if (len >= outputSize) {
-      len = measureJson(doc);
+      len = JsonText::measure(doc);
       large.reset(new (std::nothrow) char[len + 1]);
       if (!large) {
         LOG_ERR("WEB", "OOM: setting JSON for %s (%zu bytes)", s.key, len);
         return;
       }
-      serializeJson(doc, large.get(), len + 1);
+      JsonText::write(doc, large.get(), len + 1);
       json = large.get();
     }
 
@@ -1666,7 +1667,7 @@ void CrossPointWebServer::handlePostSettings() {
 
   const String body = server->arg("plain");
   JsonDocument doc;
-  const DeserializationError err = deserializeJson(doc, body);
+  const DeserializationError err = JsonText::parse(doc, body);
   if (err) {
     server->send(400, "text/plain", String("Invalid JSON: ") + err.c_str());
     return;
@@ -2036,7 +2037,7 @@ void CrossPointWebServer::handleFontList() const {
       }
     }
 
-    const size_t len = 1 + measureJson(doc);  // leading comma + entry
+    const size_t len = 1 + JsonText::measure(doc);  // leading comma + entry
     if (!doc.overflowed() && len + 1 > bufSize) {
       buf.reset();
       buf.reset(new (std::nothrow) char[len + 1]);
@@ -2050,7 +2051,7 @@ void CrossPointWebServer::handleFontList() const {
       return;
     }
     buf[0] = ',';
-    serializeJson(doc, buf.get() + 1, bufSize - 1);
+    JsonText::write(doc, buf.get() + 1, bufSize - 1);
     const size_t skip = first ? 1 : 0;  // no comma before the first entry
     first = false;
     server->sendContent(buf.get() + skip, len - skip);
@@ -2242,7 +2243,7 @@ void CrossPointWebServer::handleFontUpload() {
 void CrossPointWebServer::handleFontDelete() {
   String body = server->arg("plain");
   JsonDocument doc;
-  DeserializationError err = deserializeJson(doc, body);
+  DeserializationError err = JsonText::parse(doc, body);
 
   if (err || !doc["family"].is<const char*>()) {
     server->send(400, "application/json", "{\"error\":\"Invalid request\"}");

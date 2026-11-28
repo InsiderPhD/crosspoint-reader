@@ -76,6 +76,19 @@ OVERRIDES = f"""
  * branches back into stock wolfSSL without clearing the dependency cache. */
 #define CROSSPOINT_WOLFSSL_RETAIN_INPUT_BUFFER
 #define CROSSPOINT_WOLFSSL_RELEASE_EMPTY_INPUT_BUFFER
+
+/* No wolfSSL trace. The library's user_settings.h defines DEBUG_WOLFSSL
+ * unconditionally, which compiles the string of every WOLFSSL_ENTER /
+ * WOLFSSL_LEAVE / WOLFSSL_MSG call into flash (~1,000 of them; Witchhunt
+ * measured -33,992 B), yet nothing turns the trace on: SecureClient only calls
+ * wolfSSL_Debugging_ON() under FREEINK_WOLFSSL_DEBUG. Errors still reach our
+ * logs through wolfSSL_get_error(), which does not depend on it. This block is
+ * appended after the library's define, so the #undef wins. Opt back in with
+ * -DCROSSPOINT_WOLFSSL_DEBUG, or -DFREEINK_WOLFSSL_DEBUG (which also turns the
+ * trace on at connect). Adapted from Witchhunt Reader f696422e2 / CrossInk 9e27d1dd. */
+#if !defined(CROSSPOINT_WOLFSSL_DEBUG) && !defined(FREEINK_WOLFSSL_DEBUG)
+#undef DEBUG_WOLFSSL
+#endif
 """
 
 

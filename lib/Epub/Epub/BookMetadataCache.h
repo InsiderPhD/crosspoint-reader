@@ -40,11 +40,24 @@ class BookMetadataCache {
     std::string href;
     CacheSize cumulativeSize;
     int16_t tocIndex;
+    // The item's ZIP central-directory stat, from buildBookBin's size walk, so its chapter opens
+    // without a directory lookup (Epub::getSpineItemStat). In book.bin only, not in the spine
+    // temp file. A zipLocalHeaderOffset of 0 means the walk did not find it: looked up by name.
+    uint16_t zipMethod = 0;
+    uint32_t zipCompressedSize = 0;
+    uint32_t zipUncompressedSize = 0;
+    uint32_t zipLocalHeaderOffset = 0;
 
     SpineEntry() : cumulativeSize(0), tocIndex(-1) {}
     SpineEntry(std::string href, const CacheSize cumulativeSize, const int16_t tocIndex)
         : href(std::move(href)), cumulativeSize(cumulativeSize), tocIndex(tocIndex) {}
   };
+
+  // A spine record in book.bin: the href, then BOOK_SPINE_FIXED_BYTES of cumulativeSize, tocIndex
+  // and the ZIP stat, read in one call (readBookSpineEntry). The spine temp file's records stop
+  // after tocIndex (readSpineEntry).
+  static constexpr uint32_t BOOK_SPINE_STAT_BYTES = sizeof(uint16_t) + sizeof(uint32_t) * 3;
+  static constexpr uint32_t BOOK_SPINE_FIXED_BYTES = sizeof(CacheSize) + sizeof(int16_t) + BOOK_SPINE_STAT_BYTES;
 
   struct TocEntry {
     std::string title;
@@ -111,12 +124,16 @@ class BookMetadataCache {
     return hash;
   }
 
+  // Temp-file spine record (href, cumulativeSize, tocIndex) and TOC records.
   uint32_t writeSpineEntry(FsFile& file, const SpineEntry& entry) const;
   uint32_t writeTocEntry(FsFile& file, const TocEntry& entry) const;
   SpineEntry readSpineEntry(FsFile& file) const;
   TocEntry readTocEntry(FsFile& file) const;
+  // book.bin's spine record: the temp record followed by the ZIP stat.
+  SpineEntry readBookSpineEntry(FsFile& file) const;
   // The same entries through the buffered wrappers (buildBookBin): see BufferedFile.h.
   uint32_t writeSpineEntry(serialization::BufferedFileWriter& out, const SpineEntry& entry) const;
+  uint32_t writeBookSpineEntry(serialization::BufferedFileWriter& out, const SpineEntry& entry) const;
   uint32_t writeTocEntry(serialization::BufferedFileWriter& out, const TocEntry& entry) const;
   SpineEntry readSpineEntry(serialization::BufferedFileReader& in) const;
   TocEntry readTocEntry(serialization::BufferedFileReader& in) const;

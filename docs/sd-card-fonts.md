@@ -3,6 +3,12 @@
 CrossPoint supports loading additional fonts from the SD card, including fonts
 with extended Unicode coverage (CJK, Cyrillic, Greek, etc.).
 
+The firmware itself ships one reading family, Bookerly (8/10/12/14 pt), plus the
+UI fonts. Every other reading family is an SD font. Inter, OpenDyslexic and
+JetBrains Mono, which used to be built in, are in the SD catalog
+(`lib/EpdFont/scripts/sd-fonts.yaml`) at the same four sizes, so switching to
+the SD version keeps the same text size.
+
 ## Installing Fonts
 
 There are three ways to install fonts:

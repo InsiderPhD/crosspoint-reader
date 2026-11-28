@@ -1,5 +1,6 @@
 #include "ImageBlock.h"
 
+#include <BufferedFile.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <Logging.h>
@@ -243,6 +244,25 @@ void renderFromPxcSlot(GfxRenderer& renderer, const CachedImageClip& clip, const
   pw.init(renderer);
   pw.levels4Bit = levels4;
 
+  // 2-bit tones go out a framebuffer byte at a time (DirectPixelWriter::drawRows):
+  // up to eight rows per call, the eight that share a byte column in portrait.
+  // At most one of them straddles a chunk boundary (a run is under 2 KB, a chunk
+  // 16 KB), so the one stack row is enough for its copy.
+  static_assert(8 * PXC_MAX_BYTES_PER_ROW < static_cast<int>(PXC_CHUNK_SIZE), "a row run must fit one straddle");
+  packedPlane::Pens pens;
+  if (pw.packedPens(pens)) {
+    const uint8_t* rows[8];
+    for (int row = clip.y0; row < clip.y1;) {
+      const int run = pw.rowRun(y + row, clip.y1 - row);
+      for (int i = 0; i < run; i++) {
+        rows[i] = pxcRowPtr(static_cast<size_t>(row + i) * bytesPerRow, bytesPerRow, tempRow);
+      }
+      pw.drawRows(rows, run, x, y + row, clip.x0, clip.x1, pens);
+      row += run;
+    }
+    return;
+  }
+
   for (int row = clip.y0; row < clip.y1; row++) {
     const uint8_t* rowBuffer = pxcRowPtr(static_cast<size_t>(row) * bytesPerRow, bytesPerRow, tempRow);
     pw.beginRow(y + row);
@@ -316,8 +336,22 @@ bool renderFromCacheFile(GfxRenderer& renderer, const std::string& cachePath, co
   // buffer cuts that to ~20 reads per pass without holding the whole image.
   const int bytesPerRow = cacheBytesPerRow(cachedWidth, levels4);
   const int rowsToRender = clip.y1 - clip.y0;
+
+  DirectPixelWriter pw;
+  pw.init(renderer);
+  pw.levels4Bit = levels4;
+  // 2-bit tones draw a framebuffer byte at a time (DirectPixelWriter::drawRows);
+  // the B/W dither and 4-bit .px4 levels stay per pixel.
+  packedPlane::Pens pens;
+  const bool packed = pw.packedPens(pens);
+
   int rowsPerRead = 4096 / bytesPerRow;
   if (rowsPerRead < 1) rowsPerRead = 1;
+  // Whole byte columns of eight rows per read in portrait: a batch is trimmed to
+  // a column edge (alignedRowCount) so a column is not merged twice, and rounded
+  // down that trim cost a 20-row batch a quarter of its rows. At most 7 rows
+  // (~1.4 KB) more than the 4 KB target.
+  if (packed && pw.drawsByteColumns()) rowsPerRead = (rowsPerRead + 7) & ~7;
   if (rowsPerRead > rowsToRender) rowsPerRead = rowsToRender;
   uint8_t* readBuffer = (uint8_t*)malloc((size_t)rowsPerRead * bytesPerRow);
   if (!readBuffer) {
@@ -340,15 +374,14 @@ bool renderFromCacheFile(GfxRenderer& renderer, const std::string& cachePath, co
     return false;
   }
 
-  DirectPixelWriter pw;
-  pw.init(renderer);
-  pw.levels4Bit = levels4;
-
   int rowsInBuffer = 0;
   int bufferRow = 0;
-  for (int row = clip.y0; row < clip.y1; row++) {
+  for (int row = clip.y0; row < clip.y1;) {
     if (bufferRow >= rowsInBuffer) {
-      const int toRead = (clip.y1 - row < rowsPerRead) ? (clip.y1 - row) : rowsPerRead;
+      int toRead = (clip.y1 - row < rowsPerRead) ? (clip.y1 - row) : rowsPerRead;
+      // A batch that ends inside a framebuffer byte column would leave the rest of it to a second pass over the same
+      // bytes.
+      if (packed && toRead < clip.y1 - row) toRead = pw.alignedRowCount(y + row, toRead);
       const size_t bytes = (size_t)toRead * bytesPerRow;
       if (cacheFile.read(readBuffer, bytes) != static_cast<int>(bytes)) {
         LOG_ERR("IMG", "Cache read error at row %d", row);
@@ -360,12 +393,23 @@ bool renderFromCacheFile(GfxRenderer& renderer, const std::string& cachePath, co
     }
 
     const uint8_t* rowBuffer = readBuffer + (size_t)bufferRow * bytesPerRow;
-    bufferRow++;
+
+    if (packed) {
+      const int run = pw.rowRun(y + row, rowsInBuffer - bufferRow);
+      const uint8_t* rows[8];
+      for (int i = 0; i < run; i++) rows[i] = rowBuffer + (size_t)i * bytesPerRow;
+      pw.drawRows(rows, run, x, y + row, clip.x0, clip.x1, pens);
+      row += run;
+      bufferRow += run;
+      continue;
+    }
 
     pw.beginRow(y + row);
     for (int col = clip.x0; col < clip.x1; col++) {
       pw.writePixel(x + col, cachePixelAt(rowBuffer, col, levels4));
     }
+    row++;
+    bufferRow++;
   }
 
   free(readBuffer);
@@ -583,11 +627,11 @@ bool ImageBlock::serialize(Print& file) {
   return true;
 }
 
-std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file) {
+std::unique_ptr<ImageBlock> ImageBlock::deserialize(serialization::BufferedFileReader& in) {
   std::string path;
-  serialization::readString(file, path);
+  serialization::readString(in, path);
   int16_t w, h;
-  serialization::readPod(file, w);
-  serialization::readPod(file, h);
+  serialization::readPod(in, w);
+  serialization::readPod(in, h);
   return std::unique_ptr<ImageBlock>(new (std::nothrow) ImageBlock(path, w, h));
 }

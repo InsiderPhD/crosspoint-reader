@@ -27,7 +27,9 @@ bool isUpToDate(const ReadingBookStats& book);
 
 // Blocking push of one book. WiFi must already be up. On a tight-heap board the
 // caller wraps this in a TlsFramebufferBorrow.
-HardcoverSyncClient::Error pushBook(const ReadingBookStats& book, HardcoverPushResult* out = nullptr);
+// reread: Hardcover has the book as Read, open a new read for it (Force Sync).
+HardcoverSyncClient::Error pushBook(const ReadingBookStats& book, HardcoverPushResult* out = nullptr,
+                                    bool reread = false);
 
 // Make the next push of `book` re-send everything (see
 // HardcoverSyncClient::forgetSyncState).

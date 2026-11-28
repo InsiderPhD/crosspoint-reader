@@ -1,8 +1,10 @@
 #pragma once
 
 #include <Arduino.h>
+#include <HalPowerManager.h>
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -146,6 +148,16 @@ class BluetoothHIDManager {
 
   // Connection
   bool connectToDevice(const std::string& address);
+  // Non-blocking form for the loop task's automatic reconnects: starts the
+  // procedure and returns; the GATT setup runs from checkAutoReconnect() once
+  // the link is up. False = could not start (lastStatus says why) or one is
+  // already in flight. The explicit connects on the settings screen keep the
+  // blocking connectToDevice() and their popup.
+  bool beginAsyncConnect(const std::string& address);
+  bool asyncConnectInFlight() const { return _asyncClient != nullptr; }
+  // Host-task entry point (ClientCallbacks): records the GAP outcome of an
+  // asynchronous connect. Flags only; never does work in that context.
+  void noteAsyncConnectResult(NimBLEClient* pClient, bool connected, int reason);
   bool disconnectFromDevice(const std::string& address);
   bool isConnected(const std::string& address) const;
   // Cheap "is any remote connected" check (no allocation) — safe to call from
@@ -278,6 +290,17 @@ class BluetoothHIDManager {
   BluetoothHIDManager& operator=(const BluetoothHIDManager&) = delete;
 
   void cleanup();
+  // connectToDevice() split in two so the loop task can run the first half
+  // asynchronously: startConnect() finds/creates the client and starts the
+  // procedure, finishConnectSetup() does parameters, HID discovery, subscribe
+  // and bookkeeping once the link is up.
+  enum class ConnectStep : uint8_t { Failed, AlreadyConnected, Pending, Linked };
+  ConnectStep startConnect(const std::string& address, bool async, NimBLEClient*& outClient);
+  bool finishConnectSetup(NimBLEClient* pClient, const std::string& address);
+  // Loop task: completes or clears an in-flight asynchronous connect. True when
+  // a link came up and its setup succeeded.
+  bool serviceAsyncConnect();
+  void abandonAsyncConnect(const char* why);
   void startBackgroundScan();
   // Replace a stale remembered address with the bond store's identity address.
   void reconcileBondedAddressWithStore();
@@ -296,6 +319,16 @@ class BluetoothHIDManager {
 
   bool _enabled = false;
   bool _scanning = false;
+  // Asynchronous connect in flight (beginAsyncConnect). The client pointer is
+  // set by the loop task before the procedure starts and read by the host task
+  // in noteAsyncConnectResult; the result flags go the other way.
+  NimBLEClient* _asyncClient = nullptr;
+  char _asyncAddr[18] = "";
+  unsigned long _asyncStartedMs = 0;
+  volatile bool _asyncLanded = false;
+  volatile bool _asyncFailed = false;
+  volatile int _asyncFailReason = 0;
+  std::optional<HalPowerManager::Lock> _asyncPowerLock;
   bool _backgroundScanActive = false;
   // When the running background scan was started, and whether it has already
   // been backed off to its low-duty parameters. See BACKGROUND_SCAN_* below.

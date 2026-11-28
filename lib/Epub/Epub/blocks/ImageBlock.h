@@ -7,6 +7,9 @@
 #include "Block.h"
 
 struct Gray16Sink;
+namespace serialization {
+class BufferedFileReader;
+}
 
 class ImageBlock final : public Block {
  public:
@@ -60,7 +63,7 @@ class ImageBlock final : public Block {
   // written) when it cannot be decoded; the caller keeps what it drew.
   bool renderGray16(GfxRenderer& renderer, int x, int y, const Gray16Sink& sink) const;
   bool serialize(Print& file);
-  static std::unique_ptr<ImageBlock> deserialize(FsFile& file);
+  static std::unique_ptr<ImageBlock> deserialize(serialization::BufferedFileReader& in);
 
  private:
   std::string imagePath;

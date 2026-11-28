@@ -8,6 +8,7 @@
 #include <HalDisplay.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <JsonText.h>
 #include <KOReaderCredentialStore.h>
 #include <KOReaderDocumentId.h>
 #include <KOReaderSyncStateStore.h>
@@ -60,7 +61,7 @@ uint32_t loadFeedCursor() {
   std::string json;
   if (!Storage.exists(FEED_STATE_PATH) || !Storage.readFileToString("SYNCB", FEED_STATE_PATH, 256, json)) return 0;
   JsonDocument doc;
-  if (deserializeJson(doc, json) != DeserializationError::Ok) return 0;
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) return 0;
   if (feedKey() != (doc["key"] | "")) return 0;
   return doc["cursor"] | 0u;
 }
@@ -71,7 +72,7 @@ void saveFeedCursor(const uint32_t cursor) {
   doc["key"] = feedKey();
   doc["cursor"] = cursor;
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   if (!Storage.writeFile(FEED_STATE_PATH, json)) LOG_ERR("SYNCB", "Could not save the change-feed cursor");
 }
 

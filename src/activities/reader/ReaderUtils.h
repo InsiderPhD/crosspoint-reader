@@ -9,6 +9,7 @@
 #include <esp_heap_caps.h>
 
 #include "MappedInputManager.h"
+#include "activities/RenderLock.h"
 
 namespace ReaderUtils {
 
@@ -235,6 +236,31 @@ inline void displayWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntil
     renderer.displayBuffer();
     pagesUntilFullRefresh--;
   }
+}
+
+// displayWithRefreshCycle() through the two-call split: the waveform is started and the
+// caller runs CPU-only work before renderer.completeDisplay(). Same cadence bookkeeping.
+inline void triggerWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh) {
+  if (pagesUntilFullRefresh <= 1) {
+    renderer.triggerDisplay(HalDisplay::HALF_REFRESH);
+    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+  } else {
+    renderer.triggerDisplay();
+    pagesUntilFullRefresh--;
+  }
+}
+
+// A page turn is certain and its refresh will follow: start the panel's power-on now, on the
+// main task, so the X3's PON ramp (~70-130 ms) runs under the page load and render instead of
+// ahead of the refresh (the render's displayStart drains it). A no-op while the rails are up
+// (the X3 keeps them up between pages unless the fading fix or the idle power-off took them)
+// or a refresh is pending, and on drivers without a prewarm (the S3 boards). The command goes
+// out on the display bus, so it is only sent while the render task is idle: a Try-lock that
+// does not take means a render is in flight and will pay the PON itself.
+inline void prewarmPanelForTurn(const GfxRenderer& renderer) {
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock()) return;
+  if (renderer.prewarmPowerOn()) LOG_DBG("READER", "Panel power-on started ahead of the turn");
 }
 
 // Grayscale anti-aliasing pass. Renders content twice (LSB + MSB) to build

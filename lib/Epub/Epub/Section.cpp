@@ -1,11 +1,13 @@
 #include "Section.h"
 
 #include <Arduino.h>
+#include <BufferedFile.h>
 #include <BufferedPrint.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <InflateReader.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <PrintSerialization.h>
 #include <Serialization.h>
 #include <esp_heap_caps.h>
@@ -55,7 +57,21 @@ constexpr uint32_t SECTION_CACHE_MAGIC = 0x53504BFF;  // bytes: 0xFF, "KPS"
 //     of the font size, #id / descendant / child selectors, small caps (word style bit 64),
 //     widow / orphan control, block font sizes on every board (the header's layout byte is
 //     now TextLayoutOptions::layoutSignature()). Binary layout otherwise unchanged.
-constexpr uint8_t SECTION_FILE_VERSION = 52;
+// 53: a TextBlock's style tail keeps only what rendering reads (alignment u8, fontOverride i32,
+//     characterSpacing i8): the margins, padding, indent and their defined flags (20 B a line)
+//     were consumed by layout into word positions and never read back (witchhunt 0e290c0d9).
+constexpr uint8_t SECTION_FILE_VERSION = 53;
+// Chapter extraction (inflate -> html_<i>.bin). The inflate's output chunk and its compressed-
+// input chunk are each this large (ZipFile::readFileToStream mallocs both), and the file is
+// written through a BufferedPrint of EXTRACT_WRITE_BUFFER_BYTES so the VoidTagCloser's runs
+// reach the card in whole sectors: a 570 KB chapter was ~570 1 KB writes, each a sub-sector
+// read-modify-write. Heap-gated (witchhunt-reader 147ef8b40): the large chunks are taken only
+// when free heap stays EXTRACT_HEAP_HEADROOM clear of what they and the write buffer need, so a
+// build near the low-heap floor keeps the 1 KB chunk and a 2 KB buffer rather than tripping it.
+constexpr size_t EXTRACT_CHUNK_BYTES = 8192;
+constexpr size_t EXTRACT_SMALL_CHUNK_BYTES = 1024;
+constexpr size_t EXTRACT_WRITE_BUFFER_BYTES = 4096;
+constexpr size_t EXTRACT_HEAP_HEADROOM = 48 * 1024;
 // Staging buffer for page serialization, one per section build (not per page). 2KB is four
 // SD sectors: a typical text page (~3-6KB serialized) goes out in two to four writes, and a
 // field larger than the buffer (a long line's word arena) bypasses it. Heap, not stack: 2KB
@@ -109,7 +125,9 @@ uint32_t Section::onPageComplete(std::unique_ptr<Page> page, BufferedPrint& out)
   const uint32_t position = file.position();
   // A page is hundreds of 1-4 byte fields. Staged in RAM they reach the card as a few
   // PAGE_WRITE_BUFFER_SIZE writes instead of one storage-mutex take and SdFat call each;
-  // the bytes and their order are unchanged.
+  // the bytes and their order are unchanged. Told where it is in the file, a full buffer goes
+  // out in whole 512 B sectors (BufferedPrint::setSinkPosition) instead of straddling two.
+  out.setSinkPosition(position);
   const bool serialized = page->serialize(out);
   // Drained even when serialize() failed: bytes left staged would be credited to the next
   // page's offset, and would be flushed into a file this build has by then closed.
@@ -449,10 +467,27 @@ bool Section::startSectionBuild(const int fontId, const int codeFontId, const fl
       if (!Storage.openFileForWrite("SCT", partPath, tmpHtml)) {
         continue;
       }
-      // Self-close HTML void elements on the way out: web-article exports ship
-      // "<img ...>", which strict XML parsing rejects for the whole chapter.
-      VoidTagCloser xhtmlOut(tmpHtml);
-      success = epub->readItemContentsToStream(localPath, xhtmlOut, 1024) && xhtmlOut.finish();
+      {
+        // The inflate's two chunk buffers and the write buffer below are transient heap for the
+        // duration of the extraction; the inflate ring itself comes from the framebuffer lease
+        // above when it is active. Gated so the large sizes never push a tight heap under the
+        // floor the parse needs next.
+        const size_t largeNeed = 2 * EXTRACT_CHUNK_BYTES + EXTRACT_WRITE_BUFFER_BYTES + EXTRACT_HEAP_HEADROOM;
+        const bool roomy =
+            ESP.getFreeHeap() >= largeNeed && heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT) >=
+                                                  EXTRACT_CHUNK_BYTES + EXTRACT_WRITE_BUFFER_BYTES;
+        const size_t chunk = roomy ? EXTRACT_CHUNK_BYTES : EXTRACT_SMALL_CHUNK_BYTES;
+        // HalFilePrint, not the file: through a Print& a HalFile is written one byte a call.
+        serialization::HalFilePrint filePrint(tmpHtml);
+        BufferedPrint bufferedOut(filePrint, roomy ? EXTRACT_WRITE_BUFFER_BYTES : BufferedPrint::DEFAULT_BUFFER_BYTES);
+        bufferedOut.setSinkPosition(0);  // a fresh file: whole-sector writes from the first byte
+        // Self-close HTML void elements on the way out: web-article exports ship
+        // "<img ...>", which strict XML parsing rejects for the whole chapter.
+        VoidTagCloser xhtmlOut(bufferedOut);
+        // Opened straight from the stat buildBookBin stored in book.bin: no directory walk.
+        success = epub->readSpineItemContentsToStream(spineIndex, xhtmlOut, chunk) && xhtmlOut.finish() &&
+                  bufferedOut.flushBuffer() && !bufferedOut.failed();
+      }
       fileSize = tmpHtml.size();
       // Explicitly close() file before calling Storage.remove()
       tmpHtml.close();
@@ -762,9 +797,18 @@ std::unique_ptr<Page> Section::loadPageFromActiveBuild(const uint16_t pageIndex)
     readHandle.close();
     return nullptr;
   }
-  auto page = Page::deserialize(readHandle);
+  serialization::BufferedFileReader in(readHandle, pageReadWindow(), PAGE_READ_WINDOW_BYTES);
+  auto page = Page::deserialize(in);
   readHandle.close();
   return page;
+}
+
+uint8_t* Section::pageReadWindow() {
+  if (!pageReadWindow_) {
+    pageReadWindow_ = makeUniqueNoThrow<uint8_t[]>(PAGE_READ_WINDOW_BYTES);
+    if (!pageReadWindow_) LOG_ERR("SCT", "No room for the page read window; loading pages unbuffered");
+  }
+  return pageReadWindow_.get();
 }
 
 std::unique_ptr<Page> Section::loadPageFromSectionFile() {
@@ -780,7 +824,8 @@ std::unique_ptr<Page> Section::loadPageFromSectionFile() {
   serialization::readPod(file, pagePos);
   file.seek(pagePos);
 
-  auto page = Page::deserialize(file);
+  serialization::BufferedFileReader in(file, pageReadWindow(), PAGE_READ_WINDOW_BYTES);
+  auto page = Page::deserialize(in);
   // Explicit close() required: member variable persists beyond function scope
   file.close();
   return page;

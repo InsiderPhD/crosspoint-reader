@@ -4,6 +4,7 @@
 #include <ArduinoJson.h>
 #include <DevicePolicy.h>
 #include <HalDisplay.h>
+#include <JsonText.h>
 #include <Logging.h>
 
 #include "CrossPointSettings.h"
@@ -44,7 +45,7 @@ void CrossPointWebServer::handleSleepThemeVars() const {
   {
     JsonDocument doc;
     doc.set(SETTINGS.sleepTheme);
-    serializeJson(doc, buf, sizeof(buf));
+    JsonText::write(doc, buf, sizeof(buf));
     server->sendContent(buf);
   }
   server->sendContent(",\"vars\":[");
@@ -79,7 +80,7 @@ void CrossPointWebServer::handleSleepThemeVars() const {
     if (info.kind == Kind::Number && SleepThemeVars::number(id, number)) doc["raw"] = number;
     if (info.kind == Kind::Timestamp && SleepThemeVars::timestamp(id, epoch)) doc["raw"] = epoch;
     if (i > 0) server->sendContent(",");
-    serializeJson(doc, buf, sizeof(buf));
+    JsonText::write(doc, buf, sizeof(buf));
     server->sendContent(buf);
   }
   // Values installed plugins publish right now (plugin.<name>.<key>). The page
@@ -95,7 +96,7 @@ void CrossPointWebServer::handleSleepThemeVars() const {
         doc["kind"] = "text";
         doc["value"] = value;
         std::string json;
-        serializeJson(doc, json);
+        JsonText::write(doc, json);
         web->sendContent(",");
         web->sendContent(json.c_str());
       },

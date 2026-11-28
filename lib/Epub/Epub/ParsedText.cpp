@@ -108,6 +108,61 @@ uint16_t measureWordWidth(const GfxRenderer& renderer, const int fontId, const s
   return static_cast<uint16_t>(std::max(0, renderer.getTextAdvanceX(fontId, sanitized.c_str(), style, tracking)));
 }
 
+// measureWordWidth for the first `bytes` of `word` (a hyphenation candidate), the prefix built in
+// `scratch`: a caller measuring several prefixes of one word reuses it, so no allocation per
+// prefix (witchhunt-reader 6811a3022). The same bytes measureWordWidth(word.substr(0, bytes))
+// would measure, so the widths are identical.
+uint16_t measureWordPrefixWidth(const GfxRenderer& renderer, const int fontId, const std::string& word,
+                                const size_t bytes, const EpdFontFamily::Style style, const TextLayoutOptions& layout,
+                                const bool appendHyphen, std::string& scratch) {
+  scratch.assign(word, 0, bytes);
+  return measureWordWidth(renderer, fontId, scratch, style, layout, appendHyphen);
+}
+
+// The inter-word advances a layout pass has already asked for (witchhunt-reader 126bb9639, in a
+// shape that stays inside ParsedText). GfxRenderer::getSpaceAdvance looks up the font, the space
+// glyph and its kerning with both neighbours every time, and the line breaker, the force-split
+// check and every extracted line ask for the same gaps again: 7% of a Latin chapter's build on
+// the X3 in witchhunt's profile. The answer is a pure function of (font, style, left, right)
+// while the font set holds still, so remembering it is exact. Direct-mapped, 128 entries of
+// 8 B (1 KB static DRAM), cleared at every layoutAndExtractLines() so a font reloaded between
+// passes is never read stale; neighbours past U+07FF (CJK, which rarely has spaces) and a font
+// change bypass or clear it.
+class SpaceAdvanceMemo {
+ public:
+  void clear() {
+    for (Entry& e : entries_) e.key = 0;
+  }
+
+  int advance(const GfxRenderer& renderer, const int fontId, const EpdFontFamily::Style style, const uint32_t leftCp,
+              const uint32_t rightCp) {
+    if (leftCp >= 0x800 || rightCp >= 0x800) return renderer.getSpaceAdvance(fontId, leftCp, rightCp, style);
+    if (fontId != fontId_) {
+      clear();
+      fontId_ = fontId;
+    }
+    // Never 0 (bit 31 set), so an empty slot never matches.
+    const uint32_t key =
+        (1u << 31) | (static_cast<uint32_t>(static_cast<uint8_t>(style)) << 22) | (leftCp << 11) | rightCp;
+    Entry& e = entries_[(key * 2654435761u) >> (32 - kIndexBits)];
+    if (e.key != key) {
+      e.key = key;
+      e.advance = static_cast<int16_t>(renderer.getSpaceAdvance(fontId, leftCp, rightCp, style));
+    }
+    return e.advance;
+  }
+
+ private:
+  struct Entry {
+    uint32_t key = 0;
+    int16_t advance = 0;
+  };
+  static constexpr unsigned kIndexBits = 7;
+  Entry entries_[1u << kIndexBits];
+  int fontId_ = -1;
+};
+SpaceAdvanceMemo spaceAdvanceMemo;
+
 // Natural gap in front of a word that is not first on its line: the (word-spacing scaled)
 // space advance, or for a continuation the cross-boundary kerning plus letter spacing.
 // The single definition every layout stage uses, so the line breaker and the positioner
@@ -124,7 +179,7 @@ int gapBetween(const GfxRenderer& renderer, const int fontId, const std::string&
   if (continues) {
     return renderer.getKerning(fontId, leftCp, rightCp, leftStyle, layout.characterSpacing);
   }
-  return layout.scaleSpace(renderer.getSpaceAdvance(fontId, leftCp, rightCp, leftStyle));
+  return layout.scaleSpace(spaceAdvanceMemo.advance(renderer, fontId, leftStyle, leftCp, rightCp));
 }
 
 // One render fragment of a bionic-split word. Bionic reading stores whole words and expands
@@ -409,6 +464,9 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int ba
   }
   layout = layoutOptions;
   blockStyle.characterSpacing = layout.characterSpacing;
+  // One pass's memory of its inter-word gaps (see SpaceAdvanceMemo): never carried into the
+  // next pass, whose fonts may have been reloaded meanwhile.
+  spaceAdvanceMemo.clear();
 
   // Bounded by the caller: only a table cell (<=12KB row budget) sets this; freed on return.
   std::deque<std::string> savedWords;
@@ -814,17 +872,34 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
   int chosenWidth = -1;
   bool chosenNeedsHyphen = true;
 
-  // Iterate over each legal breakpoint and retain the widest prefix that still fits.
+  // Retains the widest prefix of the legal breakpoints that still fits. The list's ascending
+  // order is taken to give prefixes of one kind (with an inserted hyphen, or without) that never
+  // narrow, so a kind's first prefix that does not fit ends that kind's search: no longer one is
+  // measured for nothing (witchhunt-reader 6811a3022: about 5% of a Latin chapter's build on the
+  // X3 went to measuring every candidate from two fresh strings). The kinds stop apart because
+  // "Hi-" is wider than "Hil" in most fonts. The order stays the list's, so a tie still goes to
+  // the shorter prefix, as before; a list out of order is measured whole. One string holds every
+  // prefix measured.
+  std::string prefix;
+  bool tooWide[2] = {false, false};  // indexed by requiresInsertedHyphen
+  size_t previous = 0;
   for (const auto& info : breakInfos) {
     const size_t offset = info.byteOffset;
+    if (offset < previous) tooWide[0] = tooWide[1] = false;  // out of order: no stop holds from here
+    previous = std::max(previous, offset);
     if (offset == 0 || offset >= word.size()) {
       continue;
     }
 
     const bool needsHyphen = info.requiresInsertedHyphen;
-    const int prefixWidth = measureWordWidth(renderer, fontId, word.substr(0, offset), style, layout, needsHyphen);
-    if (prefixWidth > availableWidth || prefixWidth <= chosenWidth) {
-      continue;  // Skip if too wide or not an improvement
+    if (tooWide[needsHyphen]) continue;
+    const int prefixWidth = measureWordPrefixWidth(renderer, fontId, word, offset, style, layout, needsHyphen, prefix);
+    if (prefixWidth > availableWidth) {
+      tooWide[needsHyphen] = true;
+      continue;  // too wide, as every longer prefix of its kind
+    }
+    if (prefixWidth <= chosenWidth) {
+      continue;  // not an improvement
     }
 
     chosenWidth = prefixWidth;

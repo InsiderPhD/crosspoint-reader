@@ -5,6 +5,7 @@
 #include "../Activity.h"
 #include "../util/FileRenameFlow.h"
 #include "./FileBrowserActivity.h"
+#include "HomeClockCadence.h"
 #include "RecentBooksStore.h"
 #include "components/BookContextMenu.h"
 #include "util/ButtonNavigator.h"
@@ -23,6 +24,12 @@ class HomeActivity final : public Activity {
   // the last render showed, and when loop() last looked. -1 = clock unknown.
   int16_t shownClockMinute = -1;
   unsigned long lastClockCheckMs = 0;
+  // When the user last pressed or touched anything on this screen (HomeClockCadence): after ten
+  // idle minutes the clock repaints every ten minutes instead of every one.
+  unsigned long lastInputMs = 0;
+  // Set by the clock tick's requestUpdate(), cleared by every other one: the next render pass
+  // then knows it moves only the clock and keeps that paint out of the FAST scrub streak.
+  HomeClockCadence::ClockOnlyFrame clockOnlyFrame;
   BookContextMenu contextMenu;
   FileRenameFlow renameFlow;
   // Set by Book Info (a child of this screen) when it renames the book, so the
@@ -92,6 +99,11 @@ class HomeActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+  // Every request but the clock tick's marks the next frame as more than a clock move.
+  void requestUpdate(bool immediate = false) override {
+    clockOnlyFrame.other();
+    Activity::requestUpdate(immediate);
+  }
   // While the book context menu is open, taps belong to it (inside-row
   // hit-testing + injected Confirm); the tiles resume tap ownership on close.
   bool handlesDirectTouch() const override { return !contextMenu.isOpen(); }

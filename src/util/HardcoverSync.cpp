@@ -41,6 +41,7 @@ struct Job {
   char today[11] = {};        // YYYY-MM-DD, empty when the clock isn't valid
   uint32_t todayOrdinal = 0;  // 0 when the clock isn't valid
   std::vector<HardcoverDayProgress> days;
+  bool reread = false;
 };
 
 bool formatDayOrdinal(const uint32_t dayOrdinal, char* out, const size_t outLen) {
@@ -154,6 +155,7 @@ HardcoverSyncClient::Error runJob(const Job& job, HardcoverPushResult* out) {
   info.days = job.days.data();
   info.dayCount = job.days.size();
   info.todayOrdinal = job.todayOrdinal;
+  info.reread = job.reread;
   return HardcoverSyncClient::pushProgress(info, job.percent, job.finished, job.today[0] ? job.today : nullptr, out);
 }
 
@@ -171,8 +173,10 @@ bool isUpToDate(const ReadingBookStats& book) {
                                          book.completed);
 }
 
-HardcoverSyncClient::Error pushBook(const ReadingBookStats& book, HardcoverPushResult* out) {
-  return runJob(makeJob(book), out);
+HardcoverSyncClient::Error pushBook(const ReadingBookStats& book, HardcoverPushResult* out, const bool reread) {
+  Job job = makeJob(book);
+  job.reread = reread;
+  return runJob(job, out);
 }
 
 void forgetSyncState(const ReadingBookStats& book) { HardcoverSyncClient::forgetSyncState(book.path.c_str()); }

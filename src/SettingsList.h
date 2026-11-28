@@ -189,8 +189,7 @@ inline void appendDisplaySettings(SettingSink& v) {
 
 // --- Reader: fonts and layout ---
 inline void appendReaderTypographySettings(SettingSink& v) {
-  v.push_back(SettingInfo::Enum(StrId::STR_FONT_FAMILY, &CrossPointSettings::fontFamily,
-                                {StrId::STR_BOOKERLY, StrId::STR_INTER, StrId::STR_OPEN_DYSLEXIC, StrId::STR_MONOSPACE},
+  v.push_back(SettingInfo::Enum(StrId::STR_FONT_FAMILY, &CrossPointSettings::fontFamily, {StrId::STR_BOOKERLY},
                                 "fontFamily", StrId::STR_CAT_READER));
   // SD card font family name (persisted only; selection happens in FontSelectionActivity
   // launched by the FontFamily action below). Hidden from device UI (no category) and from
@@ -711,7 +710,7 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // the serial log. Recount when adding or removing an entry.
 // includes tiltPageTurn, tiltNextPageOnly, pluginsEnabled, opdsDownloadFolder, textGray16,
 // bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 111;
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 112;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT

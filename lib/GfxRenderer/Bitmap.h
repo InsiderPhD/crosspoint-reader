@@ -74,6 +74,21 @@ class Bitmap {
   // cover BMP already carries the cover tone curve from its conversion.
   BmpReaderError readNextRowLum(uint8_t* lum, uint8_t* rowBuffer) const;
   BmpReaderError rewindToData() const;
+
+  // The 1-bit fast path (GfxRenderer::drawBitmap1Bit), for is1Bit() only. A 1-bit
+  // image is always on the native palette, never dithered and never tone-mapped,
+  // so readNextRow() gives every pixel a 2-bit value that depends on its palette
+  // index alone: `zero` / `one` are that value for index 0 / 1, repeated in all
+  // four slots of a byte (what readNextRow() computes per row).
+  void oneBitLevels(uint8_t& zero, uint8_t& one) const;
+  // `rows` raw pixel rows, rowBytes each, in one read, advancing exactly as many
+  // readNextRow() calls would: a cover's rows in a few reads through the storage
+  // lock instead of one ~25-byte read per row.
+  BmpReaderError readRawRows(uint8_t* buffer, int rows) const;
+  // One raw 1-bit row expanded into readNextRow()'s 2-bit packing, byte for
+  // byte: the unused slots of a partial last byte are 0, as readNextRow() leaves
+  // them. `out` holds (width + 3) / 4 bytes.
+  static void expandOneBitRow(uint8_t zero, uint8_t one, const uint8_t* raw, uint8_t* out, int width);
   // Measures the image's tonal range and, when it is worth it, stretches the
   // 1st-99th percentile towards the panel's full black-to-white span before
   // dithering, so a flat or dim photo is not squeezed into two of the four

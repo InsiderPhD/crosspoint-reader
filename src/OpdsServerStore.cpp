@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <ObfuscationUtils.h>
 
@@ -49,7 +50,7 @@ bool OpdsServerStore::loadFromFile() {
 
   const String json = Storage.readFile(OPDS_FILE_JSON);
   JsonDocument doc;
-  const DeserializationError error = deserializeJson(doc, json.c_str());
+  const DeserializationError error = JsonText::parse(doc, json.c_str());
   if (error) {
     // Leave the file alone: a later save would otherwise wipe catalogs another
     // firmware wrote in a form we failed to read.
@@ -116,7 +117,7 @@ bool OpdsServerStore::saveToFile() const {
   }
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   Storage.mkdir("/.crosspoint");
   if (!Storage.writeFile(OPDS_FILE_JSON, json)) {
     LOG_ERR("OPS", "Failed to write opds.json");

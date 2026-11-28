@@ -20,7 +20,7 @@ namespace {
 // A vector font renders at any size; the four font-size steps use the built-in
 // reader families' point sizes, so switching to or from a TrueType font keeps
 // the text at the same scale (points at 150 DPI, like every other font here).
-constexpr uint8_t VECTOR_READER_POINT_SIZES[CrossPointSettings::FONT_SIZE_COUNT] = {6, 8, 10, 12};
+constexpr uint8_t VECTOR_READER_POINT_SIZES[CrossPointSettings::FONT_SIZE_COUNT] = {8, 10, 12, 14};
 
 // Renderer font id for a vector family at a size: FNV-1a continued from the
 // font files' content hash. The section cache stores this id as its font

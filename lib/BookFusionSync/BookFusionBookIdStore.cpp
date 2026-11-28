@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <MD5Builder.h>
 
@@ -36,7 +37,7 @@ uint32_t BookFusionBookIdStore::loadBookId(const char* epubPath) {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, json) != DeserializationError::Ok) {
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) {
     LOG_ERR("BFS", "Sidecar JSON parse error: %s", sidecarPath);
     return 0;
   }
@@ -65,7 +66,7 @@ bool BookFusionBookIdStore::loadLastSyncAt(const char* epubPath, char* out, size
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, json) != DeserializationError::Ok) {
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) {
     LOG_ERR("BFS", "Sidecar JSON parse error: %s", sidecarPath);
     return false;
   }
@@ -96,7 +97,7 @@ bool BookFusionBookIdStore::loadLastSyncedPosition(const char* epubPath, BookFus
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, json) != DeserializationError::Ok) {
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) {
     LOG_ERR("BFS", "Sidecar JSON parse error: %s", sidecarPath);
     return false;
   }
@@ -134,13 +135,13 @@ bool BookFusionBookIdStore::saveBookId(const char* epubPath, uint32_t bookId) {
   if (Storage.exists(sidecarPath)) {
     String existing = Storage.readFile(sidecarPath);
     if (!existing.isEmpty()) {
-      deserializeJson(doc, existing);
+      JsonText::parse(doc, existing);
     }
   }
   doc["book_id"] = bookId;
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
 
   const bool ok = Storage.writeFile(sidecarPath, json);
   if (ok) {
@@ -165,7 +166,7 @@ bool BookFusionBookIdStore::link(const char* epubPath, const uint32_t bookId, co
   doc["book_id"] = bookId;
   if (coverUrl != nullptr && coverUrl[0] != '\0') doc["cover_url"] = coverUrl;
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   if (!Storage.writeFile(sidecarPath, json)) {
     LOG_ERR("BFS", "Failed to write link sidecar: %s", sidecarPath);
     return false;
@@ -201,7 +202,7 @@ bool BookFusionBookIdStore::loadCoverUrl(const char* epubPath, char* out, const 
   if (json.isEmpty()) return false;
 
   JsonDocument doc;
-  if (deserializeJson(doc, json) != DeserializationError::Ok) {
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) {
     LOG_ERR("BFS", "Sidecar JSON parse error: %s", sidecarPath);
     return false;
   }
@@ -223,7 +224,7 @@ bool BookFusionBookIdStore::saveCoverUrl(const char* epubPath, const char* cover
   if (Storage.exists(sidecarPath)) {
     String existing = Storage.readFile(sidecarPath);
     if (!existing.isEmpty()) {
-      deserializeJson(doc, existing);
+      JsonText::parse(doc, existing);
     }
   }
   const char* current = doc["cover_url"] | "";
@@ -231,7 +232,7 @@ bool BookFusionBookIdStore::saveCoverUrl(const char* epubPath, const char* cover
   doc["cover_url"] = coverUrl;
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
 
   const bool ok = Storage.writeFile(sidecarPath, json);
   if (!ok) LOG_ERR("BFS", "Failed to save cover_url: %s", sidecarPath);
@@ -252,14 +253,14 @@ bool BookFusionBookIdStore::saveLastSyncAt(const char* epubPath, const char* upd
   if (Storage.exists(sidecarPath)) {
     String existing = Storage.readFile(sidecarPath);
     if (!existing.isEmpty()) {
-      deserializeJson(doc, existing);
+      JsonText::parse(doc, existing);
     }
   }
   doc["last_sync_at"] = updatedAt;
   doc["last_sync_pushed"] = pushedByThisDevice;
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
 
   const bool ok = Storage.writeFile(sidecarPath, json);
   if (ok) {
@@ -277,7 +278,7 @@ uint64_t BookFusionBookIdStore::loadLastSyncedReadingMs(const char* epubPath) {
   String json = Storage.readFile(sidecarPath);
   if (json.isEmpty()) return 0;
   JsonDocument doc;
-  if (deserializeJson(doc, json) != DeserializationError::Ok) return 0;
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) return 0;
   const uint32_t syncedSeconds = doc["synced_reading_s"] | (uint32_t)0;
   return static_cast<uint64_t>(syncedSeconds) * 1000u;
 }
@@ -289,11 +290,11 @@ bool BookFusionBookIdStore::saveLastSyncedReadingMs(const char* epubPath, const 
   JsonDocument doc;
   if (Storage.exists(sidecarPath)) {
     String existing = Storage.readFile(sidecarPath);
-    if (!existing.isEmpty()) deserializeJson(doc, existing);
+    if (!existing.isEmpty()) JsonText::parse(doc, existing);
   }
   doc["synced_reading_s"] = static_cast<uint32_t>(totalReadingMs / 1000u);
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   const bool ok = Storage.writeFile(sidecarPath, json);
   if (ok) {
     LOG_DBG("BFS", "Saved synced_reading_s=%lu for %s", static_cast<unsigned long>(totalReadingMs / 1000u), epubPath);
@@ -313,7 +314,7 @@ bool BookFusionBookIdStore::saveLastSyncedPosition(const char* epubPath, const B
   if (Storage.exists(sidecarPath)) {
     String existing = Storage.readFile(sidecarPath);
     if (!existing.isEmpty()) {
-      deserializeJson(doc, existing);
+      JsonText::parse(doc, existing);
     }
   }
   doc["last_sync_percentage"] = position.percentage;
@@ -323,7 +324,7 @@ bool BookFusionBookIdStore::saveLastSyncedPosition(const char* epubPath, const B
   doc["last_sync_total_pages"] = position.totalPages;
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
 
   const bool ok = Storage.writeFile(sidecarPath, json);
   if (ok) {
@@ -361,14 +362,14 @@ bool BookFusionBookIdStore::saveMovedPath(const uint32_t bookId, const char* epu
   if (Storage.exists(MOVED_BOOKS_PATH)) {
     String existing = Storage.readFile(MOVED_BOOKS_PATH);
     // A corrupt list is started again rather than kept: it is only a hint.
-    if (!existing.isEmpty() && deserializeJson(doc, existing) != DeserializationError::Ok) doc.clear();
+    if (!existing.isEmpty() && JsonText::parse(doc, existing) != DeserializationError::Ok) doc.clear();
   }
   char key[12];
   snprintf(key, sizeof(key), "%lu", static_cast<unsigned long>(bookId));
   doc[key] = epubPath;
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   return Storage.writeFile(MOVED_BOOKS_PATH, json);
 }
 
@@ -379,7 +380,7 @@ bool BookFusionBookIdStore::loadMovedPath(const uint32_t bookId, std::string& ou
   if (json.isEmpty()) return false;
 
   JsonDocument doc;
-  if (deserializeJson(doc, json) != DeserializationError::Ok) {
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) {
     LOG_ERR("BFS", "Moved-book list parse error");
     return false;
   }

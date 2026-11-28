@@ -2,6 +2,7 @@
 
 #if CROSSPOINT_SD_PLUGINS  // SD-card plugins: PSRAM boards only, see lib/DevicePolicy
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <SecureHttpClient.h>
 
@@ -154,7 +155,7 @@ bool loadTokenFromFile(const std::string& file, const std::string& path, std::st
   std::string raw;
   if (!Storage.readFileToString("PHTP", file, MAX_TOKEN_FILE_SIZE, raw)) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, raw) != DeserializationError::Ok) return false;
+  if (JsonText::parse(doc, raw) != DeserializationError::Ok) return false;
   out = variantToString(resolvePath(doc.as<JsonVariantConst>(), path));
   return !out.empty();
 }
@@ -170,7 +171,7 @@ bool saveTokenToFile(const std::string& file, const std::string& path, const std
   for (size_t i = 0; i + 1 < segs.size(); i++) node = node[segs[i]].to<JsonObject>();
   node[segs.back()] = value;
   std::string out;
-  serializeJson(doc, out);
+  JsonText::write(doc, out);
   HalFile f;
   if (!Storage.openFileForWrite("PHTP", file, f)) return false;
   const size_t written = f.write(out.data(), out.size());
@@ -192,7 +193,7 @@ void loadConfigFile(const std::string& file, Headers& out) {
   std::string raw;
   if (!Storage.readFileToString("PHTP", file, MAX_TOKEN_FILE_SIZE, raw)) return;
   JsonDocument doc;
-  if (deserializeJson(doc, raw) != DeserializationError::Ok) return;
+  if (JsonText::parse(doc, raw) != DeserializationError::Ok) return;
   for (JsonPairConst kv : doc.as<JsonObjectConst>()) {
     out.emplace_back(kv.key().c_str(), variantToString(kv.value()));
   }
@@ -290,7 +291,7 @@ bool mintPasswordToken(freeink::SecureHttpClient* session, const std::string& ur
   const int status = request(session, url, method, body, headers, response, MAX_AUTH_RESPONSE, timeoutMs);
   if (status < 200 || status >= 300) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, response) != DeserializationError::Ok) return false;
+  if (JsonText::parse(doc, response) != DeserializationError::Ok) return false;
   outToken = variantToString(resolvePath(doc.as<JsonVariantConst>(), tokenPath));
   return !outToken.empty();
 }

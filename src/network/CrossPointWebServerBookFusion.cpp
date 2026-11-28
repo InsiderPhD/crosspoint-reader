@@ -13,6 +13,7 @@
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <WiFi.h>
@@ -128,7 +129,7 @@ struct DownloadStream {
   void finish(const JsonDocument& doc) {
     if (server->client().connected()) {
       String out;
-      serializeJson(doc, out);
+      JsonText::write(doc, out);
       out += '\n';
       server->sendContent(out);
     }
@@ -179,7 +180,7 @@ void CrossPointWebServer::handleBookFusionShelves() {
     JsonDocument doc;
     doc["error"] = BookFusionSyncClient::errorString(err);
     String out;
-    serializeJson(doc, out);
+    JsonText::write(doc, out);
     server->send(httpStatusFor(err), "application/json", out);
     return;
   }
@@ -192,7 +193,7 @@ void CrossPointWebServer::handleBookFusionShelves() {
     shelf["name"] = shelves->shelves[i].name;
   }
   String out;
-  serializeJson(doc, out);
+  JsonText::write(doc, out);
   server->send(200, "application/json", out);
 }
 
@@ -245,7 +246,7 @@ void CrossPointWebServer::handleBookFusionBooks() {
     JsonDocument doc;
     doc["error"] = BookFusionSyncClient::errorString(err);
     String out;
-    serializeJson(doc, out);
+    JsonText::write(doc, out);
     server->send(httpStatusFor(err), "application/json", out);
     return;
   }
@@ -284,7 +285,7 @@ void CrossPointWebServer::handleBookFusionBooks() {
     // ArduinoJson clears the String it serializes into, so the separator goes
     // out on its own rather than as a prefix of `out`.
     if (i > 0) server->sendContent(",");
-    serializeJson(doc, out);
+    JsonText::write(doc, out);
     server->sendContent(out);
   }
   server->sendContent("]}");
@@ -426,7 +427,7 @@ void CrossPointWebServer::handleBookFusionLocalBooks() const {
     doc["linked"] = BookFusionBookIdStore::hasBookId(path.c_str());
     if (!first) server->sendContent(",");  // separately: serializeJson clears `out`
     first = false;
-    serializeJson(doc, out);
+    JsonText::write(doc, out);
     server->sendContent(out);
     if ((i & 0x0Fu) == 0x0Fu) esp_task_wdt_reset();
   }

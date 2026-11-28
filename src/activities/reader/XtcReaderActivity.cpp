@@ -124,6 +124,7 @@ bool XtcReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION ac
       sessionPageTurns++;
       READING_STATS.noteActivity();
       PowerHistory::recordReaderPageTurn();
+      ReaderUtils::prewarmPanelForTurn(renderer);  // the turn below always ends in a render
       currentPage++;
       if (currentPage >= xtc->getPageCount()) currentPage = xtc->getPageCount();
       requestUpdate();
@@ -141,6 +142,7 @@ bool XtcReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION ac
       sessionPageTurns++;
       READING_STATS.noteActivity();
       PowerHistory::recordReaderPageTurn();
+      ReaderUtils::prewarmPanelForTurn(renderer);  // the turn below always ends in a render
       if (currentPage > 0) currentPage--;
       requestUpdate();
       return false;
@@ -156,6 +158,7 @@ bool XtcReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION ac
       sessionPageTurns++;
       READING_STATS.noteActivity();
       PowerHistory::recordReaderPageTurn();
+      ReaderUtils::prewarmPanelForTurn(renderer);  // the turn below always ends in a render
       currentPage = (currentPage + 10 < xtc->getPageCount()) ? currentPage + 10 : xtc->getPageCount();
       requestUpdate();
       return false;
@@ -167,6 +170,7 @@ bool XtcReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION ac
       sessionPageTurns++;
       READING_STATS.noteActivity();
       PowerHistory::recordReaderPageTurn();
+      ReaderUtils::prewarmPanelForTurn(renderer);  // the turn below always ends in a render
       currentPage = (currentPage >= 10) ? currentPage - 10 : 0;
       requestUpdate();
       return false;

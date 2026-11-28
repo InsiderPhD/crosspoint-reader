@@ -34,7 +34,18 @@ The CSS rule cache (`css_rules.cache`) is separately namespaced by bit 7 of its 
 
 ## `book.bin`
 
-> **Current version: 14** (`BOOK_CACHE_VERSION` in `lib/Epub/Epub/BookMetadataCache.cpp`).
+> **Current version: 15** (`BOOK_CACHE_VERSION` in `lib/Epub/Epub/BookMetadataCache.cpp`).
+> v15 appends the spine item's ZIP central-directory stat to every spine record, directly after
+> `tocIndex`: `zipMethod u16` (0 stored, 8 deflated), `zipCompressedSize u32`,
+> `zipUncompressedSize u32`, `zipLocalHeaderOffset u32` (14 bytes, `BOOK_SPINE_STAT_BYTES`).
+> `buildBookBin`'s size walk of the archive already finds each entry, so the whole stat is kept
+> and a chapter opens straight from it (`Epub::getSpineItemStat` /
+> `readSpineItemContentsToStream`) instead of walking the directory again; the local header's
+> name is checked against the href on open, and a stat the archive no longer matches (a book
+> replaced in place) falls back to a lookup by name. `zipLocalHeaderOffset` 0 means the walk did
+> not find the entry (offset 0 is always the `mimetype` entry): it is looked up by name. The
+> spine LUT offsets account for the 14 extra bytes per record; the TOC records follow. The
+> `spine.bin.tmp` scratch record is unchanged (ends at `tocIndex`).
 > v14 prepends the fork magic `FF 'K' 'P' 'B'` (see *Fork namespace* above) before the version
 > byte; everything after it, including the absolute offsets in the LUTs, is laid out as before
 > (offsets simply include the 4 extra bytes).
@@ -103,6 +114,11 @@ struct SpineEntry {
     String href [[comment("Resource path")]];
     u32 cumulativeSize [[comment("Cumulative size in bytes"), color("FF6B6B")]];
     s16 tocIndex [[comment("Index into TOC (-1 if none)"), color("4ECDC4")]];
+    // v15: the item's ZIP central-directory stat, so its chapter opens without a lookup
+    u16 zipMethod [[comment("0 stored, 8 deflated")]];
+    u32 zipCompressedSize;
+    u32 zipUncompressedSize;
+    u32 zipLocalHeaderOffset [[comment("0 if the build did not find the entry")]];
 } [[comment("Spine entry defining reading order")]];
 
 // === TOC Entry Structure ===
@@ -163,7 +179,14 @@ if (parsedSize != fileSize) {
 
 ## `section.bin`
 
-> **Current version: 52** (`SECTION_FILE_VERSION` in `lib/Epub/Epub/Section.cpp`).
+> **Current version: 53** (`SECTION_FILE_VERSION` in `lib/Epub/Epub/Section.cpp`).
+> v53 shrinks every TextBlock's style tail to the render slice: `alignment u8, fontOverride i32,
+> characterSpacing i8` (6 bytes). The 20 bytes that used to sit between `alignment` and
+> `fontOverride` (`textAlignDefined bool`, eight `i16` margins/paddings, `textIndent i16`,
+> `textIndentDefined bool`) were consumed by layout into the word positions and the line's y and
+> were never read back; the parser keeps the full `BlockStyle` on the `ParsedText` that produced
+> the line. Table cell lines are TextBlocks and shrink the same way. Nothing else in the file
+> changes.
 > v50 prepends the fork magic `FF 'K' 'P' 'S'` (see *Fork namespace* above) before the version
 > byte; the rest of the header and the body are unchanged (header offsets shift by 4).
 > The ImHex pattern below documents v24 and has not been kept in sync. Changes since:
@@ -190,7 +213,7 @@ if (parsedSize != fileSize) {
 > `bionicReadingEnabled` and before `pageCount`, all three compared on load like the
 > other render settings; and every TextBlock's style tail gains `characterSpacing i8`
 > after `fontOverride`, so a line is drawn with the letter spacing its word positions
-> were computed for.
+> were computed for (v53 cuts the tail down to `alignment`, `fontOverride`, `characterSpacing`).
 > v47 no structural change: in a book that has a `pagelist.bin`, the anchor map additionally
 > carries the ids of page-break markers (`epub:type="pagebreak"`, `role="doc-pagebreak"`, or an
 > id of the form `page12` / `pg_12`), recorded against the page being filled when the marker
@@ -391,6 +414,68 @@ if (parsedSize != fileSize) {
     std::warning(std::format("Unparsed data detected: {} bytes remaining at offset 0x{:X}", fileSize - parsedSize, parsedSize));
 }
 ```
+
+## Reading history: `/.crosspoint/reading-stats.bin` + `reading-stats.kp.bin`
+
+The reading stats left `reading_stats.json` on 2026-11-28, after the JSON outgrew the SD read
+ceiling and an empty store overwrote a year of history. The history now lives in two fixed-size
+files that are never resized, with one record rewritten per save.
+
+### `reading-stats.bin` (Witchhunt's slot file, format version 1, 115 712 bytes)
+
+Byte for byte the layout of jpirnay/witchhunt-reader `src/ReadingStatsSlotFile.cpp` (their
+`docs/design/reading-stats-slot-file.md`), so a card moved between the two firmwares keeps its
+history in both directions. Do not change the layout; a version Witchhunt does not write ends the
+sharing.
+
+| Region | Offset | Size | Contents |
+|---|---|---|---|
+| Meta copy A | 0 | 6 144 | magic `RSTB`, version, slot count, seq, totals, directory of 100 entries, 400 global days, CRC32 |
+| Meta copy B | 6 144 | 6 144 | the same, one generation apart |
+| Book slots | 12 288 | 101 × 1 024 | one book each: key, seconds, pages, sessions, epochs, finished count, progress, up to 60 days, title (320), author (160), CRC32 |
+
+- Keys are the MD5 of the file's basename (`KOReaderDocumentId::calculateFromFilename`), 16 raw
+  bytes. A rename on the card moves the book to a new key.
+- Day buckets are 16-bit local day ordinals (days since 1970-01-01) with seconds; our store keeps
+  milliseconds in memory and converts at the card.
+- Caps: 100 books (the least recently read is evicted, its time stays in the totals), 60 days per
+  book, 400 global days, 2 000 h lifetime per book (uint32 seconds).
+- Updates are copy-on-write: a book goes into the one slot no entry refers to, then the meta into
+  the copy that is not the valid newest; a torn write leaves the previous history readable.
+- Both meta copies failing their checks sets the file aside as `reading-stats.corrupt.bin` and the
+  history starts empty. It is never overwritten.
+
+### `reading-stats.kp.bin` (our sidecar, version 1, 82 048 bytes)
+
+What the shared slot has no field for. Slot `n` here belongs to slot `n` of the main file and
+repeats its key; a record is trusted only when the keys agree, so Witchhunt moving books between
+slots just makes a record read as absent (the book then has no path until opened here again).
+
+| Region | Offset | Size | Contents |
+|---|---|---|---|
+| Head copy A | 0 | 8 704 | magic `KPRS`, version, session count, seq, main file seq, time-of-day split (4 × u64 ms), CrossInk mirror watermark (seconds, day), 256 × 32-byte sessions, CRC32 |
+| Head copy B | 8 704 | 8 704 | the same, one generation apart |
+| Extras | 17 408 | 101 × 640 | key, flags, our content book id (64), path (256), cover path (96), chapter title (96), chapter %, last session ms, completedAt, used byte, CRC32 |
+
+A session record: day ordinal (0 = not dated), ms, end progress (0xFF unknown), the book's key.
+
+### `reading_stats.json`
+
+Imported once on the first boot without a `reading-stats.bin`, then renamed
+`reading_stats.json.imported`; a malformed one is set aside as `reading_stats.corrupt.json`. It
+remains the export format (Settings → Stats data), and an export can be imported back. Export and
+import go through the in-memory store, so they lose Witchhunt's page counts and finished counts.
+
+### CrossInk mirror: `/.crosspoint/global_stats.bin` and `epub_<hash>/stats_v5.bin`
+
+Written after every save from the store (`CrossInkStatsMirror`), in CrossInk's own layouts
+(`GlobalReadingStats.cpp` v3, 159 bytes; `BookReadingStats.cpp` v5, 73 bytes, in the book's cache
+folder, with `.bak` rotation as CrossInk does), so CrossInk firmware on the same card shows the
+history read here. At boot, a global total above the sidecar's mirror watermark means CrossInk
+recorded reading in between: each book's excess over our record is credited to it, split evenly
+over the days CrossInk's history bitmap marks after the watermark day, and any remainder (books
+started under CrossInk) is credited to the days and totals under no book. CrossInk's day index
+counts from 2000-01-01, 10 957 days after ours. A newer CrossInk format is left untouched.
 
 ## Hardcover sidecars
 
@@ -599,7 +684,7 @@ Same name, value and range on both sides: `hideBatteryPercentage`, `fadingFix`, 
 | `seamlessSleepScreen` | `quickResumeSleepScreen`, `sleepScreen` | Never 0 / After timeout 1 <-> quickResume 0 / 1; Always <-> `sleepScreen` 6 (Quick Resume) |
 | `refreshFrequency` 0..4 | `refreshFrequency` 0..5 | same; upstream 5 (Never) imports as 4 (30 pages) |
 | `uiTheme` | `uiTheme` | 0..2 same; our retired 3 exports as 2; Carousel / Dashboard / Bookshelf not exported; upstream RoundedRaff 3 / Cover Grid 4 not imported |
-| `fontFamily` | `fontFamily` | upstream always 1 (Noto Sans) unless an SD family is set; our built-in OpenDyslexic <-> upstream legacy 2; Bookerly / Inter / Monospace export as 1 |
+| `fontFamily` | `fontFamily` | upstream always 1 (Noto Sans) unless an SD family is set; our only built-in (Bookerly) exports as 1; upstream legacy 2 (OpenDyslexic) imports as `sdFontFamilyName` "OpenDyslexic" |
 | `fontSize` 0..3 | `fontSize` (pt) | slot i <-> 12 + 2i pt; other point sizes snap to the nearest slot; legacy 0..3 import as-is |
 | `lineHeight` 0..6 | `lineHeight` 0..6 | same table (0%, +10%, +20%, +30%, +45%, +60%, +75% of the font size). An older document's `lineSpacing` (ours Tight / Normal / Wide, pre-2.0 upstream's 0..3) moves up one slot |
 | `characterSpacing` 0..6 (half px, 3 = 0) | `characterSpacing` 0..4 (whole px, 2 = 0) | import {0,1,3,5,6}; export {0,1,1,2,3,3,4} (round trip exact for upstream values) |

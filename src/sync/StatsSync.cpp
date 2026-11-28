@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <JsonText.h>
 #include <KOReaderCredentialStore.h>
 #include <KOReaderDocumentId.h>
 #include <KOReaderSyncClient.h>
@@ -68,7 +69,7 @@ Result put(GfxRenderer& renderer, const char* endpoint, const char* payload) {
     return fromError(err);
   }
   JsonDocument doc;
-  if (deserializeJson(doc, reply) != DeserializationError::Ok || !doc["until"].is<uint64_t>()) {
+  if (JsonText::parseInPlace(doc, reply) != DeserializationError::Ok || !doc["until"].is<uint64_t>()) {
     LOG_ERR("STATSYNC", "%s: reply is not the stats API", endpoint);
     return Result::Unsupported;
   }
@@ -191,7 +192,7 @@ void downloadStreak(GfxRenderer& renderer, char* buffer) {
   filter["current_streak"] = true;
   filter["anchor_day"] = true;
   JsonDocument doc;
-  if (deserializeJson(doc, buffer, DeserializationOption::Filter(filter)) != DeserializationError::Ok ||
+  if (JsonText::parseInPlace(doc, buffer, DeserializationOption::Filter(filter)) != DeserializationError::Ok ||
       !doc["anchor_day"].is<uint32_t>()) {
     LOG_ERR("STATSYNC", "Summary has no streak");
     return;

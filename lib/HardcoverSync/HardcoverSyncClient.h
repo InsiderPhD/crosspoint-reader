@@ -25,6 +25,20 @@ struct HardcoverBookInfo {
   const HardcoverDayProgress* days = nullptr;
   size_t dayCount = 0;
   uint32_t todayOrdinal = 0;
+  // Hardcover already has the book as Read: start a new read (a re-read) and
+  // push into that, instead of stopping so a stale position cannot reopen a
+  // finished book. Set by Force Sync on the link screen.
+  bool reread = false;
+};
+
+/** One Hardcover book as the link screen lists it: the linked one, or a search result. */
+struct HardcoverCandidate {
+  int32_t bookId = 0;
+  int32_t editionId = 0;  // default ebook edition; 0 = none
+  int32_t pages = 0;
+  char title[80] = {};
+  char author[48] = {};  // first contributor
+  char isbn13[14] = {};  // the edition's ISBN-13; empty when it has none
 };
 
 /** What a successful push left on Hardcover, for the result screen. */
@@ -86,4 +100,15 @@ class HardcoverSyncClient {
   static void forgetSyncState(const char* epubPath);
 
   static const char* errorString(Error error);
+
+  // The link screen (Dev Mode, book context menu > Hardcover). WiFi must be up.
+  // The Hardcover book this EPUB is linked to; NOT_FOUND when it has no link.
+  static Error describeLink(const char* epubPath, HardcoverCandidate& out);
+  // Up to `max` search results for "title author", in Hardcover's rank order,
+  // unfiltered: the user picks, so companions and other authors are listed too.
+  static Error searchCandidates(const char* title, const char* author, HardcoverCandidate* out, size_t max,
+                                size_t& count);
+  // Link the EPUB to `pick`, marked verified, and forget everything on the
+  // account's side so the next push starts the book afresh there. SD only.
+  static bool linkTo(const char* epubPath, const HardcoverCandidate& pick);
 };

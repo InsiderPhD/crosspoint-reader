@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <MD5Builder.h>
 
@@ -31,7 +32,7 @@ bool HardcoverBookStore::load(const char* epubPath, HardcoverBookLink& out) {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, json) != DeserializationError::Ok) {
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) {
     LOG_ERR("HCB", "Sidecar JSON parse error: %s", sidecarPath);
     return false;
   }
@@ -47,6 +48,7 @@ bool HardcoverBookStore::load(const char* epubPath, HardcoverBookLink& out) {
   out.syncedThroughDay = doc["synced_day"] | 0u;
   out.finished = doc["finished"] | false;
   out.lastMissEpoch = doc["miss_at"] | 0u;
+  out.verified = doc["link_ok"] | false;
   return true;
 }
 
@@ -67,9 +69,10 @@ bool HardcoverBookStore::save(const char* epubPath, const HardcoverBookLink& lin
   doc["synced_day"] = link.syncedThroughDay;
   doc["finished"] = link.finished;
   doc["miss_at"] = link.lastMissEpoch;
+  doc["link_ok"] = link.verified;
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   const bool ok = Storage.writeFile(sidecarPath, json);
   if (!ok) {
     LOG_ERR("HCB", "Failed to save sidecar: %s", sidecarPath);

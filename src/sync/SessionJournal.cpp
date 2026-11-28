@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <KOReaderCredentialStore.h>
 #include <KOReaderDocumentId.h>
 #include <KOReaderSyncClient.h>
@@ -98,7 +99,7 @@ void record(const std::string& path, const uint32_t startedAt, const uint32_t ac
   doc["sec"] = std::min(seconds, endedAt - startedAt);
   doc["tz"] = utcOffsetMinutes(static_cast<time_t>(endedAt));
   std::string line;
-  serializeJson(doc, line);
+  JsonText::write(doc, line);
   line += '\n';
   f.write(line.data(), line.size());
   f.close();
@@ -150,7 +151,7 @@ Result upload(GfxRenderer& renderer, char* buffer, const size_t capacity, const 
     }
     // Only ids the server names are confirmed; a generic 200 is not enough.
     JsonDocument doc;
-    if (deserializeJson(doc, reply.get()) != DeserializationError::Ok) {
+    if (JsonText::parseInPlace(doc, reply.get()) != DeserializationError::Ok) {
       result = Result::Failed;
       return false;
     }
@@ -180,7 +181,7 @@ Result upload(GfxRenderer& renderer, char* buffer, const size_t capacity, const 
   while (ok && readLine(in, line)) {
     const size_t lineBytes = line.size() + 1;
     JsonDocument rec;
-    if (deserializeJson(rec, line) != DeserializationError::Ok) {
+    if (JsonText::parse(rec, line) != DeserializationError::Ok) {
       // Drop a torn line: gone now if nothing is in flight, else with the
       // batch it sits inside once that is confirmed.
       if (batch.count() == 0) {

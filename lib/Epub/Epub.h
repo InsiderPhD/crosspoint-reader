@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Print.h>
+#include <ZipFile.h>
 
 #include <memory>
 #include <string>
@@ -9,8 +10,6 @@
 
 #include "Epub/BookMetadataCache.h"
 #include "Epub/css/CssParser.h"
-
-class ZipFile;
 
 class Epub {
   // the ncx file (EPUB 2)
@@ -36,6 +35,38 @@ class Epub {
   bool parseTocNavFile() const;
   void discoverCssFilesFromZip();
   void parseCssFiles() const;
+
+  // book.bin answers the status bar asks for every page it draws, which do not change while the
+  // metadata is loaded: the current spine's TOC index and that TOC entry (each was two seeks and
+  // a string read per call, four per page render; witchhunt-reader 91479b753). Forgotten whenever
+  // the metadata cache is (re)loaded. Cumulative sizes already live in RAM (BookMetadataCache).
+  mutable int tocForSpineMemoSpine_ = -1;
+  mutable int tocForSpineMemoToc_ = -1;
+  mutable int tocEntryMemoIndex_ = -1;
+  mutable BookMetadataCache::TocEntry tocEntryMemo_;
+  void forgetMetadataMemos() const;
+
+  // Every item read used to construct a fresh ZipFile, each re-running the EOCD scan (a 1 KB
+  // read of the archive's tail) and walking the central directory from its first entry. The
+  // archive's details and the lookup cursor are kept here and handed to each short-lived
+  // ZipFile (primeZip / adoptZipDetails; witchhunt-reader 7507f2fcc, 3358303ed).
+  mutable ZipFile::ZipDetails zipDetails_ = {0, 0, false};
+  mutable uint32_t zipLookupCursor_ = 0;
+  // The last entry looked up by name and its stat: a document is sized and then read
+  // (container.xml, the OPF, the NCX, each stylesheet), and the read's lookup was a second walk
+  // for the same name. One entry, ~16 B plus the path.
+  mutable std::string statMemoPath_;
+  mutable ZipFile::FileStatSlim statMemo_ = {};
+  mutable bool statMemoValid_ = false;
+  // The package documents' entries (container.xml, the OPF, the NCX, the stylesheets) noted as
+  // the stylesheet discovery walks the directory, so the NCX / nav and every stylesheet are then
+  // found without a walk of their own. ~1.3 KB, allocated by that walk and freed when load()
+  // returns (witchhunt-reader 7870fcaba).
+  mutable std::unique_ptr<ZipFile::KnownEntries> knownEntries_;
+  void primeZip(ZipFile& zip) const;
+  void adoptZipDetails(const ZipFile& zip) const;
+  // The stat of the entry at the normalised `path`: the memo, a known entry, or one lookup.
+  bool lookupItemStat(ZipFile& zip, const std::string& path, ZipFile::FileStatSlim* out) const;
 
  public:
   // Hard cap on the cached book description (Calibre comments are multi-KB HTML).
@@ -121,6 +152,14 @@ class Epub {
                                    bool trailingNullByte = false) const;
   bool readItemContentsToStream(const std::string& itemHref, Print& out, size_t chunkSize) const;
   bool getItemSize(const std::string& itemHref, size_t* size) const;
+  // A spine item's ZIP central-directory stat, from its book.bin record (buildBookBin's walk
+  // found it at the first open), so a chapter opens without a directory walk. A record the walk
+  // did not find is looked up by name. False only if the entry cannot be found at all.
+  bool getSpineItemStat(int spineIndex, ZipFile::FileStatSlim* out) const;
+  // readItemContentsToStream for spine item `spineIndex`, opened straight from its stored stat.
+  // Section's chapter extraction uses this; the stat is checked against the entry's name in
+  // the archive, and a stale one (the book replaced in place) falls back to a lookup by name.
+  bool readSpineItemContentsToStream(int spineIndex, Print& out, size_t chunkSize) const;
   BookMetadataCache::SpineEntry getSpineItem(int spineIndex) const;
   BookMetadataCache::TocEntry getTocItem(int tocIndex) const;
   int getSpineItemsCount() const;

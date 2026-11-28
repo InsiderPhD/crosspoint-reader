@@ -18,7 +18,6 @@ namespace kp {
 constexpr uint8_t SEAMLESS_NEVER = 0, SEAMLESS_AFTER_TIMEOUT = 1, SEAMLESS_ALWAYS = 2;
 constexpr uint8_t REFRESH_30 = 4, REFRESH_COUNT = 5;
 constexpr uint8_t THEME_LYRA_3_COVERS = 2, THEME_LYRA_LIBRARY = 3;
-constexpr uint8_t FONT_OPENDYSLEXIC = 2;
 constexpr uint8_t FONT_SIZE_COUNT = 4;
 // lineHeight: the same 7-step percentage table and numbering as upstream (default +20%).
 constexpr uint8_t LINE_HEIGHT_DEFAULT = 2, LINE_HEIGHT_COUNT = 7;
@@ -389,12 +388,13 @@ void SettingsCompat::importUpstream(JsonVariantConst in, JsonDocument& out) {
   if (readU8(in, "uiTheme", v) && v <= up::THEME_LYRA_3_COVERS) out["uiTheme"] = v;
 
   // Fonts: upstream's only built-in is Noto Sans; everything else is an SD
-  // family by name. Its legacy OpenDyslexic id is our built-in OpenDyslexic.
+  // family by name. Its legacy OpenDyslexic id names our SD OpenDyslexic family
+  // (sd-fonts.yaml); SdCardFontSystem falls back to Bookerly when the card lacks it.
   const char* sdFont = readString(in, "sdFontFamilyName");
   if (sdFont && sdFont[0] != '\0') {
     out["sdFontFamilyName"] = sdFont;
   } else if (readU8(in, "fontFamily", v) && v == up::LEGACY_OPENDYSLEXIC) {
-    out["fontFamily"] = kp::FONT_OPENDYSLEXIC;
+    out["sdFontFamilyName"] = "OpenDyslexic";
   }
   // Point size (legacy 0..3 = the same Small..X-Large slots we use). The
   // slots were 12/14/16/18 pt upstream; snap anything else to the nearest.
@@ -489,14 +489,11 @@ void SettingsCompat::exportShared(JsonVariantConst in, JsonDocument& out) {
     }
   }
 
-  // Fonts: an SD family by name; our built-in OpenDyslexic as upstream's legacy
-  // id (its loader turns that into its SD OpenDyslexic, or Noto Sans when that
-  // is not installed); any other built-in as Noto Sans, the only one there.
+  // Fonts: an SD family by name; our only built-in (Bookerly) as Noto Sans, the
+  // only one there.
   const char* sdFont = readString(in, "sdFontFamilyName");
   out["sdFontFamilyName"] = sdFont ? sdFont : "";
-  out["fontFamily"] = (!sdFont || sdFont[0] == '\0') && readU8(in, "fontFamily", v) && v == kp::FONT_OPENDYSLEXIC
-                          ? up::LEGACY_OPENDYSLEXIC
-                          : up::STORED_NOTOSANS;
+  out["fontFamily"] = up::STORED_NOTOSANS;
   if (readU8(in, "fontSize", v) && v < kp::FONT_SIZE_COUNT) out["fontSize"] = static_cast<uint8_t>(12 + v * 2);
   // Always written, like sleepTimeoutMinutes below (which marks the file as
   // upstream-numbered for isUpstreamDocument()). Same table both sides; an older
@@ -558,7 +555,7 @@ static_assert(kp::SEAMLESS_NEVER == S::SEAMLESS_NEVER && kp::SEAMLESS_AFTER_TIME
 static_assert(kp::REFRESH_30 == S::REFRESH_30 && kp::REFRESH_COUNT == S::REFRESH_FREQUENCY_COUNT);
 static_assert(kp::THEME_LYRA_3_COVERS == S::LYRA_3_COVERS && kp::THEME_LYRA_LIBRARY == S::LYRA_LIBRARY &&
               S::CLASSIC == 0 && S::LYRA == 1);
-static_assert(kp::FONT_OPENDYSLEXIC == S::OPENDYSLEXIC && kp::FONT_SIZE_COUNT == S::FONT_SIZE_COUNT);
+static_assert(kp::FONT_SIZE_COUNT == S::FONT_SIZE_COUNT);
 static_assert(kp::LINE_HEIGHT_DEFAULT == S::LINE_SPACING_120 && kp::LINE_HEIGHT_COUNT == S::LINE_COMPRESSION_COUNT &&
               kp::LINE_HEIGHT_COUNT == up::LINE_HEIGHT_COUNT &&
               kp::LEGACY_LINE_SPACING_COUNT == S::LEGACY_LINE_SPACING_COUNT);

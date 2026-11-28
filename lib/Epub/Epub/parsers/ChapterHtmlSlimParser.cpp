@@ -2844,7 +2844,15 @@ int ChapterHtmlSlimParser::lookupFootnoteLineCount(const char* href, const int w
 }
 
 void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const uint32_t visibleOffset) {
-  const int metricsFontId = lineMetricsFontId(line->getBlockStyle());
+  // Spacing (the insets) lives on the ParsedText that produced this line, not on the line: a
+  // TextBlock keeps only its render slice (RenderStyle), because by the time a line is resident
+  // its spacing has been baked into its xpos / y here. The only caller is the processLine
+  // callback of currentTextBlock->layoutAndExtractLines (makePages), so this is the style the
+  // line was laid out from; the table grid lays its cells out through its own sink and never
+  // reaches here.
+  static const BlockStyle kNoBlockStyle;
+  const BlockStyle& lineStyle = currentTextBlock ? currentTextBlock->getBlockStyle() : kNoBlockStyle;
+  const int metricsFontId = lineMetricsFontId(lineStyle);
   const int textLineHeight = renderer.getLineHeight(metricsFontId, lineCompression);
   // Inline images on this line. They sit on the text baseline, as CSS places an inline image
   // by default; one taller than the font's ascent pushes the line's text down by the excess,
@@ -2999,7 +3007,7 @@ void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
   pendingFootnotes.erase(pendingFootnotes.begin(), footnoteIt);
 
   // Apply horizontal left inset (margin + padding) as x position offset
-  const int16_t xOffset = line->getBlockStyle().leftInset();
+  const int16_t xOffset = lineStyle.leftInset();
   if (!lineImages.empty()) {
     const int baselineY = currentPageNextY + imageRise + renderer.getFontAscenderSize(metricsFontId);
     for (const auto& image : lineImages) {

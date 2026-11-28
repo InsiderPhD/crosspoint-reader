@@ -1,5 +1,6 @@
 #include "SleepCover.h"
 
+#include <BitmapHelpers.h>
 #include <BookFusionBookIdStore.h>
 #include <Epub.h>
 #include <FsHelpers.h>
@@ -9,9 +10,29 @@
 #include <Txt.h>
 #include <Xtc.h>
 
+#include <cstring>
+
 #include "CrossPointState.h"
 
 namespace SleepCover {
+
+namespace {
+// True when an 8-bit cover carries GRAY8_COVER_STAMP, i.e. its tones are the
+// source's. Earlier ones (reserved 0) had the thumbnails' shadow lift baked in
+// and drew washed out at 16 levels.
+bool gray8CoverIsCurrent(const std::string& path) {
+  FsFile file;
+  if (!Storage.openFileForRead("SLP", path, file)) return false;
+  // bfType at 0, bfReserved1 at 6. memcpy: RISC-V faults on unaligned loads.
+  uint8_t header[8];
+  const bool read = file.read(header, sizeof(header)) == static_cast<int>(sizeof(header));
+  file.close();
+  if (!read || header[0] != 'B' || header[1] != 'M') return false;
+  uint16_t stamp = 0;
+  memcpy(&stamp, header + 6, sizeof(stamp));
+  return stamp == GRAY8_COVER_STAMP;
+}
+}  // namespace
 
 bool resolveBmpPath(const GfxRenderer& renderer, const bool cropped, std::string& outPath) {
   LOG_DBG("SLP", "resolveBmpPath: openEpubPath='%s'", APP_STATE.openEpubPath.c_str());
@@ -98,16 +119,28 @@ bool grayVersionOf(const GfxRenderer& renderer, const std::string& coverPath, st
   else
     return false;
   const std::string path = epub.getCoverBmpPath(cropped, /*gray=*/true);
-  if (!Storage.exists(path.c_str())) {
+  const bool exists = Storage.exists(path.c_str());
+  const bool stale = exists && !gray8CoverIsCurrent(path);
+  if (!exists || stale) {
     // A BookFusion book's 2-bit covers come from the image BookFusion serves;
     // the EPUB's own cover is often a small progressive JPEG that decodes at
     // 1/8 (a few dozen pixels wide). Building the gray cover from it would
     // swap the good art for a blurry one, so only BookFusion's cover refresh
     // writes it (BookFusionCoverCache); until then the 4-shade path draws
-    // BookFusion's cover.
+    // BookFusion's cover. A stale (lifted) one is kept until that refresh: it
+    // still has more tones than the 4-shade cover.
     if (BookFusionBookIdStore::hasBookId(APP_STATE.openEpubPath.c_str())) {
+      if (stale) {
+        LOG_DBG("SLP", "BookFusion book with a pre-stamp gray cover; keeping it until the next cover refresh");
+        grayPath = path;
+        return true;
+      }
       LOG_DBG("SLP", "BookFusion book without a gray cover; using the 4-shade cover");
       return false;
+    }
+    if (stale) {
+      LOG_DBG("SLP", "Rebuilding the gray cover with the source tones: %s", path.c_str());
+      Storage.remove(path.c_str());
     }
     bool loaded;
     {

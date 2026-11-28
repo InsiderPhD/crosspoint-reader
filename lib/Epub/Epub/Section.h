@@ -31,6 +31,16 @@ class Section {
   // stays out of this header; heap-owned so the parser's pointer to its page sink stays put.
   struct BuildState;
   std::unique_ptr<BuildState> buildState_;
+  // The window page loads read through (serialization::BufferedFileReader). A page is a few hundred
+  // small fields and each was a storage-mutex call of its own (~180 a load; witchhunt-reader
+  // measured 2.8 ms a load on the X3, three loads a turn). One sector, taken from the heap on the
+  // first load and kept for the Section's life (both load paths run under the render lock, which
+  // `file` needs anyway). Heap rather than a member array: Sections are also built on the loop
+  // task's stack (EpubReaderActivity's chapter probes), where 512 B of locals is over budget. A
+  // refused allocation leaves the reader in passthrough: correct, just as slow as before.
+  std::unique_ptr<uint8_t[]> pageReadWindow_;
+  static constexpr size_t PAGE_READ_WINDOW_BYTES = 512;
+  uint8_t* pageReadWindow();
   // Where a build streams the chapter's anchor map while it runs (see finalizeSectionBuild).
   std::string anchorSpillPath() const;
   // Writes the page LUT, anchor map and per-page tables and patches the header, then closes

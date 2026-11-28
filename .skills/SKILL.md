@@ -856,6 +856,10 @@ build_flags =
 4. **Book file modified**:
    - Moved, renamed, or content changed (new hash)
 
+**The reading history lives in `.crosspoint/` too** (`reading-stats.bin`, `reading-stats.kp.bin`,
+`global_stats.bin`, see `docs/file-formats.md`): deleting the whole folder deletes the stats.
+Delete `epub_<hash>/` folders instead, and leave `stats_v5.bin` inside them if you can.
+
 **Manual Cache Clear** (safe operations):
 ```bash
 # Delete ALL caches (forces full regeneration)

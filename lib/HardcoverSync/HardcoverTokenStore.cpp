@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <JsonText.h>
 #include <Logging.h>
 #include <ObfuscationUtils.h>
 #include <strings.h>
@@ -24,7 +25,7 @@ bool HardcoverTokenStore::saveToFile() const {
   doc["privacy_setting_id"] = privacySettingId;
 
   String json;
-  serializeJson(doc, json);
+  JsonText::write(doc, json);
   const bool ok = Storage.writeFile(HC_FILE_JSON, json);
   if (!ok) {
     LOG_ERR("HCS", "Failed to save %s", HC_FILE_JSON);
@@ -44,7 +45,7 @@ bool HardcoverTokenStore::loadFromFile() {
   }
 
   JsonDocument doc;
-  const auto error = deserializeJson(doc, json);
+  const auto error = JsonText::parse(doc, json);
   if (error) {
     LOG_ERR("HCS", "Token file JSON parse error: %s", error.c_str());
     return false;

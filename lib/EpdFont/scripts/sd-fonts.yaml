@@ -209,3 +209,30 @@ families:
       italic:     {url: "https://raw.githubusercontent.com/jacobxperez/lexica-ultralegible/main/fonts/ttf/LexicaUltralegible-Italic.ttf"}
       bolditalic: {url: "https://raw.githubusercontent.com/jacobxperez/lexica-ultralegible/main/fonts/ttf/LexicaUltralegible-BoldItalic.ttf"}
 
+
+  # ── Former built-in families ───────────────────────────────────────────
+  # These shipped inside the firmware until 2026-11 (Bookerly is now the only
+  # built-in reader family). Their sources stay committed under
+  # builtinFonts/source/, and the sizes match the built-in Bookerly ladder
+  # (8/10/12/14 pt = Small .. X-Large) so a reader who switched from the
+  # built-in version keeps the same text size.
+
+  - name: OpenDyslexic
+    description: "Dyslexia-friendly weighted letterforms (Latin)"
+    intervals: latin-ext
+    sizes: [8, 10, 12, 14]
+    styles:
+      regular:    {path: "builtinFonts/source/OpenDyslexic/OpenDyslexic-Regular.otf"}
+      bold:       {path: "builtinFonts/source/OpenDyslexic/OpenDyslexic-Bold.otf"}
+      italic:     {path: "builtinFonts/source/OpenDyslexic/OpenDyslexic-Italic.otf"}
+      bolditalic: {path: "builtinFonts/source/OpenDyslexic/OpenDyslexic-BoldItalic.otf"}
+
+  - name: JetBrainsMono
+    description: "Monospace for code-heavy EPUBs (Latin, Greek, Cyrillic)"
+    intervals: latin-ext,greek,cyrillic
+    sizes: [8, 10, 12, 14]
+    styles:
+      regular:    {path: "builtinFonts/source/JetbrainsMono/JetBrainsMono-Regular.ttf"}
+      bold:       {path: "builtinFonts/source/JetbrainsMono/JetBrainsMono-Bold.ttf"}
+      italic:     {path: "builtinFonts/source/JetbrainsMono/JetBrainsMono-Italic.ttf"}
+      bolditalic: {path: "builtinFonts/source/JetbrainsMono/JetBrainsMono-BoldItalic.ttf"}
