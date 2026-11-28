@@ -29,6 +29,18 @@ while i < len(flags):
         continue
     kept.append(flags[i])
     i += 1
+# Fail closed: a pair that survived in UPLOADERFLAGS, or an image we never saw
+# there, means PlatformIO changed how FLASH_EXTRA_IMAGES is expanded and the
+# upload would overwrite the vendor boot area after all (CrossPoint #4510 via
+# CrossInk 75e02b3042).
+remaining = {env.subst(str(item)) for item in kept} & extra
+seen = {env.subst(str(item)) for item in flags} & extra
+missing = extra - seen
+if remaining or missing:
+    raise RuntimeError(
+        "app_only_upload: could not strip the extra images from the upload: remaining=%s missing=%s"
+        % (sorted(remaining), sorted(missing))
+    )
 env.Replace(UPLOADERFLAGS=kept)
 print(
     "app_only_upload: writing the app at $ESP32_APP_OFFSET%s (%d extra image(s) skipped)"
