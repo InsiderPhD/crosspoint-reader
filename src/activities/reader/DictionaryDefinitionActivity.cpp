@@ -40,6 +40,8 @@ constexpr size_t MAX_STYLED_HTML_BYTES = 16 * 1024;
 // straight back to the page. (Upstream uses a long Back; ours is taken by the
 // global hold-Back-for-Home gesture in main.cpp, which fires while held.)
 constexpr unsigned long CLOSE_CHAIN_HOLD_MS = 1000;
+// Same threshold as the reader's Power long press (skipChapterMs): a release after a longer hold is not a page turn.
+constexpr unsigned long POWER_PAGE_TURN_MAX_HOLD_MS = 700;
 // How long a "Not found" / "History full" popup stays over the definition.
 constexpr unsigned long MESSAGE_DURATION_MS = 1500;
 
@@ -613,6 +615,19 @@ void DictionaryDefinitionActivity::loop() {
     return;
   }
 #endif
+
+  // Power is outside the logical side-button mapping, so its page-turn
+  // assignment never reached this screen (CrossInk 09589918fc). A long hold is
+  // the sleep gesture and stays with whoever handles that.
+  if (SETTINGS.shortPwrBtn == CrossPointSettings::PAGE_TURN &&
+      mappedInput.wasReleased(MappedInputManager::Button::Power) &&
+      mappedInput.getHeldTime(MappedInputManager::Button::Power) < POWER_PAGE_TURN_MAX_HOLD_MS) {
+    if (currentPage + 1 < totalPages) {
+      currentPage++;
+      requestUpdate();
+    }
+    return;  // consumed at the last page too, never a Confirm
+  }
 
   buttonNavigator.onNext([this] {
     if (currentPage + 1 < totalPages) {
