@@ -7,6 +7,7 @@
 #include <StreamString.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
+#include <strings.h>
 
 #include <cstring>
 
@@ -48,6 +49,27 @@ void configureRequest(freeink::SecureHttpClient& http, const std::string& url) {
 }
 
 constexpr int MAX_REDIRECT_HOPS = 5;
+
+// Whether a 401 answer invites HTTP Basic: some WWW-Authenticate value names
+// the scheme (RFC 7235 challenges are case-insensitive, one per header or
+// comma-joined). Walks the (lowercased-name, value) header list only on a
+// 401, so no other answer pays for the copy.
+bool offersBasicAuth(const freeink::SecureHttpClient& http) {
+  if (http.getStatus() != 401) return false;
+  for (const auto& header : http.getHeaders()) {
+    if (header.first != "www-authenticate") continue;
+    const std::string& value = header.second;
+    for (size_t i = 0; i + 5 <= value.size(); ++i) {
+      if (strncasecmp(value.c_str() + i, "basic", 5) != 0) continue;
+      // A scheme token starts the value or follows list/space separators and
+      // ends at a space or the end ("Basic realm=..." but not "NotBasic").
+      const bool starts = i == 0 || value[i - 1] == ' ' || value[i - 1] == ',' || value[i - 1] == '\t';
+      const bool ends = i + 5 == value.size() || value[i + 5] == ' ' || value[i + 5] == ',' || value[i + 5] == '\t';
+      if (starts && ends) return true;
+    }
+  }
+  return false;
+}
 
 bool isRedirectStatus(const int status) {
   return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
@@ -137,6 +159,7 @@ bool HttpDownloader::fetchUrl(const std::string& url, Stream& outContent, const 
   if (result) {
     result->status = httpCode > 0 ? httpCode : 0;
     result->offOrigin = scoped && !authAttached;
+    result->basicChallenge = !result->offOrigin && offersBasicAuth(http);
   }
 
   if (httpCode != 200 || sinkError) {
@@ -165,9 +188,11 @@ bool HttpDownloader::fetchUrl(const std::string& url, std::string& outContent) {
 namespace {
 // Status of the last downloadToFile() response; see HttpDownloader::lastHttpStatus().
 int gLastHttpStatus = 0;
+bool gLastBasicChallenge = false;
 }  // namespace
 
 int HttpDownloader::lastHttpStatus() { return gLastHttpStatus; }
+bool HttpDownloader::lastBasicChallenge() { return gLastBasicChallenge; }
 
 HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& url, const std::string& destPath,
                                                              ProgressCallback progress, bool /*legacyConfiguredAuth*/,
@@ -177,6 +202,7 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
                                                              std::string* outContentDisposition,
                                                              const ScopedAuth* scopedAuth) {
   gLastHttpStatus = 0;
+  gLastBasicChallenge = false;
   if (outContentDisposition) outContentDisposition->clear();
   // Modem sleep off for the whole transfer (BookFusion, OPDS, plugins, fonts,
   // dictionaries, firmware); declared first so it outlives `http`.
@@ -399,6 +425,9 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
 #endif
 
   gLastHttpStatus = httpCode > 0 ? httpCode : 0;
+  // Only an on-site answer may ask for the site's credentials (scopedAuthAttached
+  // is false after a hop off the origin).
+  gLastBasicChallenge = (!scopedAuth || scopedAuthAttached) && offersBasicAuth(http);
   if (outContentDisposition && (httpCode == 200 || httpCode == 206)) {
     // Bounded: a hostile server must not be able to hand the caller a huge string.
     std::string value = http.getHeader("content-disposition");

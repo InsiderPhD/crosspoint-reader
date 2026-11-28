@@ -31,6 +31,7 @@ class OpdsFeedParser final : public Print {
   std::vector<OpdsEntry> takeEntries();
   std::string takeDescription();
   const std::string& getSearchTemplate() const;
+  const std::string& getSearchDescriptionUrl() const;  // Atom feeds only
   const std::string& getNextPageUrl() const;
   const std::string& getPrevPageUrl() const;
 

@@ -124,6 +124,7 @@ bool OpdsParser::error() const { return errorOccured; }
 void OpdsParser::clear() {
   entries.clear();
   searchTemplate.clear();
+  searchDescriptionUrl.clear();
   nextPageUrl.clear();
   prevPageUrl.clear();
   currentEntry = OpdsEntry{};
@@ -162,10 +163,12 @@ void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, cons
       const char* rel = findAttribute(atts, "rel");
       const char* type = findAttribute(atts, "type");
 
-      if (rel && strcmp(rel, "search") == 0) {
-        std::string sHref(href);
-        if (sHref.find("{searchTerms}") != std::string::npos) {
-          self->searchTemplate = sHref;
+      if (rel && strcmp(rel, "search") == 0 && !self->inEntry) {
+        if (strstr(href, "{searchTerms}") != nullptr) {
+          self->searchTemplate = href;
+        } else if (type && strcmp(type, "application/opensearchdescription+xml") == 0) {
+          // No inline template: the OpenSearch description document carries it.
+          self->searchDescriptionUrl = href;
         }
       } else if (rel && strcmp(rel, "next") == 0 && !self->inEntry) {
         self->nextPageUrl = href;

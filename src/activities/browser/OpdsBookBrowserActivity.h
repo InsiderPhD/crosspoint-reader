@@ -58,9 +58,19 @@ class OpdsBookBrowserActivity final : public Activity {
   // The catalog being browsed, copied when it is picked so an edit made from
   // the web UI meanwhile cannot change it under an open feed.
   OpdsServer server;
-  // That catalog's login and headers, sent only to its own origin (a redirect
-  // to a CDN or another host does not receive them).
+  // That catalog's headers and, once negotiated, its login, sent only to its
+  // own origin (a redirect to a CDN or another host does not receive them).
+  // The login starts out withheld: the first request goes without it and it
+  // is attached only after the site answers 401 with a Basic challenge, so a
+  // public catalog, or one behind token headers, never sees the password.
   HttpDownloader::ScopedAuth auth;
+  // fetchUrl() with that negotiation: one retry with the login after a challenge.
+  bool fetchCatalog(const std::string& url, Stream& stream, HttpDownloader::FetchResult* result);
+  // Attaches the configured login to `auth`; false when there is none to attach.
+  bool attachCredentials();
+  // The search template behind a feed's OpenSearch description link, resolved
+  // against the document that declared it; empty when unavailable.
+  std::string fetchSearchDescription(const std::string& feedUrl, const std::string& descriptionHref);
   // Cursor on the catalog picker (shown only when more than one is saved).
   int serverIndex = 0;
   // DESCRIPTION state: the selected book's excerpt and the first line shown.
