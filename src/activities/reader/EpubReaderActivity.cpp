@@ -82,6 +82,7 @@
 #include "activities/settings/ReaderMenuSettingsActivity.h"
 #include "activities/settings/StatusBarSettingsActivity.h"
 #include "activities/util/FrontlightPanelActivity.h"
+#include "activities/util/ListPickerActivity.h"
 #include "clippings/ClippingsManager.h"
 #include "clippings/HighlightOffsetFinder.h"
 #include "components/UITheme.h"
@@ -1111,6 +1112,14 @@ void EpubReaderActivity::loop() {
     int holdX, holdY;
     const auto holdZone = mappedInput.wasTouchLongPressZone(holdX, holdY);
     if (holdZone != MappedInputManager::TapZone::None) {
+      if (SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_ASK) {
+        // Hold Action = Ask: the list opens over the page, so the contact ends
+        // here (its lift must not land on the list as a tap) and the chosen
+        // mode re-finds the word from the remembered point.
+        mappedInput.suppressTouchContact();
+        askHoldAction(holdX, holdY);
+        return;
+      }
       if (SETTINGS.readerHoldMode != CrossPointSettings::READER_HOLD_SHORTCUT) {
         // Hold Action = Dictionary / Highlight / Select Text / Look Up &
         // Highlight (holds as Highlight): the hold is a word gesture and
@@ -2421,6 +2430,50 @@ bool EpubReaderActivity::startClipSelection(const int anchorX, const int anchorY
 }
 
 #if FREEINK_CAP_TOUCH
+void EpubReaderActivity::askHoldAction(const int holdX, const int holdY) {
+  // Rows in display order; Look Up is listed only while a dictionary is set,
+  // so the indices below are computed rather than fixed.
+  enum : int { ASK_LOOKUP = 0, ASK_CLIP, ASK_SELECT, ASK_ROW_COUNT };
+  const bool canLookUp = SETTINGS.dictionaryName[0] != '\0';
+  const int firstRow = canLookUp ? ASK_LOOKUP : ASK_CLIP;
+  const int rowCount = ASK_ROW_COUNT - firstRow;
+
+  // Heap: one small activity object, freed when the list closes. The labels
+  // are tr() pointers into flash; the std::string the picker asks for is the
+  // only copy and lives for one paint.
+  auto picker = makeUniqueNoThrow<ListPickerActivity>(
+      renderer, mappedInput, tr(STR_HOLD_ACTION), rowCount, 0,
+      [firstRow](const int index) {
+        switch (firstRow + index) {
+          case ASK_LOOKUP:
+            return std::string(tr(STR_LOOKUP));
+          case ASK_CLIP:
+            return std::string(tr(STR_CLIP));
+          default:
+            return std::string(tr(STR_HOLD_ACTION_SELECT));
+        }
+      },
+      nullptr, /*markInitial=*/false);
+  if (!picker) {
+    LOG_ERR("EPUB", "OOM: hold action list");
+    return;
+  }
+  startActivityForResult(std::move(picker), [this, holdX, holdY, firstRow](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    switch (firstRow + std::get<ListPickResult>(result.data).index) {
+      case ASK_LOOKUP:
+        startClipSelection(holdX, holdY, /*forLookup=*/true);
+        break;
+      case ASK_CLIP:
+        startClipSelection(holdX, holdY);
+        break;
+      default:
+        startClipSelection(holdX, holdY, /*forLookup=*/false, /*liveContact=*/false, /*selectMode=*/true);
+        break;
+    }
+  });
+}
+
 bool EpubReaderActivity::handleDragClip() {
   if (SETTINGS.readerHoldMode != CrossPointSettings::READER_HOLD_LOOKUP_HIGHLIGHT) {
     dragClip = DragClip::Idle;

@@ -325,6 +325,8 @@ const char* ReaderControlsActivity::getRowActionName(const uint8_t row) const {
         return tr(STR_HOLD_ACTION_SELECT);
       case CrossPointSettings::READER_HOLD_LOOKUP_HIGHLIGHT:
         return tr(STR_HOLD_ACTION_LOOKUP_HIGHLIGHT);
+      case CrossPointSettings::READER_HOLD_ASK:
+        return tr(STR_ASK);
       case CrossPointSettings::READER_HOLD_SHORTCUT:
       case CrossPointSettings::READER_HOLD_MODE_COUNT:
         break;
@@ -494,7 +496,7 @@ void ReaderControlsActivity::activateRow(const uint8_t row) {
     return;
   }
   if (row == kHoldModeRow) {
-    // Five values, cycled in place like the row above. The hold-zone rows
+    // Every READER_HOLD_MODE, cycled in place like the row above. The hold-zone rows
     // follow it in the list, so hiding or restoring them never moves this row
     // out from under the selection.
     SETTINGS.readerHoldMode =

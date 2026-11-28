@@ -397,6 +397,10 @@ class EpubReaderActivity final : public Activity {
   // a swipe's distance becomes a clip drag (start word -> finger, lift saves)
   // instead of a swipe. True when the selector opened and loop() must return.
   bool handleDragClip();
+  // Hold Action = Ask: the hold at (holdX, holdY) has been released and
+  // suppressed; list Look Up / Clip / Select Text and open the chosen mode on
+  // the word under that point.
+  void askHoldAction(int holdX, int holdY);
 #endif
   // Stores a finished selection as a clipping and shows the saved/failed popup.
   void saveClipping(const ClippingResult& clip, const std::string& bookTitle, const std::string& author,
