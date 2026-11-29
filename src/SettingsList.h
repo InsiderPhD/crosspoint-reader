@@ -252,6 +252,9 @@ inline void appendReaderBehaviourSettings(SettingSink& v) {
                                   "extraParagraphSpacing", StrId::STR_CAT_READER));
   v.push_back(SettingInfo::Toggle(StrId::STR_TEXT_AA, &CrossPointSettings::textAntiAliasing, "textAntiAliasing",
                                   StrId::STR_CAT_READER));
+  v.push_back(SettingInfo::Enum(StrId::STR_TEXT_DARKNESS, &CrossPointSettings::textDarkness,
+                                {StrId::STR_NORMAL, StrId::STR_DARK, StrId::STR_DARKER}, "textDarkness",
+                                StrId::STR_CAT_READER));
 #if CROSSPOINT_GRAY16_PLANES || FREEINK_DEVICE_PICCO
   // 16-level text: the X3's two-pass planes (shown only once the boot probe has
   // found that panel: the C3 image also serves the X4) and the Picco's text
@@ -725,8 +728,8 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // the serial log. Recount when adding or removing an entry.
 // includes tiltPageTurn, tiltNextPageOnly, tiltSensitivity, pluginsEnabled, opdsDownloadFolder,
 // textGray16, bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime,
-// and the three Images rows (combined DynamicEnum + the two hidden field rows)
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 114;
+// the three Images rows (combined DynamicEnum + the two hidden field rows) and textDarkness
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 115;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT

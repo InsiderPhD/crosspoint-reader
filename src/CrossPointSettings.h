@@ -676,6 +676,10 @@ class CrossPointSettings {
   // Text rendering settings
   uint8_t extraParagraphSpacing = 1;
   uint8_t textAntiAliasing = 1;
+  // Text Darkness (textDarkness::NORMAL / DARK / DARKER in lib/GfxRenderer):
+  // render-time remap of anti-aliased edge tones, no effect on layout or the
+  // caches. Same key and numbering as CrossInk's.
+  uint8_t textDarkness = 0;
   // Picco SE0400NQW47: book pages through the panel's 16-level path (TrueType
   // fonts keep 16 coverage levels). Present on every build so settings.json
   // round-trips; only the Picco lists it.

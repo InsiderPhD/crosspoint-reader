@@ -412,6 +412,8 @@ void TxtReaderActivity::render(RenderLock&&) {
 }
 
 void TxtReaderActivity::renderPage() {
+  // Text Darkness for this paint only (the anti-aliased passes run inside it).
+  const GfxRenderer::TextDarknessScope darkness(renderer, SETTINGS.textDarkness);
   const int lineHeight = renderer.getLineHeight(cachedFontId);
   const int contentWidth = viewportWidth;
 

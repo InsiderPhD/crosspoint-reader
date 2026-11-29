@@ -4121,6 +4121,10 @@ bool EpubReaderActivity::presentGray16PlanesPage(Page& page, const int orientedM
 void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop, const int orientedMarginRight,
                                         const int orientedMarginBottom, const int orientedMarginLeft) {
   const auto t0 = millis();
+  // Text Darkness for this paint only -- the B/W frame, the gray strip/overlay
+  // passes and the 16-level planes all run inside this call -- so menus and
+  // every other screen keep their text as converted.
+  const GfxRenderer::TextDarknessScope darkness(renderer, SETTINGS.textDarkness);
 
   // Degraded-heap guard: with the BLE stack (and especially a connected remote)
   // resident, the heap can fragment to where the render's contiguous

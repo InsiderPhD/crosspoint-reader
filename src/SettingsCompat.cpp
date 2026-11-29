@@ -76,6 +76,7 @@ constexpr SameKey SAME_KEYS[] = {
     {"embeddedStyle", "embeddedStyle", 2},
     {"hyphenationEnabled", "hyphenationEnabled", 2},
     {"textAntiAliasing", "textAntiAliasing", 2},
+    {"textDarkness", "textDarkness", 3},
     {"extraParagraphSpacing", "extraParagraphSpacing", 2},
     {"focusReadingEnabled", "bionicReading", 2},
     {"orientation", "orientation", 4},

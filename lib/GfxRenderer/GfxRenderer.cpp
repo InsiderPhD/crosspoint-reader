@@ -346,15 +346,24 @@ namespace {
 // Derived from the same predicates the per-pixel loop used, so the two cannot
 // drift: BW paints every non-white value with `state`; the gray planes ask
 // grayPlanePixel(), which owns the overlay-mask vs absolute-plane difference.
+//
+// `darkness` (textDarkness::*) remaps a 2-bit tone before it is resolved, so
+// Text Darkness costs one table lookup per glyph VALUE here, never per pixel.
+// It applies wherever a 2-bit tone is resolved: the gray overlay passes, the
+// 4- and 8-bit folds onto 2-bit below, and the 16-level planes' 2-bit fonts.
+// B/W frames are left alone (there is no edge to darken), and so are 4-bit
+// glyphs inside the 16-level planes, whose coverage is not a 2-bit tone.
 glyphBitmap::Levels glyphLevels(const uint8_t bits, const GfxRenderer::RenderMode mode, const bool state,
                                 const bool absolutePlanes, const uint16_t planeMask, const uint8_t* gray16Level,
-                                const uint8_t* gray16Level2Bit) {
+                                const uint8_t* gray16Level2Bit, const uint8_t darkness) {
   glyphBitmap::Levels levels{0, 0};
   if (mode == GfxRenderer::GRAY16_PLANE && state) {
     // Ink where the plane's mask has the pixel's level; the others stay untouched.
     const int values = 1 << bits;
     for (int v = 1; v < values; v++) {
-      const uint8_t level = bits == 4 ? gray16Level[v] : bits == 2 ? gray16Level2Bit[v] : 15;
+      const uint8_t level = bits == 4   ? gray16Level[v]
+                            : bits == 2 ? gray16Level2Bit[textDarkness::coverage(static_cast<uint8_t>(v), darkness)]
+                                        : 15;
       if ((planeMask >> level) & 1) levels.clearBits |= static_cast<uint16_t>(1u << v);
     }
     return levels;
@@ -363,7 +372,7 @@ glyphBitmap::Levels glyphLevels(const uint8_t bits, const GfxRenderer::RenderMod
     // Outside the 16-level planes a 4-bit glyph behaves like a 2-bit one:
     // fold coverage 0..15 onto white / light / dark / black.
     const glyphBitmap::Levels two =
-        glyphLevels(2, mode, state, absolutePlanes, planeMask, gray16Level, gray16Level2Bit);
+        glyphLevels(2, mode, state, absolutePlanes, planeMask, gray16Level, gray16Level2Bit, darkness);
     for (int v = 1; v < 16; v++) {
       const uint16_t from = static_cast<uint16_t>(1u << ((v + 2) / 5));  // 0..15 -> 0..3
       const uint16_t to = static_cast<uint16_t>(1u << v);
@@ -379,8 +388,10 @@ glyphBitmap::Levels glyphLevels(const uint8_t bits, const GfxRenderer::RenderMod
   }
   for (uint8_t raw = 0; raw < 4; raw++) {
     // Font data is 0 = white .. 3 = black; images and the panel use the
-    // reverse (0 = black, 1 = dark, 2 = light, 3 = white).
-    const uint8_t bmpVal = 3 - raw;
+    // reverse (0 = black, 1 = dark, 2 = light, 3 = white). The gray passes
+    // paint the darkened tone; the source value `raw` still selects the bit.
+    const uint8_t tone = mode == GfxRenderer::BW ? raw : textDarkness::coverage(raw, darkness);
+    const uint8_t bmpVal = 3 - tone;
     const uint8_t bit = static_cast<uint8_t>(1u << raw);
     if (mode == GfxRenderer::BW) {
       // Black (also paints over the grays in BW mode)
@@ -403,7 +414,8 @@ glyphBitmap::Levels glyphLevels(const uint8_t bits, const GfxRenderer::RenderMod
 // the 4-shade planes draw these glyphs at the 2-bit stroke weight.
 const uint8_t* GfxRenderer::glyphActions8(const RenderMode mode, const bool state) const {
   const uint64_t key = static_cast<uint64_t>(mode) | (state ? 0x10u : 0u) | (absoluteGrayPlanes ? 0x20u : 0u) |
-                       (static_cast<uint64_t>(gray16Mask) << 6) | (static_cast<uint64_t>(gray16Level8Gen) << 22);
+                       (static_cast<uint64_t>(gray16Mask) << 6) | (static_cast<uint64_t>(gray16Level8Gen) << 22) |
+                       (static_cast<uint64_t>(textDarkness) << 40);
   if (key == glyphAction8Key) return glyphAction8;
   glyphAction8Key = key;
   if (mode == GRAY16_PLANE && state) {
@@ -412,7 +424,7 @@ const uint8_t* GfxRenderer::glyphActions8(const RenderMode mode, const bool stat
     return glyphAction8;
   }
   const glyphBitmap::Levels two =
-      glyphLevels(2, mode, state, absoluteGrayPlanes, gray16Mask, gray16Level, gray16Level2Bit);
+      glyphLevels(2, mode, state, absoluteGrayPlanes, gray16Mask, gray16Level, gray16Level2Bit, textDarkness);
   for (int v = 0; v < 256; v++) {
     const uint16_t bit = static_cast<uint16_t>(1u << (v < 64 ? 0 : v < 128 ? 1 : v < 192 ? 2 : 3));
     glyphAction8[v] = (two.clearBits & bit) ? 2 : (two.setBits & bit) ? 1 : 0;
@@ -436,9 +448,9 @@ void GfxRenderer::drawGlyphBitmap(const uint8_t* bitmap, const int width, const 
 #else
   const uint8_t* const action8 = nullptr;
 #endif
-  const glyphBitmap::Levels levels =
-      action8 ? glyphBitmap::Levels{0, 0}
-              : glyphLevels(bits, mode, state, absoluteGrayPlanes, gray16Mask, gray16Level, gray16Level2Bit);
+  const glyphBitmap::Levels levels = action8 ? glyphBitmap::Levels{0, 0}
+                                             : glyphLevels(bits, mode, state, absoluteGrayPlanes, gray16Mask,
+                                                           gray16Level, gray16Level2Bit, textDarkness);
 
   // Rotate the glyph origin once, then derive the two physical axes by
   // rotating its neighbours along each logical axis. rotateCoordinates() is an
