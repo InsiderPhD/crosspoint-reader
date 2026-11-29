@@ -70,6 +70,8 @@ const char* actionDescription(const uint8_t action) {
       return tr(STR_RA_DESC_PAGE_TURN_GESTURES);
     case A::READER_ACTION_LIGHT_PANEL:
       return tr(STR_RA_DESC_LIGHT_PANEL);
+    case A::READER_ACTION_DELETE_PAGE_CLIPPINGS:
+      return tr(STR_RA_DESC_DELETE_CLIPPINGS);
     default:
       return tr(STR_RA_DESC_NONE);
   }

@@ -85,8 +85,11 @@ class BookFusionSyncActivity final : public Activity {
   };
   ProgressCard remoteCard;
   ProgressCard localCard;
-  // CHOOSING (ASK only): 0 = apply BookFusion's position, 1 = upload ours.
-  int selectedOption = 0;
+  // CHOOSING (ASK only): the rows offered, in order. OPT_APPLY_REMOTE is
+  // skipped when BookFusion holds no position (canApplyRemote).
+  enum Option : int { OPT_APPLY_REMOTE = 0, OPT_UPLOAD_LOCAL = 1, OPT_HIGHLIGHTS_ONLY = 2 };
+  static constexpr int OPTION_COUNT = 3;
+  int selectedOption = OPT_APPLY_REMOTE;
   bool canApplyRemote = false;  // false when BookFusion has no position yet
   // The fetched remote position. PULL records it as the sync baseline at once;
   // ASK holds it here until the user actually applies it.
@@ -106,6 +109,9 @@ class BookFusionSyncActivity final : public Activity {
   void performSync();
   void performPush();
   void performPull();
+  // Highlights only: ours go up, BookFusion's come down, deletions both ways.
+  // Neither side's reading position is touched.
+  void performHighlightSync();
   void savePullBaseline();
   void finishCancelled();
 };

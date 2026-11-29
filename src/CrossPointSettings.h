@@ -432,6 +432,11 @@ class CrossPointSettings {
     // Opens the light panel (brightness + warmth sliders, on/off) over the page.
     // Offered only on boards with a frontlight (isUnavailableReaderAction).
     READER_ACTION_LIGHT_PANEL = 30,
+    // Deletes every clipping highlighted on the page being shown (after a
+    // confirmation). Their BookFusion highlights and crosspoint-sync copies go
+    // on the next sync. The button boards' way to delete a clip from the page;
+    // touch boards can also hold on the highlight.
+    READER_ACTION_DELETE_PAGE_CLIPPINGS = 31,
     READER_ACTION_COUNT
   };
 

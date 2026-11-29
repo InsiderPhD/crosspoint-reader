@@ -3,8 +3,10 @@
 #include <ArduinoJson.h>
 #include <JsonText.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <SecureHttpClient.h>
 #include <Stream.h>
+#include <Utf8.h>
 #include <esp_task_wdt.h>
 
 #include <cstdio>
@@ -266,6 +268,213 @@ class JsonListCounterStream final : public Stream {
   int count_ = 0;
   bool inString_ = false;
   bool escaped_ = false;
+};
+
+// Copy a string token into a fixed buffer, cutting on a UTF-8 boundary.
+void safeCopyUtf8Token(char* dst, size_t dstSize, const char* src, size_t srcLen) {
+  safeCopyToken(dst, dstSize, src, srcLen);
+  const int len = static_cast<int>(strlen(dst));
+  dst[utf8SafeTruncateBuffer(dst, len)] = '\0';
+}
+
+// Streams a highlight list entry by entry: a book's highlights echo their whole
+// quote text and HTML, so the body can run to tens of KB and never lives in the
+// heap at once. The list is the root array or the first array inside a wrapper
+// object; an entry is an object opened directly in it. Inside an entry only the
+// keys the device keeps are read; nested objects (privacy) are skipped and the
+// first chapter_path string is the chapter title. One record (~600 bytes) plus
+// the parser's token buffer live in this object, so it is heap-allocated.
+class BookFusionHighlightListStream final : public Stream {
+ public:
+  using Callback = void (*)(void* ctx, const BookFusionRemoteHighlight& h);
+
+  BookFusionHighlightListStream(Callback callback, void* ctx)
+      : callback_(callback),
+        ctx_(ctx),
+        parser_(JsonCallbacks{this, sOnKey, sOnString, sOnNumber, sOnBool, sOnNull, sOnObjectStart, sOnObjectEnd,
+                              sOnArrayStart, sOnArrayEnd, sOnString}) {}
+
+  size_t write(uint8_t byte) override { return write(&byte, 1); }
+
+  size_t write(const uint8_t* buffer, size_t size) override {
+    bytesRead_ += size;
+    parser_.feed(reinterpret_cast<const char*>(buffer), size);
+    return size;
+  }
+
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  void flush() override {}
+
+  int count() const { return count_; }
+  size_t bytesRead() const { return bytesRead_; }
+  bool ok() const { return bytesRead_ > 0 && listClosed_ && depth_ == 0 && !parser_.hasError(); }
+
+ private:
+  enum class LastKey : uint8_t {
+    NONE,
+    ID,
+    CHAPTER_INDEX,
+    START_OFFSET,
+    END_OFFSET,
+    POSITION,
+    ADDED_AT,
+    QUOTE,
+    CHAPTER_PATH
+  };
+
+  static void sOnKey(void* ctx, const char* key, size_t len) {
+    static_cast<BookFusionHighlightListStream*>(ctx)->onKey(key, len);
+  }
+  static void sOnString(void* ctx, const char* value, size_t len) {
+    static_cast<BookFusionHighlightListStream*>(ctx)->onString(value, len);
+  }
+  static void sOnNumber(void* ctx, const char* value, size_t len) {
+    static_cast<BookFusionHighlightListStream*>(ctx)->onNumber(value, len);
+  }
+  static void sOnBool(void* ctx, bool /*value*/) {
+    static_cast<BookFusionHighlightListStream*>(ctx)->lastKey_ = LastKey::NONE;
+  }
+  static void sOnNull(void* ctx) { static_cast<BookFusionHighlightListStream*>(ctx)->lastKey_ = LastKey::NONE; }
+  static void sOnObjectStart(void* ctx) { static_cast<BookFusionHighlightListStream*>(ctx)->onObjectStart(); }
+  static void sOnObjectEnd(void* ctx) { static_cast<BookFusionHighlightListStream*>(ctx)->onObjectEnd(); }
+  static void sOnArrayStart(void* ctx) { static_cast<BookFusionHighlightListStream*>(ctx)->onArrayStart(); }
+  static void sOnArrayEnd(void* ctx) { static_cast<BookFusionHighlightListStream*>(ctx)->onArrayEnd(); }
+
+  bool atEntryKeys() const { return inEntry_ && depth_ == entryDepth_; }
+
+  void onKey(const char* key, size_t len) {
+    lastKey_ = LastKey::NONE;
+    if (!atEntryKeys()) return;
+    if (keyEquals(key, len, "id")) {
+      lastKey_ = LastKey::ID;
+    } else if (keyEquals(key, len, "chapter_index")) {
+      lastKey_ = LastKey::CHAPTER_INDEX;
+    } else if (keyEquals(key, len, "start_offset")) {
+      lastKey_ = LastKey::START_OFFSET;
+    } else if (keyEquals(key, len, "end_offset")) {
+      lastKey_ = LastKey::END_OFFSET;
+    } else if (keyEquals(key, len, "position_percentage")) {
+      lastKey_ = LastKey::POSITION;
+    } else if (keyEquals(key, len, "added_at")) {
+      lastKey_ = LastKey::ADDED_AT;
+    } else if (keyEquals(key, len, "quote_text")) {
+      lastKey_ = LastKey::QUOTE;
+    } else if (keyEquals(key, len, "chapter_path")) {
+      lastKey_ = LastKey::CHAPTER_PATH;
+    }
+  }
+
+  void onString(const char* value, size_t len) {
+    switch (lastKey_) {
+      case LastKey::ADDED_AT:
+        safeCopyToken(current_.addedAt, sizeof(current_.addedAt), value, len);
+        break;
+      case LastKey::QUOTE:
+        safeCopyUtf8Token(current_.quoteText, sizeof(current_.quoteText), value, len);
+        break;
+      case LastKey::ID:
+        current_.id = static_cast<uint32_t>(strtoul(value, nullptr, 10));
+        break;
+      default:
+        if (inChapterPath_ && depth_ == chapterPathDepth_ && current_.chapterTitle[0] == '\0') {
+          safeCopyUtf8Token(current_.chapterTitle, sizeof(current_.chapterTitle), value, len);
+        }
+        break;
+    }
+    lastKey_ = LastKey::NONE;
+  }
+
+  void onNumber(const char* value, size_t /*len*/) {
+    switch (lastKey_) {
+      case LastKey::ID:
+        current_.id = static_cast<uint32_t>(strtoul(value, nullptr, 10));
+        break;
+      case LastKey::CHAPTER_INDEX:
+        current_.chapterIndex = atoi(value);
+        break;
+      case LastKey::START_OFFSET:
+        current_.startOffset = static_cast<uint32_t>(strtoul(value, nullptr, 10));
+        startSeen_ = true;
+        break;
+      case LastKey::END_OFFSET:
+        current_.endOffset = static_cast<uint32_t>(strtoul(value, nullptr, 10));
+        endSeen_ = true;
+        break;
+      case LastKey::POSITION:
+        current_.positionPercentage = static_cast<float>(atof(value));
+        break;
+      default:
+        break;
+    }
+    lastKey_ = LastKey::NONE;
+  }
+
+  void onObjectStart() {
+    if (listDepth_ > 0 && !listClosed_ && depth_ == listDepth_ && !inEntry_) {
+      inEntry_ = true;
+      entryDepth_ = depth_ + 1;
+      current_ = BookFusionRemoteHighlight{};
+      startSeen_ = false;
+      endSeen_ = false;
+    }
+    ++depth_;
+    lastKey_ = LastKey::NONE;
+  }
+
+  void onObjectEnd() {
+    if (inEntry_ && depth_ == entryDepth_) {
+      inEntry_ = false;
+      entryDepth_ = 0;
+      if (current_.id != 0) {
+        current_.hasOffsets = startSeen_ && endSeen_ && current_.endOffset > current_.startOffset;
+        callback_(ctx_, current_);
+        ++count_;
+      }
+    }
+    if (depth_ > 0) --depth_;
+    lastKey_ = LastKey::NONE;
+  }
+
+  void onArrayStart() {
+    if (listDepth_ == 0 && !listClosed_) {
+      listDepth_ = depth_ + 1;  // the first array is the list
+    } else if (atEntryKeys() && lastKey_ == LastKey::CHAPTER_PATH) {
+      inChapterPath_ = true;
+      chapterPathDepth_ = depth_ + 1;
+    }
+    ++depth_;
+    lastKey_ = LastKey::NONE;
+  }
+
+  void onArrayEnd() {
+    if (inChapterPath_ && depth_ == chapterPathDepth_) {
+      inChapterPath_ = false;
+      chapterPathDepth_ = 0;
+    } else if (listDepth_ > 0 && depth_ == listDepth_) {
+      listClosed_ = true;  // later arrays in a wrapper object are not entries
+    }
+    if (depth_ > 0) --depth_;
+    lastKey_ = LastKey::NONE;
+  }
+
+  Callback callback_;
+  void* ctx_;
+  StreamingJsonParser parser_;
+  BookFusionRemoteHighlight current_{};
+  LastKey lastKey_ = LastKey::NONE;
+  int depth_ = 0;
+  int listDepth_ = 0;
+  int entryDepth_ = 0;
+  int chapterPathDepth_ = 0;
+  bool listClosed_ = false;
+  bool inEntry_ = false;
+  bool inChapterPath_ = false;
+  bool startSeen_ = false;
+  bool endSeen_ = false;
+  int count_ = 0;
+  size_t bytesRead_ = 0;
 };
 
 class BookFusionSearchJsonStream final : public Stream {
@@ -1243,6 +1452,48 @@ BookFusionSyncClient::Error BookFusionSyncClient::deleteHighlight(const uint32_t
   if (httpCode == 401) return AUTH_FAILED;
   if (httpCode < 0) return NETWORK_ERROR;
   return SERVER_ERROR;
+}
+
+BookFusionSyncClient::Error BookFusionSyncClient::listHighlights(
+    const uint32_t bookId, void (*onHighlight)(void* ctx, const BookFusionRemoteHighlight& h), void* ctx,
+    bool* outComplete, int* outCount) {
+  if (outComplete) *outComplete = false;
+  if (outCount) *outCount = 0;
+  if (!BF_TOKEN_STORE.hasToken()) return NO_TOKEN;
+  if (onHighlight == nullptr) return JSON_ERROR;
+
+  char url[128];
+  snprintf(url, sizeof(url), "%s/api/user/highlights/search", BASE_URL);
+
+  JsonDocument body;
+  body["book_id"] = bookId;
+  String bodyStr;
+  JsonText::write(body, bodyStr);
+
+  // ~1.2KB (one record + the token buffer): far past the stack budget. Freed on return.
+  auto stream = makeUniqueNoThrow<BookFusionHighlightListStream>(onHighlight, ctx);
+  if (!stream) {
+    LOG_ERR("BFS", "listHighlights: stream alloc failed");
+    return NETWORK_ERROR;
+  }
+  int totalHeader = 0;
+  const int httpCode =
+      performRequest(url, "POST", "application/json", &bodyStr, nullptr, stream.get(), &totalHeader, true);
+  LOG_INF("BFS", "listHighlights book=%lu response: %d (%d listed, Total-Count %d, %u bytes)",
+          static_cast<unsigned long>(bookId), httpCode, stream->count(), totalHeader,
+          static_cast<unsigned>(stream->bytesRead()));
+
+  if (httpCode == 401) return AUTH_FAILED;
+  if (httpCode < 0) return NETWORK_ERROR;
+  if (httpCode != 200) return SERVER_ERROR;
+  if (!stream->ok()) {
+    LOG_ERR("BFS", "listHighlights streaming JSON parse error after %u bytes",
+            static_cast<unsigned>(stream->bytesRead()));
+    return JSON_ERROR;
+  }
+  if (outCount) *outCount = totalHeader > stream->count() ? totalHeader : stream->count();
+  if (outComplete) *outComplete = totalHeader <= stream->count();
+  return OK;
 }
 
 void BookFusionSyncClient::closeConnection() { dropConnection(); }

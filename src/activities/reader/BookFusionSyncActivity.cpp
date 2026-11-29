@@ -40,6 +40,33 @@ extern int pushOpenBookToHardcover(const std::shared_ptr<Epub>& epub);
 extern int pushBookFusionHighlights(const std::shared_ptr<Epub>& epub, uint32_t bookId,
                                     void (*onProgress)(void* ctx, int current, int total), void* progressCtx);
 extern bool resolveBookFusionHighlightOffsets(GfxRenderer& renderer, const std::shared_ptr<Epub>& epub);
+extern int pullBookFusionHighlights(const std::shared_ptr<Epub>& epub, uint32_t bookId, int* outRemoved,
+                                    int* outRemoteCount, BookFusionSyncClient::Error* outError);
+extern bool anchorPulledBookFusionHighlights(GfxRenderer& renderer, const std::shared_ptr<Epub>& epub);
+
+namespace {
+// "N highlights pulled" / "N highlights removed" lines for the result card.
+void appendHighlightMirrorLines(std::string& detail, const int sent, const int pulled, const int removed) {
+  char buf[48];
+  if (sent > 0) {
+    snprintf(buf, sizeof(buf), sent == 1 ? tr(STR_BF_HIGHLIGHT_SENT_ONE) : tr(STR_BF_HIGHLIGHTS_SENT_FORMAT), sent);
+    if (!detail.empty()) detail += '\n';
+    detail += buf;
+  }
+  if (pulled > 0) {
+    snprintf(buf, sizeof(buf), pulled == 1 ? tr(STR_BF_HIGHLIGHT_PULLED_ONE) : tr(STR_BF_HIGHLIGHTS_PULLED_FORMAT),
+             pulled);
+    if (!detail.empty()) detail += '\n';
+    detail += buf;
+  }
+  if (removed > 0) {
+    snprintf(buf, sizeof(buf), removed == 1 ? tr(STR_BF_HIGHLIGHT_REMOVED_ONE) : tr(STR_BF_HIGHLIGHTS_REMOVED_FORMAT),
+             removed);
+    if (!detail.empty()) detail += '\n';
+    detail += buf;
+  }
+}
+}  // namespace
 
 namespace {
 constexpr int CARD_PADDING = 12;
@@ -174,12 +201,16 @@ void BookFusionSyncActivity::loop() {
   // a fresh press-down that never comes. Mirrors KOReaderSyncActivity.
   if (state == CHOOSING) {
     using Button = MappedInputManager::Button;
-    if (canApplyRemote && (mappedInput.wasReleased(Button::Up) || mappedInput.wasReleased(Button::Down) ||
-                           mappedInput.wasReleased(Button::Left) || mappedInput.wasReleased(Button::Right))) {
-      selectedOption = (selectedOption + 1) % 2;
+    const int firstOption = canApplyRemote ? OPT_APPLY_REMOTE : OPT_UPLOAD_LOCAL;
+    const int optionCount = OPTION_COUNT - firstOption;
+    const bool up = mappedInput.wasReleased(Button::Up) || mappedInput.wasReleased(Button::Left);
+    const bool down = mappedInput.wasReleased(Button::Down) || mappedInput.wasReleased(Button::Right);
+    if (up || down) {
+      const int step = up ? optionCount - 1 : 1;  // Up wraps backwards
+      selectedOption = firstOption + (selectedOption - firstOption + step) % optionCount;
       requestUpdate();
     } else if (mappedInput.wasReleased(Button::Confirm)) {
-      if (selectedOption == 0 && canApplyRemote) {
+      if (selectedOption == OPT_APPLY_REMOTE && canApplyRemote) {
         // Apply: hand the resolved position back to the reader; the result
         // handler jumps to the chapter and applies the intra-fraction.
         savePullBaseline();
@@ -190,7 +221,11 @@ void BookFusionSyncActivity::loop() {
           RenderLock lock(*this);
           state = SYNCING;
         }
-        performPush();
+        if (selectedOption == OPT_HIGHLIGHTS_ONLY) {
+          performHighlightSync();
+        } else {
+          performPush();
+        }
       }
     } else if (mappedInput.wasReleased(Button::Back)) {
       finishCancelled();
@@ -298,6 +333,8 @@ void BookFusionSyncActivity::performPush() {
   BookFusionPosition uploadedBfPos = localBfPos;
   uint32_t readingTimeSentSeconds = 0;
   int highlightsPushed = 0;
+  int highlightsPulled = 0;
+  int highlightsRemoved = 0;
   // BookFusion's own counts; -1 when one couldn't be fetched.
   int remoteBookmarks = -1;
   int remoteHighlights = -1;
@@ -335,13 +372,16 @@ void BookFusionSyncActivity::performPush() {
           }
         }
       }
-      // Clippings not yet on BookFusion go up as highlights — also best-effort.
-      if (SETTINGS.bookfusionSyncHighlights)
+      // Clippings not yet on BookFusion go up as highlights — also best-effort —
+      // and highlights made elsewhere come down, so both sides hold the same set.
+      if (SETTINGS.bookfusionSyncHighlights) {
         highlightsPushed = pushBookFusionHighlights(epub, bookId, nullptr, nullptr);
+        highlightsPulled = pullBookFusionHighlights(epub, bookId, &highlightsRemoved, &remoteHighlights, nullptr);
+      }
       // Bookmarks are separate from the reading position; they only share the connection.
       bookmarkPush.push(bookId);
       BookFusionSyncClient::countBookmarks(bookId, &remoteBookmarks);
-      BookFusionSyncClient::countHighlights(bookId, &remoteHighlights);
+      if (remoteHighlights < 0) BookFusionSyncClient::countHighlights(bookId, &remoteHighlights);
     }
     // Hardcover, when it is set up, gets the same progress from the stats
     // record. Its own server: close BookFusion's session first so the two never
@@ -353,6 +393,9 @@ void BookFusionSyncActivity::performPush() {
   }
 
   RenderLock lock(*this);
+  // Pulled highlights get their place in the text now that TLS has let go of
+  // the framebuffer; the result draw below repaints the whole screen anyway.
+  if (highlightsPulled > 0) anchorPulledBookFusionHighlights(renderer, epub);
   bookmarkPush.commit();
   fillLocalCard(localBfPos.percentage, bookmarkPush.localTotal(), previousSyncAt);
   if (result == BookFusionSyncClient::OK) {
@@ -409,8 +452,9 @@ void BookFusionSyncActivity::performPush() {
     } else {
       resultDetail.clear();
     }
-    LOG_INF("BFS", "Push done: %d new highlights, %d bookmarks on BookFusion", highlightsPushed,
-            bookmarkPush.syncedTotal());
+    appendHighlightMirrorLines(resultDetail, 0, highlightsPulled, highlightsRemoved);
+    LOG_INF("BFS", "Push done: %d new highlights, %d pulled, %d removed, %d bookmarks on BookFusion", highlightsPushed,
+            highlightsPulled, highlightsRemoved, bookmarkPush.syncedTotal());
   } else {
     state = RESULT_FAILED;
     resultTitle = tr(STR_BF_PUSH_FAILED);
@@ -438,6 +482,8 @@ void BookFusionSyncActivity::performPull() {
   // BookFusion's own counts; -1 when one couldn't be fetched.
   int remoteBookmarks = -1;
   int remoteHighlights = -1;
+  int highlightsPulled = 0;
+  int highlightsRemoved = 0;
   auto result = BookFusionSyncClient::NETWORK_ERROR;
   {
     // Lend the framebuffer to wolfSSL for the handshake; the guard closes the
@@ -445,12 +491,16 @@ void BookFusionSyncActivity::performPull() {
     TlsFramebufferBorrow borrow(renderer);
     result = BookFusionSyncClient::getProgress(bookId, remoteBfPos);
     if (result == BookFusionSyncClient::OK) {
+      // Highlights are mirrored on a pull too (nothing of ours goes up here).
+      if (SETTINGS.bookfusionSyncHighlights)
+        highlightsPulled = pullBookFusionHighlights(epub, bookId, &highlightsRemoved, &remoteHighlights, nullptr);
       BookFusionSyncClient::countBookmarks(bookId, &remoteBookmarks);
-      BookFusionSyncClient::countHighlights(bookId, &remoteHighlights);
+      if (remoteHighlights < 0) BookFusionSyncClient::countHighlights(bookId, &remoteHighlights);
     }
   }
 
   RenderLock lock(*this);
+  if (highlightsPulled > 0) anchorPulledBookFusionHighlights(renderer, epub);
   if (result == BookFusionSyncClient::NOT_FOUND && direction == Direction::ASK) {
     // Nothing on BookFusion yet: the only thing to offer is an upload.
     BookFusionBookmarkPush bookmarks;
@@ -462,7 +512,7 @@ void BookFusionSyncActivity::performPull() {
     resultTitle = tr(STR_NO_REMOTE_MSG);
     resultDetail.clear();
     canApplyRemote = false;
-    selectedOption = 1;
+    selectedOption = OPT_UPLOAD_LOCAL;
     state = CHOOSING;
     requestUpdate();
     return;
@@ -561,17 +611,83 @@ void BookFusionSyncActivity::performPull() {
   localCard.ahead = localTenths > remoteTenths;
 
   resultDetail.clear();
+  appendHighlightMirrorLines(resultDetail, 0, highlightsPulled, highlightsRemoved);
   if (direction == Direction::ASK) {
     resultTitle = tr(STR_PROGRESS_FOUND);
     canApplyRemote = true;
     // Start on whichever direction moves the reader forward.
-    selectedOption = remoteCard.ahead ? 0 : 1;
+    selectedOption = remoteCard.ahead ? OPT_APPLY_REMOTE : OPT_UPLOAD_LOCAL;
     state = CHOOSING;
   } else {
     // The button hints say "Cancel / Apply".
     resultTitle = tr(STR_BF_APPLY_REMOTE_PROMPT);
     state = RESULT_OK;
   }
+  requestUpdate();
+}
+
+// The "Sync highlights only" row: the same highlight mirror a push or pull
+// runs, with no position sent or applied either way. Always offered, even with
+// Sync Highlights off in Settings, since picking it is explicit.
+void BookFusionSyncActivity::performHighlightSync() {
+  {
+    RenderLock lock(*this);
+    statusMessage = stepStatus(1, tr(STR_BF_READING_HIGHLIGHTS));
+  }
+  requestUpdateAndWait();
+  {
+    // Anchor new clippings before TLS claims the framebuffer (see performPush).
+    RenderLock lock(*this);
+    resolveBookFusionHighlightOffsets(renderer, epub);
+    statusMessage = stepStatus(2, tr(STR_BF_SYNCING_HIGHLIGHTS));
+    powerDownAfterRender = true;  // blocking network calls follow
+  }
+  requestUpdateAndWait();
+
+  int sent = 0;
+  int pulled = 0;
+  int removed = 0;
+  int remoteBookmarks = -1;
+  int remoteHighlights = -1;
+  auto pullResult = BookFusionSyncClient::OK;
+  {
+    TlsFramebufferBorrow borrow(renderer);
+    sent = pushBookFusionHighlights(epub, bookId, nullptr, nullptr);
+    pulled = pullBookFusionHighlights(epub, bookId, &removed, &remoteHighlights, &pullResult);
+    if (pullResult == BookFusionSyncClient::OK) {
+      BookFusionSyncClient::countBookmarks(bookId, &remoteBookmarks);
+      if (remoteHighlights < 0) BookFusionSyncClient::countHighlights(bookId, &remoteHighlights);
+    }
+  }
+
+  RenderLock lock(*this);
+  if (pulled > 0) anchorPulledBookFusionHighlights(renderer, epub);
+  // Refresh the counts on both cards; nothing else about them changed.
+  if (remoteCard.shown && remoteBookmarks >= 0 && remoteHighlights >= 0) {
+    remoteCard.countsLine = countsText(remoteBookmarks, remoteHighlights);
+  }
+  if (localCard.shown) {
+    BookFusionBookmarkPush bookmarks;
+    bookmarks.prepare(epub);
+    char lastSyncAt[40] = {};
+    BookFusionBookIdStore::loadLastSyncAt(epub->getPath().c_str(), lastSyncAt, sizeof(lastSyncAt));
+    fillLocalCard(localCard.percentage, bookmarks.localTotal(), lastSyncAt);
+    bookmarks.commit();
+  }
+  resultDetail.clear();
+  appendHighlightMirrorLines(resultDetail, sent, pulled, removed);
+  if (pullResult == BookFusionSyncClient::OK) {
+    state = RESULT_OK;
+    resultTitle = tr(STR_BF_HIGHLIGHTS_SYNCED);
+    if (resultDetail.empty()) resultDetail = tr(STR_BF_HIGHLIGHTS_UP_TO_DATE);
+  } else {
+    state = RESULT_FAILED;
+    resultTitle = tr(STR_BF_HIGHLIGHT_SYNC_FAILED);
+    if (!resultDetail.empty()) resultDetail += '\n';
+    resultDetail += BookFusionSyncClient::errorString(pullResult);
+  }
+  LOG_INF("BFS", "Highlight sync: %d sent, %d pulled, %d removed, %d on BookFusion (%s)", sent, pulled, removed,
+          remoteHighlights, BookFusionSyncClient::errorString(pullResult));
   requestUpdate();
 }
 
@@ -713,7 +829,7 @@ void BookFusionSyncActivity::render(RenderLock&&) {
     }
 
     if (state == CHOOSING) {
-      // The two directions as selectable rows; Up/Down moves, Confirm runs it.
+      // The directions as selectable rows; Up/Down moves, Confirm runs it.
       const int optionHeight = lineH + 10;
       const auto drawOption = [&](const int index, const char* label) {
         if (y + optionHeight > yLimit) return;
@@ -726,8 +842,9 @@ void BookFusionSyncActivity::render(RenderLock&&) {
         renderer.drawText(UI_10_FONT_ID, margin + CARD_PADDING, y + (optionHeight - lineH) / 2, label, !selected);
         y += optionHeight + CARD_GAP / 2;
       };
-      if (canApplyRemote) drawOption(0, tr(STR_APPLY_REMOTE));
-      drawOption(1, tr(STR_UPLOAD_LOCAL));
+      if (canApplyRemote) drawOption(OPT_APPLY_REMOTE, tr(STR_APPLY_REMOTE));
+      drawOption(OPT_UPLOAD_LOCAL, tr(STR_UPLOAD_LOCAL));
+      drawOption(OPT_HIGHLIGHTS_ONLY, tr(STR_BF_SYNC_HIGHLIGHTS_ONLY));
     }
 
     // Everything else (reading time, Hardcover, a failure reason) goes in one

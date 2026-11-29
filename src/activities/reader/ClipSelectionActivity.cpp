@@ -387,10 +387,13 @@ bool ClipSelectionActivity::handleAdoptedContact() {
     requestUpdate();
     return true;
   }
-  // Lookup: lifting is the lookup, of the held word or the dragged phrase.
+  // Lookup: lifting is the lookup, of the held word or the dragged phrase --
+  // except under clipOnDrag (Look Up & Highlight), where a drag across other
+  // words is a highlight: the range is saved as a clipping instead.
   // Clip: lifting after a drag saves, as a drag begun on this screen does; with
   // no drag the held word stays anchored (as it is after a Shortcut-mode hold)
   // for a tap, a new drag or the buttons to finish.
+  if (lookupMode && clipOnDrag && draggedRange) lookupMode = false;
   if (lookupMode || draggedRange) finishSelection();
   return true;
 }
@@ -789,9 +792,16 @@ void ClipSelectionActivity::render(RenderLock&&) {
   if (selectMode) drawSelectOverlay(selectLayout(), !contactAdopted && selectDrag == SelectDrag::None);
 #endif
 
-  const auto confirmLabel = selectMode   ? tr(STR_CLIP)
-                            : lookupMode ? tr(STR_LOOKUP)
-                                         : (startMarkIdx == -1 ? tr(STR_SELECT) : tr(STR_DONE));
+#if FREEINK_CAP_TOUCH
+  // Look Up & Highlight: once the adopted finger has dragged across words the
+  // lift saves a clipping, and the label says so.
+  const bool lookupLabel = lookupMode && !(clipOnDrag && dragging);
+#else
+  const bool lookupLabel = lookupMode;
+#endif
+  const auto confirmLabel = selectMode    ? tr(STR_CLIP)
+                            : lookupLabel ? tr(STR_LOOKUP)
+                                          : (startMarkIdx == -1 ? tr(STR_SELECT) : tr(STR_DONE));
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 

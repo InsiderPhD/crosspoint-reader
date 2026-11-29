@@ -116,6 +116,25 @@ struct BookFusionHighlight {
 };
 
 /**
+ * One highlight as BookFusion lists it (POST /api/user/highlights/search),
+ * reduced to what the device keeps. The text buffers hold the clipping store's
+ * limits; longer values are cut on a UTF-8 boundary.
+ */
+struct BookFusionRemoteHighlight {
+  uint32_t id = 0;
+  int chapterIndex = -1;  // spine index, 0-based; -1 when the server sent none
+  // UTF-16 offsets into the chapter <body> text, end exclusive (see
+  // BookFusionHighlight). hasOffsets is false for a highlight made without them.
+  bool hasOffsets = false;
+  uint32_t startOffset = 0;
+  uint32_t endOffset = 0;
+  float positionPercentage = 0.0f;  // 0–100
+  char addedAt[32] = {};            // ISO 8601 UTC as the server sent it; "" when absent
+  char chapterTitle[48] = {};       // first chapter_path entry
+  char quoteText[512] = {};
+};
+
+/**
  * HTTP client for the BookFusion API.
  *
  * Base URL: https://www.bookfusion.com
@@ -196,6 +215,14 @@ class BookFusionSyncClient {
   static Error createHighlight(const BookFusionHighlight& highlight, uint32_t* outId);
   // DELETE /api/user/highlights/{id}. A 404 counts as success (already gone).
   static Error deleteHighlight(uint32_t highlightId);
+  // POST /api/user/highlights/search {book_id}, streamed: every highlight
+  // BookFusion holds for the book reaches onHighlight as it is parsed (the
+  // record is reused between calls, so copy what you keep), and nothing of the
+  // list is buffered. *outCount receives the server's total; *outComplete is
+  // set when the list held that total, so a highlight missing from it is really
+  // gone and not on a page the server kept back.
+  static Error listHighlights(uint32_t bookId, void (*onHighlight)(void* ctx, const BookFusionRemoteHighlight& h),
+                              void* ctx, bool* outComplete, int* outCount);
 
   static const char* errorString(Error error);
 

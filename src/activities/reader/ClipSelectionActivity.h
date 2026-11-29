@@ -75,6 +75,11 @@ class ClipSelectionActivity final : public Activity {
   // reached no second word is a flick and cancels instead of leaving the start
   // word anchored. Call before the activity starts.
   void setDragEntry() { dragEntry = true; }
+  // Lookup mode with an adopted contact (Hold Action = Look Up & Highlight):
+  // lifting on the held word looks it up as usual, but a drag that reached
+  // other words saves the range as a clipping instead of looking the phrase
+  // up. Call before the activity starts.
+  void setClipOnDrag() { clipOnDrag = true; }
 #endif
 
   void onEnter() override;
@@ -140,6 +145,8 @@ class ClipSelectionActivity final : public Activity {
   bool contactAdopted = false;
   // See setDragEntry().
   bool dragEntry = false;
+  // See setClipOnDrag().
+  bool clipOnDrag = false;
   // Runs the drag tracker for an adopted contact. True while it owns the frame.
   bool handleAdoptedContact();
 

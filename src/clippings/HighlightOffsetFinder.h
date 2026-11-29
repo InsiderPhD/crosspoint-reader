@@ -35,4 +35,12 @@ enum class Result : uint8_t {
 Result find(const Epub& epub, int spineIndex, const std::string& clipText, float expectedFraction, uint32_t& outStart,
             uint32_t& outEnd, Unit unit = Unit::Utf16);
 
+// The reverse mapping for a highlight that arrives from BookFusion: its UTF-16
+// anchor [utf16Start, utf16End) in the chapter body, to CrossPoint's visible
+// codepoint offsets, over one pass of the chapter XHTML. NotFound when the
+// range lies past the body text (a different edition of the book). Same
+// inflate-scratch requirement as find().
+Result convertUtf16ToCodepoint(const Epub& epub, int spineIndex, uint32_t utf16Start, uint32_t utf16End,
+                               uint32_t& outStart, uint32_t& outEnd);
+
 }  // namespace HighlightOffsetFinder

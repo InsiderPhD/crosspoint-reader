@@ -400,6 +400,8 @@ const char* ReaderControlsActivity::actionName(const CrossPointSettings::READER_
       return tr(STR_DISABLE_PAGE_TURN_GESTURES);
     case CrossPointSettings::READER_ACTION_LIGHT_PANEL:
       return tr(STR_LIGHT_PANEL);
+    case CrossPointSettings::READER_ACTION_DELETE_PAGE_CLIPPINGS:
+      return tr(STR_READER_ACTION_DELETE_CLIPPINGS);
     default:
       return tr(STR_NONE_OPT);
   }

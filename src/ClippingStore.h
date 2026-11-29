@@ -92,7 +92,20 @@ class ClippingStore {
   AddResult addClipping(uint16_t spineIndex, uint16_t startPage, uint16_t endPage, uint16_t pageCount,
                         uint16_t startWordIndex, uint16_t endWordIndex, uint16_t wordCount, const char* chapterTitle,
                         uint16_t paragraphIndex, const std::string& text);
-  bool removeClippingAt(size_t index);
+  // queueBookFusionDelete: a clip that is also a BookFusion highlight queues its
+  // id so the next sync deletes the highlight too; false when BookFusion itself
+  // already dropped it (the pull mirroring a remote deletion).
+  bool removeClippingAt(size_t index, bool queueBookFusionDelete = true);
+  // A highlight pulled from BookFusion that no clip here holds yet (by
+  // bookFusionId). Marks the store dirty but doesn't write: the pull adds a
+  // batch and saves once. False when nothing is loaded or the per-book cap is
+  // reached (the highlight stays on BookFusion and is offered again next sync).
+  bool addBookFusionHighlight(Clipping&& clipping);
+  bool hasBookFusionId(uint32_t id) const;
+  // Queued BookFusion highlight deletions (see removeClippingAt): the next id
+  // at or after `offset` (advanced past it); 0 once the journal is exhausted.
+  bool nextBookFusionDeletion(uint32_t& offset, uint32_t& id) const;
+  bool finishBookFusionDeletions();  // every queued deletion reached BookFusion
   // BookFusion sync bookkeeping. Both mark the store dirty but don't write —
   // callers update a batch of clips and then call saveToFile() once.
   bool setBookFusionOffsets(size_t index, bool found, uint32_t start, uint32_t end);

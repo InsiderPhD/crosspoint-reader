@@ -81,6 +81,7 @@
 #include "activities/settings/ReaderControlsActivity.h"  // for ReaderControlsActivity::actionName()
 #include "activities/settings/ReaderMenuSettingsActivity.h"
 #include "activities/settings/StatusBarSettingsActivity.h"
+#include "activities/util/ConfirmationActivity.h"
 #include "activities/util/FrontlightPanelActivity.h"
 #include "activities/util/ListPickerActivity.h"
 #include "clippings/ClippingsManager.h"
@@ -480,6 +481,166 @@ int pushBookFusionHighlights(const std::shared_ptr<Epub>& epub, const uint32_t b
     LOG_ERR("BFS", "Failed to persist %d BookFusion highlight ids", pushed);
   }
   return pushed;
+}
+
+namespace {
+static_assert(CLIPPING_MAX_PER_BOOK <= 64, "HighlightPullContext::seenMask covers 64 clips");
+
+struct HighlightPullContext {
+  const Epub* epub;
+  uint64_t seenMask;  // local clips (by index) whose highlight BookFusion still lists
+  int added;
+  int skipped;
+};
+
+// One highlight off the list: tick it off when a clip here already is it,
+// otherwise add it as a clipping anchored by its BookFusion offsets. The
+// page/word anchor is unknown (foreignAnchor), so the reader places it by its
+// content offsets once anchorPulledBookFusionHighlights() has mapped them.
+void onPulledHighlight(void* ctxPtr, const BookFusionRemoteHighlight& h) {
+  auto* ctx = static_cast<HighlightPullContext*>(ctxPtr);
+  const auto& clips = CLIPPINGS.getClippings();
+  for (size_t i = 0; i < clips.size() && i < 64; ++i) {
+    if (clips[i].bookFusionId == h.id) {
+      ctx->seenMask |= 1ull << i;
+      return;
+    }
+  }
+  if (h.quoteText[0] == '\0' || h.chapterIndex < 0 || h.chapterIndex >= ctx->epub->getSpineItemsCount()) {
+    LOG_INF("BFS", "Highlight %lu skipped: no text or chapter %d out of range", static_cast<unsigned long>(h.id),
+            h.chapterIndex);
+    ++ctx->skipped;
+    return;
+  }
+  Clipping clip;
+  clip.spineIndex = static_cast<uint16_t>(h.chapterIndex);
+  clip.bookFusionId = h.id;
+  // Already on BookFusion exactly as it is: never pushed again.
+  clip.bookFusionFlags = BF_OFFSETS_RESOLVED;
+  if (h.hasOffsets) {
+    clip.bookFusionFlags |= BF_OFFSETS_FOUND | BF_PUSHED_WITH_OFFSETS;
+    clip.bookFusionStart = h.startOffset;
+    clip.bookFusionEnd = h.endOffset;
+  }
+  clip.foreignAnchor = true;
+  clip.offsetsResolved = false;  // content offsets follow, after the TLS window
+  uint32_t addedAt = 0;
+  if (h.addedAt[0] != '\0' && TimeUtils::parseIsoUtc(h.addedAt, addedAt)) clip.timestamp = addedAt;
+  snprintf(clip.chapterTitle, sizeof(clip.chapterTitle), "%s", h.chapterTitle);
+  clip.text = h.quoteText;
+  if (CLIPPINGS.addBookFusionHighlight(std::move(clip))) {
+    ++ctx->added;
+  } else {
+    ++ctx->skipped;
+  }
+}
+}  // namespace
+
+// Mirror BookFusion's highlights for the open book into its clippings: first the
+// highlights of clips deleted here are deleted there, then highlights made
+// elsewhere (web reader, phone) come down as clippings, and a clip whose
+// highlight was deleted on BookFusion is deleted here — only when the whole
+// list arrived and it was not empty, so a bad reply never wipes a book's clips.
+// Runs on the caller's open connection (inside its TLS window); relies on the
+// reader having CLIPPINGS loaded for this book. Returns the number of clippings
+// added; *outRemoved the number deleted; *outRemoteCount BookFusion's total for
+// the book, or -1 when it could not be listed; *outError the first BookFusion
+// call that failed (OK when every call went through).
+int pullBookFusionHighlights(const std::shared_ptr<Epub>& epub, const uint32_t bookId, int* outRemoved,
+                             int* outRemoteCount, BookFusionSyncClient::Error* outError) {
+  if (outRemoved) *outRemoved = 0;
+  if (outRemoteCount) *outRemoteCount = -1;
+  if (outError) *outError = BookFusionSyncClient::OK;
+  if (!epub || bookId == 0 || CLIPPINGS.getBookFilePath() != epub->getPath()) return 0;
+
+  // Local deletions first: a highlight still listed would otherwise be pulled
+  // straight back. Any failure leaves the journal for the next sync and skips
+  // the pull, for the same reason.
+  uint32_t journalOffset = 0;
+  uint32_t deletedId = 0;
+  while (CLIPPINGS.nextBookFusionDeletion(journalOffset, deletedId) && deletedId != 0) {
+    const auto result = BookFusionSyncClient::deleteHighlight(deletedId);
+    if (result != BookFusionSyncClient::OK) {
+      LOG_ERR("BFS", "Failed to delete highlight %lu on BookFusion: %s", static_cast<unsigned long>(deletedId),
+              BookFusionSyncClient::errorString(result));
+      if (outError) *outError = result;
+      return 0;
+    }
+    LOG_INF("BFS", "Deleted highlight %lu on BookFusion (clip deleted here)", static_cast<unsigned long>(deletedId));
+  }
+  if (deletedId != 0) return 0;  // journal unreadable
+  CLIPPINGS.finishBookFusionDeletions();
+
+  const size_t before = CLIPPINGS.getClippings().size();
+  HighlightPullContext ctx{epub.get(), 0, 0, 0};
+  bool complete = false;
+  int remoteCount = 0;
+  const auto result = BookFusionSyncClient::listHighlights(bookId, onPulledHighlight, &ctx, &complete, &remoteCount);
+  if (ctx.added > 0 && !CLIPPINGS.saveToFile()) {
+    LOG_ERR("BFS", "Failed to persist %d pulled highlights", ctx.added);
+  }
+  if (result != BookFusionSyncClient::OK) {
+    LOG_ERR("BFS", "Highlight pull failed: %s", BookFusionSyncClient::errorString(result));
+    if (outError) *outError = result;
+    return ctx.added;
+  }
+  if (outRemoteCount) *outRemoteCount = remoteCount;
+
+  int removed = 0;
+  if (complete && remoteCount > 0) {
+    for (size_t i = before; i-- > 0;) {
+      const auto& clips = CLIPPINGS.getClippings();
+      if (i >= clips.size() || clips[i].bookFusionId == 0 || (ctx.seenMask & (1ull << i))) continue;
+      LOG_INF("BFS", "Highlight %lu is gone from BookFusion: removing its clipping",
+              static_cast<unsigned long>(clips[i].bookFusionId));
+      if (CLIPPINGS.removeClippingAt(i, /*queueBookFusionDelete=*/false)) ++removed;
+    }
+  }
+  if (outRemoved) *outRemoved = removed;
+  LOG_INF("BFS", "Highlight pull: %d added, %d removed, %d skipped; BookFusion lists %d%s", ctx.added, removed,
+          ctx.skipped, remoteCount, complete ? "" : " (partial list, nothing removed)");
+  return ctx.added;
+}
+
+// Anchor the clippings pulled from BookFusion in this book's text: their UTF-16
+// anchors become CrossPoint's visible-codepoint offsets, which is what places a
+// foreign-anchored clip on a page. A highlight without an anchor, or one whose
+// anchor lies past this edition's chapter, is searched for by its text instead.
+// Same contract as resolveBookFusionHighlightOffsets(): reads chapter XHTML
+// with the framebuffer as inflate scratch, so run it AFTER the TLS window
+// closes, holding the render lock; returns true when the framebuffer was used.
+bool anchorPulledBookFusionHighlights(GfxRenderer& renderer, const std::shared_ptr<Epub>& epub) {
+  if (!epub || CLIPPINGS.getBookFilePath() != epub->getPath()) return false;
+  const auto pending = [](const Clipping& clip) {
+    return clip.bookFusionId != 0 && clip.foreignAnchor && !clip.offsetsResolved && !clip.text.empty();
+  };
+  const auto& clips = CLIPPINGS.getClippings();
+  if (!std::any_of(clips.begin(), clips.end(), pending)) return false;
+
+  InflateScratchLease scratch(renderer.getFrameBuffer(), renderer.getBufferSize());
+  bool changed = false;
+  for (size_t i = 0; i < clips.size(); ++i) {
+    const Clipping& clip = clips[i];
+    if (!pending(clip)) continue;
+    uint32_t start = 0;
+    uint32_t end = 0;
+    auto result = HighlightOffsetFinder::Result::NotFound;
+    if (clip.bookFusionFlags & BF_OFFSETS_FOUND) {
+      result = HighlightOffsetFinder::convertUtf16ToCodepoint(*epub, clip.spineIndex, clip.bookFusionStart,
+                                                              clip.bookFusionEnd, start, end);
+    }
+    if (result == HighlightOffsetFinder::Result::NotFound) {
+      result = HighlightOffsetFinder::find(*epub, clip.spineIndex, clip.text, 0.5f, start, end,
+                                           HighlightOffsetFinder::Unit::Codepoint);
+    }
+    if (result == HighlightOffsetFinder::Result::Error) continue;  // retried next sync
+    CLIPPINGS.setContentOffsets(i, result == HighlightOffsetFinder::Result::Found, start, end);
+    changed = true;
+  }
+  if (changed && !CLIPPINGS.saveToFile()) {
+    LOG_ERR("BFS", "Failed to persist pulled highlight anchors");
+  }
+  return scratch.active();
 }
 
 bool syncBookFusionTimeWithNTP() {
@@ -1113,6 +1274,28 @@ void EpubReaderActivity::loop() {
     int holdX, holdY;
     const auto holdZone = mappedInput.wasTouchLongPressZone(holdX, holdY);
     if (holdZone != MappedInputManager::TapZone::None) {
+      const auto zoneHoldAction = [&] {
+        uint8_t holdSetting = SETTINGS.readerHoldMiddle;
+        if (holdZone == MappedInputManager::TapZone::Left) holdSetting = SETTINGS.readerHoldLeft;
+        if (holdZone == MappedInputManager::TapZone::Right) holdSetting = SETTINGS.readerHoldRight;
+        return static_cast<CrossPointSettings::READER_ACTION>(holdSetting);
+      };
+      // A hold on a word already highlighted offers to delete that clipping
+      // wherever the hold is a highlight gesture. Ask lists it as a row below;
+      // a Dictionary hold still looks the word up.
+      const bool highlightHold = SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_HIGHLIGHT ||
+                                 SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_SELECT ||
+                                 SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_LOOKUP_HIGHLIGHT ||
+                                 (SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_SHORTCUT &&
+                                  zoneHoldAction() == CrossPointSettings::READER_ACTION_CREATE_CLIPPING);
+      if (highlightHold) {
+        const int held = clippingAtPoint(holdX, holdY);
+        if (held >= 0) {
+          mappedInput.suppressTouchContact();
+          confirmDeleteClippingAt(static_cast<size_t>(held));
+          return;
+        }
+      }
       if (SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_ASK) {
         // Hold Action = Ask: the list opens over the page, so the contact ends
         // here (its lift must not land on the list as a tap) and the chosen
@@ -1123,45 +1306,32 @@ void EpubReaderActivity::loop() {
       }
       if (SETTINGS.readerHoldMode != CrossPointSettings::READER_HOLD_SHORTCUT) {
         // Hold Action = Dictionary / Highlight / Select Text / Look Up &
-        // Highlight (holds as Highlight): the hold is a word gesture and
-        // the zones do not apply. The contact is deliberately left live when
-        // the word selector opens, which adopts it so the same finger can go on
-        // to drag out a phrase or a range (a suppressed contact reports no
-        // position, see InputManager::isTouchHeldAt). The selector suppresses
-        // it when it ends. No word under the finger: nothing happens, and the
-        // contact is dropped here so its lift cannot turn the page.
-        const bool forLookup = SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_DICTIONARY;
+        // Highlight: the hold is a word gesture and the zones do not apply.
+        // The contact is deliberately left live when the word selector opens,
+        // which adopts it so the same finger can go on to drag out a phrase or
+        // a range (a suppressed contact reports no position, see
+        // InputManager::isTouchHeldAt). The selector suppresses it when it
+        // ends. Look Up & Highlight: lifting on the held word looks it up, and
+        // a drag across other words saves them as a clipping (clipOnDrag).
+        // No word under the finger: nothing happens, and the contact is
+        // dropped here so its lift cannot turn the page.
+        const bool lookUpHighlight = SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_LOOKUP_HIGHLIGHT;
+        const bool forLookup = SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_DICTIONARY || lookUpHighlight;
         const bool selectMode = SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_SELECT;
-        if (!startClipSelection(holdX, holdY, forLookup, /*liveContact=*/true, selectMode)) {
+        if (!startClipSelection(holdX, holdY, forLookup, /*liveContact=*/true, selectMode, /*dragEntry=*/false,
+                                /*clipOnDrag=*/lookUpHighlight)) {
           mappedInput.suppressTouchContact();
         }
         return;
       }
       mappedInput.suppressTouchContact();
-      uint8_t holdSetting = SETTINGS.readerHoldMiddle;
-      if (holdZone == MappedInputManager::TapZone::Left) holdSetting = SETTINGS.readerHoldLeft;
-      if (holdZone == MappedInputManager::TapZone::Right) holdSetting = SETTINGS.readerHoldRight;
-      const auto holdAction = static_cast<CrossPointSettings::READER_ACTION>(holdSetting);
+      const auto holdAction = zoneHoldAction();
       if (holdAction == CrossPointSettings::READER_ACTION_CREATE_CLIPPING) {
         // Keep the Kindle-style word-precise anchor the generic action lacks.
         startClipSelection(holdX, holdY);
       } else {
         executeReaderAction(holdAction);
       }
-      return;
-    }
-  }
-
-  // ── Hold Action = Look Up & Highlight: a tap on a word looks it up ────────
-  // Runs before the tap zones, which still get any tap that misses the text,
-  // and every tap while no dictionary is set (a page of text would otherwise
-  // stop turning and only say "no dictionary").
-  if (SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_LOOKUP_HIGHLIGHT &&
-      SETTINGS.dictionaryName[0] != '\0') {
-    int tapX, tapY;
-    if (mappedInput.wasTapPoint(tapX, tapY) &&
-        startClipSelection(tapX, tapY, /*forLookup=*/true, /*liveContact=*/false, /*selectMode=*/false,
-                           /*tapEntry=*/true)) {
       return;
     }
   }
@@ -2164,8 +2334,8 @@ const char* clipVisibleText(const char* text) { return clipword::hasEmSpacePrefi
 }  // namespace
 
 bool EpubReaderActivity::startClipSelection(const int anchorX, const int anchorY, const bool forLookup,
-                                            const bool liveContact, const bool selectMode, const bool tapEntry,
-                                            const bool dragEntry) {
+                                            const bool liveContact, const bool selectMode, const bool dragEntry,
+                                            const bool clipOnDrag) {
   if (!section || !epub) {
     requestUpdate();
     return false;
@@ -2313,7 +2483,7 @@ bool EpubReaderActivity::startClipSelection(const int anchorX, const int anchorY
   if (clipWords.words.empty()) {
     // A hold on an all-image page is "no word under the finger", not an error:
     // leave the page exactly as it is.
-    if (liveContact || tapEntry || dragEntry) return false;
+    if (liveContact || dragEntry) return false;
     LOG_ERR(forLookup ? "DICT" : "CLIP", "No selectable words on current EPUB page");
     requestUpdate();
     return false;
@@ -2341,12 +2511,11 @@ bool EpubReaderActivity::startClipSelection(const int anchorX, const int anchorY
     if (forLookup && !dictionaryLookupAllowed()) return false;
   }
 
-  // A tap or a drag acts only on the word it lands on. findWordAt snaps to the
-  // nearest word, which would make a margin or a blank line look something up
-  // (or start a clip) and leave no way to tap- or swipe-turn the page, so the
-  // box is checked here. The slop covers the gap between words and a finger
-  // landing a little off the glyphs.
-  if (tapEntry || dragEntry) {
+  // A drag acts only on the word it lands on. findWordAt snaps to the nearest
+  // word, which would make a margin or a blank line start a clip and leave no
+  // way to swipe-turn the page, so the box is checked here. The slop covers the
+  // gap between words and a finger landing a little off the glyphs.
+  if (dragEntry) {
     if (!preAnchored) return false;
     constexpr int kTapSlop = 8;
     const WordRef& hit = clipWords.words[initialCursorIdx];
@@ -2354,18 +2523,6 @@ bool EpubReaderActivity::startClipSelection(const int anchorX, const int anchorY
         anchorY >= hit.y + hit.h + kTapSlop) {
       return false;
     }
-  }
-
-  if (tapEntry) {
-    // On the text, so the tap is spent even if the lookup cannot run (the
-    // message says why).
-    if (!dictionaryLookupAllowed()) return true;
-    // Same text the selector's lookup takes: the word as laid out, without the
-    // paragraph-indent marker. DictionaryLookup strips punctuation itself.
-    const std::string word = clipVisibleText(clipWords.textOf(clipWords.words[initialCursorIdx]));
-    if (word.empty()) return false;
-    performDictionaryLookup(word);
-    return true;
   }
 
   if (selectMode) {
@@ -2396,20 +2553,31 @@ bool EpubReaderActivity::startClipSelection(const int anchorX, const int anchorY
   }
 
   if (forLookup) {
-    startActivityForResult(
-        std::make_unique<ClipSelectionActivity>(renderer, mappedInput, std::move(clipWords), readerFontId, *section,
-                                                startPage, orientedMarginTop, orientedMarginLeft, initialCursorIdx,
-                                                /*preAnchored=*/false, /*lookupMode=*/true, liveContact),
-        [this](const ActivityResult& result) {
-          // get_if, not get: a default ActivityResult is NOT cancelled but holds
-          // monostate, and std::get on the wrong alternative aborts under -fno-exceptions.
-          const auto* pick = result.isCancelled ? nullptr : std::get_if<WordPickResult>(&result.data);
-          if (!pick || pick->word.empty()) {
-            requestUpdate();
+    auto selector = std::make_unique<ClipSelectionActivity>(
+        renderer, mappedInput, std::move(clipWords), readerFontId, *section, startPage, orientedMarginTop,
+        orientedMarginLeft, initialCursorIdx, /*preAnchored=*/false, /*lookupMode=*/true, liveContact);
+#if FREEINK_CAP_TOUCH
+    if (clipOnDrag) selector->setClipOnDrag();
+#else
+    (void)clipOnDrag;
+#endif
+    startActivityForResult(std::move(selector), [this, bookTitle = std::move(bookTitle), author = std::move(author),
+                                                 chapterTitle = std::move(chapterTitle)](const ActivityResult& result) {
+      // get_if, not get: a default ActivityResult is NOT cancelled but holds
+      // monostate, and std::get on the wrong alternative aborts under -fno-exceptions.
+      if (!result.isCancelled) {
+        if (const auto* pick = std::get_if<WordPickResult>(&result.data)) {
+          if (!pick->word.empty()) {
+            performDictionaryLookup(pick->word);
             return;
           }
-          performDictionaryLookup(pick->word);
-        });
+        } else if (const auto* clip = std::get_if<ClippingResult>(&result.data)) {
+          // Look Up & Highlight: the finger went on across other words.
+          saveClipping(*clip, bookTitle, author, chapterTitle);
+        }
+      }
+      requestUpdate();
+    });
     return true;
   }
 
@@ -2432,20 +2600,27 @@ bool EpubReaderActivity::startClipSelection(const int anchorX, const int anchorY
 
 #if FREEINK_CAP_TOUCH
 void EpubReaderActivity::askHoldAction(const int holdX, const int holdY) {
-  // Rows in display order; Look Up is listed only while a dictionary is set,
-  // so the indices below are computed rather than fixed.
-  enum : int { ASK_LOOKUP = 0, ASK_CLIP, ASK_SELECT, ASK_ROW_COUNT };
-  const bool canLookUp = SETTINGS.dictionaryName[0] != '\0';
-  const int firstRow = canLookUp ? ASK_LOOKUP : ASK_CLIP;
-  const int rowCount = ASK_ROW_COUNT - firstRow;
+  // Rows in display order. Delete Highlight is listed only for a hold on a
+  // highlighted word and Look Up only while a dictionary is set, so the rows
+  // are picked here rather than fixed.
+  enum : int8_t { ASK_DELETE = 0, ASK_LOOKUP, ASK_CLIP, ASK_SELECT, ASK_ROW_COUNT };
+  const int heldClip = clippingAtPoint(holdX, holdY);
+  std::array<int8_t, ASK_ROW_COUNT> rows{};
+  int rowCount = 0;
+  if (heldClip >= 0) rows[rowCount++] = ASK_DELETE;
+  if (SETTINGS.dictionaryName[0] != '\0') rows[rowCount++] = ASK_LOOKUP;
+  rows[rowCount++] = ASK_CLIP;
+  rows[rowCount++] = ASK_SELECT;
 
   // Heap: one small activity object, freed when the list closes. The labels
   // are tr() pointers into flash; the std::string the picker asks for is the
   // only copy and lives for one paint.
   auto picker = makeUniqueNoThrow<ListPickerActivity>(
       renderer, mappedInput, tr(STR_HOLD_ACTION), rowCount, 0,
-      [firstRow](const int index) {
-        switch (firstRow + index) {
+      [rows](const int index) {
+        switch (rows[index]) {
+          case ASK_DELETE:
+            return std::string(tr(STR_DELETE_HIGHLIGHT));
           case ASK_LOOKUP:
             return std::string(tr(STR_LOOKUP));
           case ASK_CLIP:
@@ -2459,9 +2634,12 @@ void EpubReaderActivity::askHoldAction(const int holdX, const int holdY) {
     LOG_ERR("EPUB", "OOM: hold action list");
     return;
   }
-  startActivityForResult(std::move(picker), [this, holdX, holdY, firstRow](const ActivityResult& result) {
+  startActivityForResult(std::move(picker), [this, holdX, holdY, rows, heldClip](const ActivityResult& result) {
     if (result.isCancelled) return;
-    switch (firstRow + std::get<ListPickResult>(result.data).index) {
+    switch (rows[std::get<ListPickResult>(result.data).index]) {
+      case ASK_DELETE:
+        confirmDeleteClippingAt(static_cast<size_t>(heldClip));
+        break;
       case ASK_LOOKUP:
         startClipSelection(holdX, holdY, /*forLookup=*/true);
         break;
@@ -2473,6 +2651,24 @@ void EpubReaderActivity::askHoldAction(const int holdX, const int holdY) {
         break;
     }
   });
+}
+
+int EpubReaderActivity::clippingAtPoint(const int x, const int y) const {
+  // The rects are the page's highlight bands as last drawn (computeClippingHighlights), in
+  // the same screen space the hold point arrives in. The slop matches a tap's: a finger a
+  // little above or below the band is still on that word.
+  constexpr int kSlop = 8;
+  if (!CLIPPINGS.hasClippings()) return -1;
+  const size_t clipCount = CLIPPINGS.getClippings().size();
+  for (int r = 0; r < clipHighlightRectCount; ++r) {
+    const auto& rect = clipHighlightRects[r];
+    if (x < rect.x - kSlop || x >= rect.x + rect.w + kSlop || y < rect.y - kSlop || y >= rect.y + rect.h + kSlop) {
+      continue;
+    }
+    if (rect.clip >= clipCount) return -1;  // the store changed under the drawn page
+    return rect.clip;
+  }
+  return -1;
 }
 
 bool EpubReaderActivity::handleDragClip() {
@@ -2507,9 +2703,9 @@ bool EpubReaderActivity::handleDragClip() {
   }
 
   // A swipe's distance (InputManager::TOUCH_SWIPE_MIN_PX). Below it a lift is
-  // still a tap (the SDK's tap release slop runs up to the swipe distance), and
-  // a tap on a word here is a lookup, so starting the clip any earlier would
-  // take lookups away from a finger that wobbled.
+  // still a tap (the SDK's tap release slop runs up to the swipe distance) for
+  // the tap zones, so starting the clip any earlier would take page turns away
+  // from a finger that wobbled.
   constexpr int kDragStartPx = 60;
   const int dx = lx - dragClipStartX;
   const int dy = ly - dragClipStartY;
@@ -2522,9 +2718,108 @@ bool EpubReaderActivity::handleDragClip() {
   // lift turns the page as before. On a word the selector adopts the live
   // contact; its ownsSwipes() keeps the lift from being injected as a swipe.
   return startClipSelection(dragClipStartX, dragClipStartY, /*forLookup=*/false, /*liveContact=*/true,
-                            /*selectMode=*/false, /*tapEntry=*/false, /*dragEntry=*/true);
+                            /*selectMode=*/false, /*dragEntry=*/true);
 }
 #endif
+
+void EpubReaderActivity::confirmDeleteClippingAt(const size_t index) {
+  const auto& clips = CLIPPINGS.getClippings();
+  if (index >= clips.size()) return;
+
+  // Heap: one small activity object and the one-line body, gone when the
+  // dialog closes. The body names the text about to go, on one line; the
+  // dialog truncates it to its width.
+  std::string body = clips[index].text;
+  for (char& c : body) {
+    if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+  }
+  auto confirm =
+      makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_HIGHLIGHT) + std::string("?"), body);
+  if (!confirm) {
+    LOG_ERR("CLIP", "OOM: highlight delete confirmation");
+    return;
+  }
+  startActivityForResult(std::move(confirm), [this, index](const ActivityResult& result) {
+    if (result.isCancelled || index >= CLIPPINGS.getClippings().size()) {
+      requestUpdate();
+      return;
+    }
+    // Queues the BookFusion highlight (and the crosspoint-sync copy) for
+    // deletion on the next sync; My Clippings.txt keeps its text, as the
+    // clipping list's delete does.
+    const bool removed = CLIPPINGS.removeClippingAt(index);
+    if (!removed) LOG_ERR("CLIP", "Failed to delete clipping %u", static_cast<unsigned>(index));
+    GUI.drawPopup(renderer, removed ? tr(STR_HIGHLIGHT_DELETED) : tr(STR_HIGHLIGHT_DELETE_FAILED));
+    delay(1000);
+    requestUpdate();  // repaints the page without the band
+  });
+}
+
+void EpubReaderActivity::deletePageClippings() {
+  // The clippings highlighted on the page as last drawn: every band's owner,
+  // each once. Bounded by the band array, so a fixed bitmask on the stack.
+  static_assert(CLIPPING_MAX_PER_BOOK <= 64, "page clip set is a 64-bit mask");
+  uint64_t set = 0;
+  int count = 0;
+  const size_t clipCount = CLIPPINGS.getClippings().size();
+  for (int r = 0; r < clipHighlightRectCount; ++r) {
+    const uint8_t clip = clipHighlightRects[r].clip;
+    if (clip >= clipCount || (set & (1ull << clip))) continue;
+    set |= 1ull << clip;
+    ++count;
+  }
+  if (count == 0) {
+    GUI.drawPopup(renderer, tr(STR_NO_CLIPPINGS_ON_PAGE));
+    delay(1000);
+    requestUpdate();
+    return;
+  }
+  if (count == 1) {
+    confirmDeleteClippingAt(static_cast<size_t>(__builtin_ctzll(set)));
+    return;
+  }
+
+  // Heap: one small activity object and two short strings, gone when the
+  // dialog closes. The body is the first clip's text, on one line.
+  char heading[48];
+  snprintf(heading, sizeof(heading), tr(STR_DELETE_HIGHLIGHTS_FORMAT), count);
+  std::string body = CLIPPINGS.getClippings()[static_cast<size_t>(__builtin_ctzll(set))].text;
+  for (char& c : body) {
+    if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+  }
+  auto confirm = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, heading, body);
+  if (!confirm) {
+    LOG_ERR("CLIP", "OOM: page clippings delete confirmation");
+    return;
+  }
+  startActivityForResult(std::move(confirm), [this, set](const ActivityResult& result) {
+    if (result.isCancelled) {
+      requestUpdate();
+      return;
+    }
+    // Highest index first, so the indices still to go are not shifted by the
+    // removals. Each one queues its BookFusion highlight and crosspoint-sync
+    // copy for deletion on the next sync (ClippingStore journals).
+    int removed = 0;
+    for (size_t i = std::min<size_t>(CLIPPINGS.getClippings().size(), 64); i-- > 0;) {
+      if (!(set & (1ull << i))) continue;
+      if (CLIPPINGS.removeClippingAt(i)) {
+        ++removed;
+      } else {
+        LOG_ERR("CLIP", "Failed to delete clipping %u", static_cast<unsigned>(i));
+      }
+    }
+    char msg[48];
+    if (removed == 1) {
+      snprintf(msg, sizeof(msg), "%s", tr(STR_HIGHLIGHT_DELETED));
+    } else {
+      snprintf(msg, sizeof(msg), tr(STR_HIGHLIGHTS_DELETED_FORMAT), removed);
+    }
+    GUI.drawPopup(renderer, removed > 0 ? msg : tr(STR_HIGHLIGHT_DELETE_FAILED));
+    delay(1000);
+    requestUpdate();  // repaints the page without the bands
+  });
+}
 
 void EpubReaderActivity::saveClipping(const ClippingResult& clip, const std::string& bookTitle,
                                       const std::string& author, const std::string& chapterTitle) {
@@ -2668,12 +2963,15 @@ int EpubReaderActivity::anchorClippingsByOffset(const Page& page, const uint16_t
   struct Candidate {
     uint32_t start, end;
     uint16_t from, to;
+    uint8_t clip;
   };
   static constexpr int MAX_CANDIDATES = 8;
   std::array<Candidate, MAX_CANDIDATES> candidates{};
   int candidateCount = 0;
   const int budget = std::min(capacity, MAX_CANDIDATES);
-  for (const auto& clip : CLIPPINGS.getClippings()) {
+  const auto& clips = CLIPPINGS.getClippings();
+  for (size_t c = 0; c < clips.size(); ++c) {
+    const Clipping& clip = clips[c];
     if (clip.spineIndex != currentSpineIndex) continue;
     if (!clip.foreignAnchor && clip.pageCount == section->pageCount) continue;
     if (!clippingHasContentOffsets(clip)) continue;
@@ -2683,7 +2981,7 @@ int EpubReaderActivity::anchorClippingsByOffset(const Page& page, const uint16_t
       LOG_DBG("CLIP", "More than %d re-anchored clippings on page %u; placing the first %d", budget, pageNum, budget);
       break;
     }
-    candidates[candidateCount++] = {clip.startOffset, clip.endOffset, UINT16_MAX, 0};
+    candidates[candidateCount++] = {clip.startOffset, clip.endOffset, UINT16_MAX, 0, static_cast<uint8_t>(c)};
   }
   if (candidateCount == 0) return 0;
 
@@ -2742,7 +3040,7 @@ int EpubReaderActivity::anchorClippingsByOffset(const Page& page, const uint16_t
   int written = 0;
   for (int c = 0; c < candidateCount; ++c) {
     if (candidates[c].from > candidates[c].to) continue;  // its words fell on a neighbouring page
-    out[written++] = {candidates[c].from, candidates[c].to, true};
+    out[written++] = {candidates[c].from, candidates[c].to, true, candidates[c].clip};
   }
   return written;
 }
@@ -2765,7 +3063,9 @@ void EpubReaderActivity::computeClippingHighlights(const Page& page, const int o
   int rangeCount = 0;
   bool anyOffsetAnchored = false;
   const auto pageNum = static_cast<uint16_t>(section->currentPage);
-  for (const auto& clip : CLIPPINGS.getClippings()) {
+  const auto& clips = CLIPPINGS.getClippings();
+  for (size_t c = 0; c < clips.size(); ++c) {
+    const Clipping& clip = clips[c];
     if (clip.spineIndex != currentSpineIndex) continue;
     if (clip.foreignAnchor || clip.pageCount != section->pageCount) {
       anyOffsetAnchored = anyOffsetAnchored || clippingHasContentOffsets(clip);
@@ -2777,7 +3077,8 @@ void EpubReaderActivity::computeClippingHighlights(const Page& page, const int o
       break;
     }
     ranges[rangeCount++] = {clip.startPage == pageNum ? clip.startWordIndex : static_cast<uint16_t>(0),
-                            clip.endPage == pageNum ? clip.endWordIndex : static_cast<uint16_t>(UINT16_MAX), false};
+                            clip.endPage == pageNum ? clip.endWordIndex : static_cast<uint16_t>(UINT16_MAX), false,
+                            static_cast<uint8_t>(c)};
   }
   if (anyOffsetAnchored && rangeCount < MAX_RANGES) {
     rangeCount += anchorClippingsByOffset(page, pageNum, ranges.data() + rangeCount, MAX_RANGES - rangeCount);
@@ -2824,14 +3125,15 @@ void EpubReaderActivity::computeClippingHighlights(const Page& page, const int o
       if (wordWidth <= 0) continue;
 
       const uint16_t idx = wordIdx++;
-      const bool clipped = std::any_of(ranges.begin(), ranges.begin() + rangeCount, [idx, ordinal](const WordRange& r) {
+      const auto range = std::find_if(ranges.begin(), ranges.begin() + rangeCount, [idx, ordinal](const WordRange& r) {
         const uint16_t n = r.byVisibleOrdinal ? ordinal : idx;
         return n >= r.from && n <= r.to;
       });
-      if (!clipped) {
+      if (range == ranges.begin() + rangeCount) {
         extendLast = false;
         continue;
       }
+      const uint8_t clipIdx = range->clip;
 
       if (i + 1 < count && block.wordXpos(i + 1) > block.wordXpos(i)) {
         wordWidth = std::min(wordWidth, static_cast<int>(block.wordXpos(i + 1) - block.wordXpos(i)));
@@ -2843,9 +3145,10 @@ void EpubReaderActivity::computeClippingHighlights(const Page& page, const int o
       const int w = wordWidth - skipX;
       if (w <= 0) continue;
 
-      if (extendLast) {
-        // Consecutive clipped word on the same line: stretch the rect over the gap too, so the
-        // run reads as one continuous highlighter stroke.
+      if (extendLast && clipHighlightRects[clipHighlightRectCount - 1].clip == clipIdx) {
+        // Consecutive word of the same clipping on the same line: stretch the rect over the
+        // gap too, so the run reads as one continuous highlighter stroke. A neighbouring
+        // clipping starts its own rect, so a hold can tell the two apart.
         auto& rect = clipHighlightRects[clipHighlightRectCount - 1];
         rect.w = static_cast<int16_t>(x + w - rect.x);
         continue;
@@ -2854,9 +3157,9 @@ void EpubReaderActivity::computeClippingHighlights(const Page& page, const int o
         LOG_DBG("CLIP", "Highlight rect limit (%d) reached on page %u", MAX_CLIP_HIGHLIGHT_RECTS, pageNum);
         return;
       }
-      clipHighlightRects[clipHighlightRectCount++] = {static_cast<int16_t>(x),
-                                                      static_cast<int16_t>(orientedMarginTop + line.yPos + bandInset),
-                                                      static_cast<int16_t>(w), static_cast<int16_t>(bandHeight)};
+      clipHighlightRects[clipHighlightRectCount++] = {
+          static_cast<int16_t>(x), static_cast<int16_t>(orientedMarginTop + line.yPos + bandInset),
+          static_cast<int16_t>(w), static_cast<int16_t>(bandHeight), clipIdx};
       extendLast = true;
     }
   }
@@ -5148,6 +5451,10 @@ bool EpubReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION a
 
     case A::READER_ACTION_CREATE_CLIPPING:
       startClipSelection();
+      return false;
+
+    case A::READER_ACTION_DELETE_PAGE_CLIPPINGS:
+      deletePageClippings();
       return false;
 
     case A::READER_ACTION_FORCE_REFRESH: {

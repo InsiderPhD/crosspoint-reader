@@ -111,19 +111,11 @@ constexpr NamedEntity NAMED_ENTITIES[] = {
 };
 
 // Print sink fed the raw chapter XHTML by Epub::readItemContentsToStream.
-// Tracks the offset (in the requested unit) of <body> text content and runs KMP over the
-// normalised (ignored chars dropped, ASCII folded) UTF-8 stream.
-class OffsetMatcher final : public Print {
+// Walks the <body> text content (entities decoded, CRLF normalised the way XML
+// does) and hands each code point to onText(), flagging whether CrossPoint's page
+// parser would count it (text inside head/style/script/title/rp is not visible).
+class BodyTextScanner : public Print {
  public:
-  OffsetMatcher(const uint8_t* pattern, const uint16_t* failure, uint32_t* startRing, const size_t patternLen,
-                const size_t expectedRawByte, const Unit unit)
-      : pattern(pattern),
-        failure(failure),
-        startRing(startRing),
-        m(patternLen),
-        expectedRawByte(expectedRawByte),
-        unit(unit) {}
-
   size_t write(const uint8_t b) override {
     consume(b);
     ++rawByte;
@@ -135,9 +127,11 @@ class OffsetMatcher final : public Print {
     return size;
   }
 
-  bool found() const { return hasMatch; }
-  uint32_t start() const { return bestStart; }
-  uint32_t end() const { return bestEnd; }
+ protected:
+  virtual void onText(uint32_t cp, bool visible) = 0;
+  // Stop consuming: the rest of the chapter is irrelevant.
+  void stop() { mode = Mode::Done; }
+  size_t rawBytesSeen() const { return rawByte; }
 
  private:
   enum class Mode : uint8_t { Text, Tag, Comment, Entity, Done };
@@ -209,7 +203,7 @@ class OffsetMatcher final : public Print {
         inBody = true;
       } else if (tagLen == 5 && memcmp(tagName, "/body", 5) == 0) {
         mode = Mode::Done;
-      } else if (unit == Unit::Codepoint && inBody) {
+      } else if (inBody) {
         // CrossPoint's page parser does not count text inside these.
         const bool closing = tagLen > 0 && tagName[0] == '/';
         if (isNonVisibleTag(closing ? tagName + 1 : tagName, closing ? tagLen - 1 : tagLen)) {
@@ -271,7 +265,47 @@ class OffsetMatcher final : public Print {
     } else if (cp == '\n' && afterCr) {
       return;
     }
-    if (unit == Unit::Codepoint && nonVisibleDepth > 0) return;
+    onText(cp, nonVisibleDepth == 0);
+  }
+
+  Mode mode = Mode::Text;
+  bool inBody = false;
+  uint8_t nonVisibleDepth = 0;
+  uint8_t lastTagChar = 0;  // previous byte inside the current tag, to spot "/>"
+
+  Utf8Decoder decoder;
+  char tagName[8] = {};
+  size_t tagLen = 0;
+  bool tagNameDone = false;
+  uint8_t tagQuote = 0;
+  uint8_t dashes = 0;
+  char entity[10] = {};
+  uint8_t entityLen = 0;
+
+  size_t rawByte = 0;
+  bool prevCr = false;
+};
+
+// Tracks the offset (in the requested unit) of <body> text content and runs KMP over the
+// normalised (ignored chars dropped, ASCII folded) UTF-8 stream.
+class OffsetMatcher final : public BodyTextScanner {
+ public:
+  OffsetMatcher(const uint8_t* pattern, const uint16_t* failure, uint32_t* startRing, const size_t patternLen,
+                const size_t expectedRawByte, const Unit unit)
+      : pattern(pattern),
+        failure(failure),
+        startRing(startRing),
+        m(patternLen),
+        expectedRawByte(expectedRawByte),
+        unit(unit) {}
+
+  bool found() const { return hasMatch; }
+  uint32_t start() const { return bestStart; }
+  uint32_t end() const { return bestEnd; }
+
+ protected:
+  void onText(uint32_t cp, const bool visible) override {
+    if (unit == Unit::Codepoint && !visible) return;
     const uint32_t cpStart = textPos;
     textPos += (unit == Unit::Utf16 && cp >= 0x10000) ? 2 : 1;
     if (isIgnored(cp)) return;
@@ -281,6 +315,7 @@ class OffsetMatcher final : public Print {
     for (size_t i = 0; i < n; ++i) feedKmp(bytes[i], cpStart);
   }
 
+ private:
   void feedKmp(const uint8_t b, const uint32_t cpStart) {
     startRing[normPos % m] = cpStart;
     ++normPos;
@@ -290,6 +325,7 @@ class OffsetMatcher final : public Print {
 
     // Full match ending on this byte. textPos is already past its code point.
     const uint32_t matchStart = startRing[(normPos - m) % m];
+    const size_t rawByte = rawBytesSeen();
     const size_t distance = rawByte > expectedRawByte ? rawByte - expectedRawByte : expectedRawByte - rawByte;
     if (!hasMatch || distance < bestDistance) {
       hasMatch = true;
@@ -307,23 +343,7 @@ class OffsetMatcher final : public Print {
   const size_t expectedRawByte;
   const Unit unit;
 
-  Mode mode = Mode::Text;
-  bool inBody = false;
-  uint8_t nonVisibleDepth = 0;  // Unit::Codepoint only
-  uint8_t lastTagChar = 0;      // previous byte inside the current tag, to spot "/>"
-
-  Utf8Decoder decoder;
-  char tagName[8] = {};
-  size_t tagLen = 0;
-  bool tagNameDone = false;
-  uint8_t tagQuote = 0;
-  uint8_t dashes = 0;
-  char entity[10] = {};
-  uint8_t entityLen = 0;
-
-  size_t rawByte = 0;
   uint32_t textPos = 0;  // offset of the next body text character, in `unit`s
-  bool prevCr = false;
   size_t normPos = 0;
   size_t q = 0;
 
@@ -331,6 +351,59 @@ class OffsetMatcher final : public Print {
   size_t bestDistance = 0;
   uint32_t bestStart = 0;
   uint32_t bestEnd = 0;
+};
+
+// Maps a BookFusion anchor (UTF-16 units into the body text, end exclusive) onto
+// CrossPoint's visible-codepoint offsets by counting both units over one pass.
+// An offset that lands inside collapsed whitespace or hidden text snaps to the
+// next visible code point, which is what an exclusive end wants and harmless
+// for a start: the reader places words by their midpoints.
+class OffsetConverter final : public BodyTextScanner {
+ public:
+  OffsetConverter(const uint32_t utf16Start, const uint32_t utf16End) : utf16Start(utf16Start), utf16End(utf16End) {}
+
+  // Call once the whole chapter has been fed: an end at the very end of the
+  // body text is only reached here.
+  void finish() {
+    if (!haveStart && utf16Pos >= utf16Start) {
+      cpStart = visiblePos;
+      haveStart = true;
+    }
+    if (!haveEnd && utf16Pos >= utf16End) {
+      cpEnd = visiblePos;
+      haveEnd = true;
+    }
+  }
+
+  bool found() const { return haveStart && haveEnd && cpEnd > cpStart; }
+  uint32_t start() const { return cpStart; }
+  uint32_t end() const { return cpEnd; }
+
+ protected:
+  void onText(const uint32_t cp, const bool visible) override {
+    if (!haveStart && utf16Pos >= utf16Start) {
+      cpStart = visiblePos;
+      haveStart = true;
+    }
+    if (!haveEnd && utf16Pos >= utf16End) {
+      cpEnd = visiblePos;
+      haveEnd = true;
+      stop();
+      return;
+    }
+    utf16Pos += cp >= 0x10000 ? 2 : 1;
+    if (visible) ++visiblePos;
+  }
+
+ private:
+  const uint32_t utf16Start;
+  const uint32_t utf16End;
+  uint32_t utf16Pos = 0;
+  uint32_t visiblePos = 0;
+  bool haveStart = false;
+  bool haveEnd = false;
+  uint32_t cpStart = 0;
+  uint32_t cpEnd = 0;
 };
 
 }  // namespace
@@ -394,6 +467,33 @@ Result find(const Epub& epub, const int spineIndex, const std::string& clipText,
   outStart = matcher.start();
   outEnd = matcher.end();
   LOG_DBG("HLO", "Spine %d: offsets %lu-%lu", spineIndex, static_cast<unsigned long>(outStart),
+          static_cast<unsigned long>(outEnd));
+  return Result::Found;
+}
+
+Result convertUtf16ToCodepoint(const Epub& epub, const int spineIndex, const uint32_t utf16Start,
+                               const uint32_t utf16End, uint32_t& outStart, uint32_t& outEnd) {
+  if (utf16End <= utf16Start) return Result::NotFound;
+  const std::string href = epub.getSpineItem(spineIndex).href;
+  if (href.empty()) {
+    LOG_ERR("HLO", "No spine item %d", spineIndex);
+    return Result::Error;
+  }
+  OffsetConverter converter(utf16Start, utf16End);
+  if (!epub.readItemContentsToStream(href, converter, 1024)) {
+    LOG_ERR("HLO", "Failed to read %s", href.c_str());
+    return Result::Error;
+  }
+  converter.finish();
+  if (!converter.found()) {
+    LOG_INF("HLO", "UTF-16 range %lu-%lu is past the body text of spine %d", static_cast<unsigned long>(utf16Start),
+            static_cast<unsigned long>(utf16End), spineIndex);
+    return Result::NotFound;
+  }
+  outStart = converter.start();
+  outEnd = converter.end();
+  LOG_DBG("HLO", "Spine %d: UTF-16 %lu-%lu -> codepoints %lu-%lu", spineIndex, static_cast<unsigned long>(utf16Start),
+          static_cast<unsigned long>(utf16End), static_cast<unsigned long>(outStart),
           static_cast<unsigned long>(outEnd));
   return Result::Found;
 }

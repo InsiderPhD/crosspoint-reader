@@ -256,6 +256,7 @@ class EpubReaderActivity final : public Activity {
   // and grayscale passes; a fixed member array so the render path never allocates.
   struct ClipHighlightRect {
     int16_t x, y, w, h;
+    uint8_t clip;  // index into CLIPPINGS of the clipping drawn here
   };
   static constexpr int MAX_CLIP_HIGHLIGHT_RECTS = 48;
   std::array<ClipHighlightRect, MAX_CLIP_HIGHLIGHT_RECTS> clipHighlightRects{};
@@ -266,6 +267,7 @@ class EpubReaderActivity final : public Activity {
   struct ClipWordRange {
     uint16_t from, to;
     bool byVisibleOrdinal;
+    uint8_t clip;  // index into CLIPPINGS
   };
   void computeClippingHighlights(const Page& page, int orientedMarginLeft, int orientedMarginTop);
   // Places the clippings of this chapter whose page/word anchors belong to another layout by
@@ -393,17 +395,16 @@ class EpubReaderActivity final : public Activity {
   // liveContact the caller still owns the contact and must suppress it.
   // selectMode: Hold Action = Select Text -- handles plus a Look Up / Clip
   // toolbar, so the result may be either a lookup or a clipping.
-  // tapEntry (with forLookup): Hold Action = Look Up & Highlight's tap. Looks up the word under the
-  // point (not the nearest one) with no selector; returns false without
-  // repainting when the point misses the text, so the caller can hand the tap
-  // to the tap zones.
   // dragEntry (with liveContact): Look Up & Highlight's drag. Like a hold's
   // live contact, but only when the point is ON a word (not the nearest one),
   // and the overlay cancels rather than waits if the drag never reached a
   // second word. False when the point misses the text: the contact stays a
   // swipe.
+  // clipOnDrag (with forLookup and liveContact): Look Up & Highlight's hold.
+  // Lifting on the held word looks it up; a drag across other words saves
+  // them as a clipping instead (ClipSelectionActivity::setClipOnDrag).
   bool startClipSelection(int anchorX = -1, int anchorY = -1, bool forLookup = false, bool liveContact = false,
-                          bool selectMode = false, bool tapEntry = false, bool dragEntry = false);
+                          bool selectMode = false, bool dragEntry = false, bool clipOnDrag = false);
 #if FREEINK_CAP_TOUCH
   // Hold Action = Look Up & Highlight: a contact that lands on a word and moves
   // a swipe's distance becomes a clip drag (start word -> finger, lift saves)
@@ -413,7 +414,17 @@ class EpubReaderActivity final : public Activity {
   // suppressed; list Look Up / Clip / Select Text and open the chosen mode on
   // the word under that point.
   void askHoldAction(int holdX, int holdY);
+  // The clipping highlighted under (x, y) on the page as last drawn: its index
+  // into CLIPPINGS, or -1 when the point is not on a highlighted word.
+  int clippingAtPoint(int x, int y) const;
 #endif
+  // A hold on a highlighted word: ask, then delete that clipping. Its BookFusion
+  // highlight and crosspoint-sync copy go on the next sync (ClippingStore journals).
+  void confirmDeleteClippingAt(size_t index);
+  // READER_ACTION_DELETE_PAGE_CLIPPINGS: ask, then delete every clipping
+  // highlighted on the page as last drawn (one at a time goes through
+  // confirmDeleteClippingAt). Says so when the page has none.
+  void deletePageClippings();
   // Stores a finished selection as a clipping and shows the saved/failed popup.
   void saveClipping(const ClippingResult& clip, const std::string& bookTitle, const std::string& author,
                     const std::string& chapterTitle);

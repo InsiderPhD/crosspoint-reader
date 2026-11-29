@@ -893,6 +893,14 @@ server: back-to-back 65-byte NUL-padded records. A torn trailing record is trimm
 next open; the file is removed once the server has acknowledged every entry. An untagged
 file's journal (`epub_<hash>.bin.deleted`) is renamed along with it when it migrates.
 
+### BookFusion deletion journal: `kp_epub_<hash>.bin.bfdeleted`
+
+BookFusion highlight ids (raw little-endian `uint32`, back-to-back) of pushed or pulled clips
+deleted on this device, waiting for the next BookFusion sync to `DELETE` the highlight so a
+pull does not bring the clip back. A torn trailing record is ignored; the file is removed
+once every entry has been deleted on BookFusion (a 404 counts). Moved and removed together
+with the `.deleted` journal.
+
 ## Sleep themes: `/sleep-themes/<name>/`
 
 Written by the browser compiler on the web UI's Sleep Themes page

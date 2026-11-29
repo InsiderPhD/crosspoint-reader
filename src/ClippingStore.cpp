@@ -55,6 +55,9 @@ constexpr size_t STORE_PREFIX_LEN = sizeof(STORE_PREFIX) - 1;
 // Ids of synced clips deleted on this device, queued until the server has been
 // told. Fixed-size records, so a torn append is detectable and trimmed.
 std::string deletionJournalPath(const std::string& storePath) { return storePath + ".deleted"; }
+// BookFusion highlight ids of pushed clips deleted here, as raw uint32 records,
+// until the next sync has deleted the highlights on BookFusion as well.
+std::string bookFusionDeletionJournalPath(const std::string& storePath) { return storePath + ".bfdeleted"; }
 
 bool trimDeletionJournalTail(FsFile& journal) {
   const size_t size = journal.size();
@@ -67,13 +70,22 @@ bool trimDeletionJournalTail(FsFile& journal) {
   return true;
 }
 
-void moveDeletionJournal(const std::string& oldStorePath, const std::string& newStorePath) {
-  const std::string from = deletionJournalPath(oldStorePath);
+void moveOneJournal(const std::string& from, const std::string& to) {
   if (!Storage.exists(from.c_str())) return;
-  const std::string to = deletionJournalPath(newStorePath);
   if (Storage.exists(to.c_str())) Storage.remove(to.c_str());
   if (!Storage.rename(from.c_str(), to.c_str())) {
     LOG_ERR("CLIP", "Failed to move clipping deletion journal: %s", from.c_str());
+  }
+}
+
+void moveDeletionJournal(const std::string& oldStorePath, const std::string& newStorePath) {
+  moveOneJournal(deletionJournalPath(oldStorePath), deletionJournalPath(newStorePath));
+  moveOneJournal(bookFusionDeletionJournalPath(oldStorePath), bookFusionDeletionJournalPath(newStorePath));
+}
+
+void removeJournals(const std::string& storePath) {
+  for (const std::string& journal : {deletionJournalPath(storePath), bookFusionDeletionJournalPath(storePath)}) {
+    if (Storage.exists(journal.c_str())) Storage.remove(journal.c_str());
   }
 }
 
@@ -416,7 +428,7 @@ ClippingStore::AddResult ClippingStore::addClipping(const uint16_t spineIndex, c
   return AddResult::Added;
 }
 
-bool ClippingStore::removeClippingAt(const size_t index) {
+bool ClippingStore::removeClippingAt(const size_t index, const bool queueBookFusionDelete) {
   if (!loaded || index >= clippings.size()) return false;
   // A clip the server knows about must be tombstoned there too, so queue its id
   // before dropping it. If the journal write fails, nothing is removed.
@@ -435,6 +447,20 @@ bool ClippingStore::removeClippingAt(const size_t index) {
     }
     journal.flush();
     journal.close();
+  }
+  // Its BookFusion highlight goes at the next sync; without this a pull would
+  // bring the clip straight back. Best effort: a failed append only leaves the
+  // highlight on BookFusion.
+  if (queueBookFusionDelete && clippings[index].bookFusionId != 0) {
+    FsFile journal = Storage.open(bookFusionDeletionJournalPath(storeFilePath).c_str(), O_WRONLY | O_CREAT | O_APPEND);
+    if (!journal || journal.write(reinterpret_cast<const uint8_t*>(&clippings[index].bookFusionId), sizeof(uint32_t)) !=
+                        sizeof(uint32_t)) {
+      LOG_ERR("CLIP", "Failed to queue BookFusion highlight deletion");
+    }
+    if (journal) {
+      journal.flush();
+      journal.close();
+    }
   }
   Clipping clipping = std::move(clippings[index]);
   clippings.erase(clippings.begin() + index);
@@ -551,6 +577,63 @@ bool ClippingStore::finishDeletions() {
   return false;
 }
 
+bool ClippingStore::addBookFusionHighlight(Clipping&& clipping) {
+  if (!loaded || clipping.bookFusionId == 0 || hasBookFusionId(clipping.bookFusionId)) return false;
+  if (clippings.size() >= CLIPPING_MAX_PER_BOOK) {
+    LOG_ERR("CLIP", "BookFusion highlight %lu skipped: local limit (%u) reached",
+            static_cast<unsigned long>(clipping.bookFusionId), CLIPPING_MAX_PER_BOOK);
+    return false;
+  }
+  if (clipping.text.size() > CLIPPING_TEXT_MAX) clipping.text.resize(CLIPPING_TEXT_MAX);
+  clippings.push_back(std::move(clipping));
+  dirty = true;
+  return true;
+}
+
+bool ClippingStore::hasBookFusionId(const uint32_t id) const {
+  return id != 0 && std::any_of(clippings.begin(), clippings.end(),
+                                [id](const Clipping& clipping) { return clipping.bookFusionId == id; });
+}
+
+bool ClippingStore::nextBookFusionDeletion(uint32_t& offset, uint32_t& id) const {
+  id = 0;
+  const std::string path = bookFusionDeletionJournalPath(storeFilePath);
+  if (!Storage.exists(path.c_str())) return true;
+  FsFile journal = Storage.open(path.c_str(), O_RDONLY);
+  if (!journal) return false;
+  // Whole records only; a torn tail is ignored.
+  const uint32_t size =
+      static_cast<uint32_t>(journal.size()) - static_cast<uint32_t>(journal.size()) % sizeof(uint32_t);
+  if (offset % sizeof(uint32_t) != 0 || !journal.seek(offset)) {
+    LOG_ERR("CLIP", "Invalid BookFusion deletion journal");
+    journal.close();
+    return false;
+  }
+  while (offset < size) {
+    uint32_t next = 0;
+    if (journal.read(reinterpret_cast<uint8_t*>(&next), sizeof(next)) != static_cast<int>(sizeof(next))) {
+      LOG_ERR("CLIP", "Failed to read BookFusion deletion");
+      journal.close();
+      return false;
+    }
+    offset += sizeof(next);
+    // Skip an id that is live again (the highlight was pulled back before the deletion went up).
+    if (next != 0 && !hasBookFusionId(next)) {
+      id = next;
+      break;
+    }
+  }
+  journal.close();
+  return true;
+}
+
+bool ClippingStore::finishBookFusionDeletions() {
+  const std::string path = bookFusionDeletionJournalPath(storeFilePath);
+  if (!Storage.exists(path.c_str()) || Storage.remove(path.c_str())) return true;
+  LOG_ERR("CLIP", "Failed to clear acknowledged BookFusion highlight deletions");
+  return false;
+}
+
 bool ClippingStore::applyRemote(const Clipping& remote, const bool deleted) {
   if (!loaded) return false;
   const auto it = std::find_if(clippings.begin(), clippings.end(),
@@ -635,10 +718,7 @@ void ClippingStore::clearAll() {
   if (Storage.exists(storeFilePath.c_str())) {
     Storage.remove(storeFilePath.c_str());
   }
-  const std::string journal = deletionJournalPath(storeFilePath);
-  if (Storage.exists(journal.c_str())) {
-    Storage.remove(journal.c_str());
-  }
+  removeJournals(storeFilePath);
   const std::string legacyPath = legacyPathForStore(storeFilePath);
   if (legacyPath.empty() || !Storage.exists(legacyPath.c_str())) return;
   if (removeLegacyOnSave) {
@@ -812,17 +892,13 @@ void ClippingStore::deleteForFilePath(const std::string& filePath, const std::st
   if (Storage.exists(path.c_str())) {
     Storage.remove(path.c_str());
   }
-  const std::string journal = deletionJournalPath(path);
-  if (Storage.exists(journal.c_str())) {
-    Storage.remove(journal.c_str());
-  }
+  removeJournals(path);
   // An untagged file goes too, but only when it is provably ours.
   const std::string legacyPath = legacyStoreFilePathForBook(filePath, bookType);
   StoreHeader header;
   if (Storage.exists(legacyPath.c_str()) && readStoreHeader(legacyPath, header) && isOwned(header.origin)) {
     Storage.remove(legacyPath.c_str());
-    const std::string legacyJournal = deletionJournalPath(legacyPath);
-    if (Storage.exists(legacyJournal.c_str())) Storage.remove(legacyJournal.c_str());
+    removeJournals(legacyPath);
   }
 }
 
