@@ -4696,7 +4696,6 @@ void EpubReaderActivity::renderStatusBar() const {
   // portrait (the widgets draw in portrait coords). In landscape/inverted the hints
   // overlay the edge (read sideways) and no space is reserved.
   const bool hintsActive = SETTINGS.showButtonHints != CPS::BUTTON_HINTS_OFF;
-  const bool hintsReserved = hintsActive && SETTINGS.orientation == CPS::PORTRAIT;
 
   // Record what the Bluetooth icon now shows, so the idle loop only redraws for a
   // connect the page doesn't already reflect.
@@ -4784,8 +4783,16 @@ void EpubReaderActivity::renderStatusBar() const {
     }
   }
 
-  // When space is reserved for the hint bar, lift the status bar above it.
+#if FREEINK_CAP_TOUCH
+  // Touch boards draw no front hint bar and reserve no strip for one
+  // (computeOrientedMargins, renderButtonHints), so the status bar stays on
+  // the bottom edge; lifting it would float it over empty space.
+  const int statusPaddingBottom = 0;
+#else
+  // When space is reserved for the front hint bar (portrait), lift the status bar above it.
+  const bool hintsReserved = hintsActive && SETTINGS.orientation == CPS::PORTRAIT;
   const int statusPaddingBottom = hintsReserved ? UITheme::getInstance().getMetrics().buttonHintsHeight : 0;
+#endif
   const bool pageBookmarked = isCurrentPageBookmarked();
   GUI.drawStatusBar(renderer, bookProgress, currentPage, pageCount, bookTitle, chapterTitle, chapterTimeLeftSeconds,
                     bookTimeLeftSeconds, pageBookmarked, statusPaddingBottom, textYOffset, centerOverride);
