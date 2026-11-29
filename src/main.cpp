@@ -1522,7 +1522,8 @@ void loop() {
   }
 #endif
 
-  halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
+  halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity(),
+                       SETTINGS.tiltSensitivity);
 
   // X3: make sure the BQ27220 fuel gauge holds the cell's real capacity (it
   // reverts to TI's 3000 mAh default when it loses power). One short step per

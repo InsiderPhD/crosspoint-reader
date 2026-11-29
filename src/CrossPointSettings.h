@@ -191,6 +191,9 @@ class CrossPointSettings {
   //   LOOKUP_HIGHLIGHT  a TAP on a word looks it up; a hold works as HIGHLIGHT.
   //               Taps off the text (margins, blank space, images) and every tap
   //               while no dictionary is set still use the tap zones.
+  //   ASK         hold a word, lift, and a small list asks: Look Up (when a
+  //               dictionary is set), Clip, or Select Text (the toolbar). The
+  //               pick then opens as the matching mode would (CrossInk a3ec3f4582).
   // Outside SHORTCUT the readerHold* values are ignored but kept as stored.
   // Persisted: append only, never renumber.
   enum READER_HOLD_MODE {
@@ -199,6 +202,7 @@ class CrossPointSettings {
     READER_HOLD_HIGHLIGHT = 2,
     READER_HOLD_SELECT = 3,
     READER_HOLD_LOOKUP_HIGHLIGHT = 4,
+    READER_HOLD_ASK = 5,
     READER_HOLD_MODE_COUNT
   };
 
@@ -355,6 +359,14 @@ class CrossPointSettings {
   };
 
   enum TILT_PAGE_TURN { TILT_OFF = 0, TILT_NORMAL = 1, TILT_NVERTED = 2, TILT_PAGE_TURN_COUNT };
+  // Same numbering as CrossInk's tiltSensitivity and the HAL's
+  // CrossPointTiltSensitivity, so the value is passed straight through.
+  enum TILT_SENSITIVITY {
+    TILT_SENSITIVITY_LOW = 0,
+    TILT_SENSITIVITY_NORMAL = 1,
+    TILT_SENSITIVITY_HIGH = 2,
+    TILT_SENSITIVITY_COUNT
+  };
 
   // Silent progress push while reading (BookFusion or KOReader). Percent modes
   // fire once the book progress has advanced that many percentage points since
@@ -664,6 +676,10 @@ class CrossPointSettings {
   // Text rendering settings
   uint8_t extraParagraphSpacing = 1;
   uint8_t textAntiAliasing = 1;
+  // Text Darkness (textDarkness::NORMAL / DARK / DARKER in lib/GfxRenderer):
+  // render-time remap of anti-aliased edge tones, no effect on layout or the
+  // caches. Same key and numbering as CrossInk's.
+  uint8_t textDarkness = 0;
   // Picco SE0400NQW47: book pages through the panel's 16-level path (TrueType
   // fonts keep 16 coverage levels). Present on every build so settings.json
   // round-trips; only the Picco lists it.
@@ -877,6 +893,9 @@ class CrossPointSettings {
   // Tilt "Next Page Only": either tilt direction advances, so the device can be
   // flicked one way without paging back by accident. Same key as CrossInk's.
   uint8_t tiltNextPageOnly = 0;
+  // How hard a flick must be to turn a page (TILT_SENSITIVITY); Normal keeps
+  // the board's original threshold. Same key and numbering as CrossInk's.
+  uint8_t tiltSensitivity = TILT_SENSITIVITY_NORMAL;
   // Page-turn gestures paused by READER_ACTION_TOGGLE_PAGE_TURN_GESTURES: on the
   // reading page, tap zones bound to Next/Previous Page and the vertical
   // (page-turn) swipes do nothing. Menus, the Back swipe, holds, the home key

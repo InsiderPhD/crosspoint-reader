@@ -18,6 +18,7 @@ struct Frame;
 }
 
 #include "Gray16Planes.h"
+#include "TextDarkness.h"
 
 // Color representation: uint8_t mapped to 4x4 Bayer matrix dithering levels
 // 0 = transparent, 1-16 = gray levels (white to black)
@@ -51,6 +52,10 @@ class GfxRenderer {
 
   HalDisplay& display;
   RenderMode renderMode;
+  // Text Darkness level (textDarkness::NORMAL/DARK/DARKER) the gray passes remap
+  // 2-bit glyph coverage with. Set only through TextDarknessScope, by the
+  // readers, so menus and every other screen draw their text as converted.
+  uint8_t textDarkness = 0;
   // True only between a successful displayGrayscaleBase(Absolute) and the
   // displayGrayBuffer() that commits it. Mutable because the whole render path
   // is const, like the strip-target state below.
@@ -430,6 +435,24 @@ class GfxRenderer {
   // current orientation, as drawPixel() maps it.
   void logicalToPanel(int x, int y, int* panelX, int* panelY) const;
   RenderMode getRenderMode() const { return renderMode; }
+  uint8_t getTextDarkness() const { return textDarkness; }
+
+  // Scopes Text Darkness to one reader paint, grayscale replays included, and
+  // restores the previous level on every return path. Stack object, no heap.
+  class TextDarknessScope {
+   public:
+    TextDarknessScope(GfxRenderer& renderer, const uint8_t level)
+        : renderer_(renderer), previous_(renderer.textDarkness) {
+      renderer_.textDarkness = level < textDarkness::COUNT ? level : textDarkness::NORMAL;
+    }
+    ~TextDarknessScope() { renderer_.textDarkness = previous_; }
+    TextDarknessScope(const TextDarknessScope&) = delete;
+    TextDarknessScope& operator=(const TextDarknessScope&) = delete;
+
+   private:
+    GfxRenderer& renderer_;
+    uint8_t previous_;
+  };
 
   // What the panel can do for `mode`. fadingFix forces a synchronous base, so
   // it is folded in here rather than at each call site.

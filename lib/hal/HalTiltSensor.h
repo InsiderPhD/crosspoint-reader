@@ -14,6 +14,11 @@ namespace CrossPointTiltPageTurn {
 enum Value : uint8_t { TILT_OFF = 0, TILT_NORMAL = 1, TILT_INVERTED = 2 };
 }
 
+// Mirrors CrossPointSettings::TILT_SENSITIVITY (and CrossInk's tiltSensitivity).
+namespace CrossPointTiltSensitivity {
+enum Value : uint8_t { LOW = 0, NORMAL = 1, HIGH = 2 };
+}
+
 class HalTiltSensor;
 extern HalTiltSensor halTiltSensor;  // Singleton
 
@@ -32,7 +37,13 @@ class HalTiltSensor {
   unsigned long _wakeMs = 0;       // Timestamp of last wake() for stabilization
 
   // Tuning constants
-  static constexpr float RATE_THRESHOLD_DPS = 270.0f;      // Deg/sec speed to trigger flick
+  static constexpr float RATE_THRESHOLD_DPS = 270.0f;  // Deg/sec speed to trigger flick (Normal)
+  // Flick threshold per CrossPointTiltSensitivity, indexed by the setting value.
+  // Normal keeps the board calibration; Low (x1.15) stays under the gyro's full
+  // scale, High (x0.75) accepts gentler flicks. Rearm and cooldown are unchanged.
+  // Compile-time so the 20 Hz poll never multiplies in soft float on the C3.
+  static constexpr float RATE_THRESHOLDS_DPS[3] = {RATE_THRESHOLD_DPS * 1.15f, RATE_THRESHOLD_DPS,
+                                                   RATE_THRESHOLD_DPS * 0.75f};
   static constexpr float NEUTRAL_RATE_DPS = 50.0f;         // Must stop moving below this rate before next trigger
   static constexpr unsigned long COOLDOWN_MS = 600;        // Minimum ms between triggers
   static constexpr unsigned long POLL_INTERVAL_MS = 50;    // 20 Hz polling
@@ -80,8 +91,10 @@ class HalTiltSensor {
   // True if the QMI8658 IMU is present on this device
   bool isAvailable() const { return _available; }
 
-  // Poll the accelerometer and update tilt gesture state.
-  void update(const uint8_t mode, const uint8_t orientation, const bool inReader);
+  // Poll the accelerometer and update tilt gesture state. `sensitivity` is a
+  // CrossPointTiltSensitivity value; anything out of range reads as Normal.
+  void update(const uint8_t mode, const uint8_t orientation, const bool inReader,
+              const uint8_t sensitivity = CrossPointTiltSensitivity::NORMAL);
 
   // Returns true once per tilt-forward gesture (next page direction).
   // Consumed on read — subsequent calls return false until next gesture.

@@ -46,7 +46,9 @@ class DictionaryLookup {
   // A phrase that is not a headword falls back to its leading words, longest
   // first ("gave up the" -> "gave up" -> "gave"), so a selection that runs one
   // word past a phrasal entry still lands on it and the worst case is the plain
-  // first-word lookup. Outcome::headword says which form matched.
+  // first-word lookup. Outcome::headword says which form matched. A word the
+  // chosen dictionary does not have is then tried in every other installed,
+  // already-indexed dictionary before "Not found" is reported.
   //
   // Borrows the framebuffer as the inflate window for the duration (see
   // InflateScratchLease): a .dict.dz entry needs 32KB CONTIGUOUS, which is the
@@ -62,6 +64,14 @@ class DictionaryLookup {
   Outcome run(GfxRenderer& renderer, const char* word);
 
  private:
+  // The word, then its leading words, in one dictionary. True on a hit; on a
+  // miss `result` says whether it was a genuine NotFound or a failure.
+  static bool lookupWithLeadingWords(Dictionary& dictionary, const char* word, Outcome& out,
+                                     Dictionary::LookupResult& result);
+  // Same search in every other installed dictionary that already has its
+  // sidecars. Unindexed ones are skipped, never built here.
+  bool lookupInOtherDictionaries(const char* word, Outcome& out);
+
   Dictionary dict;
   bool openAttempted = false;
   bool openOk = false;
