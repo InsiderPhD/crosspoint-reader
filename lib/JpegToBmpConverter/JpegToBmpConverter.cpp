@@ -5,7 +5,9 @@
 #include <HalStorage.h>
 #include <JPEGDEC.h>
 #include <Logging.h>
+#include <Memory.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -241,6 +243,9 @@ struct BmpConvertCtx {
   // Accumulates one MCU row (up to MAX_MCU_HEIGHT source rows × srcWidth pixels)
   // Filled column-by-column as JPEGDEC callbacks arrive for the same MCU row
   uint8_t* mcuBuf;
+  // Optional second output fed the same source rows (two thumbnail sizes from
+  // one decode). Owns its own scaling/dither state, never the MCU buffer.
+  BmpConvertCtx* second;
 
   // Y-axis area averaging accumulators (needsScaling only)
   int currentOutY;
@@ -463,6 +468,45 @@ static void finishSmoothUpscale(BmpConvertCtx* ctx) {
   }
 }
 
+// One complete source row into one output: smoothing, 1:1, or area averaging
+// with the Y-boundary flush. Shared by the primary and the optional second output.
+static void processSourceRow(BmpConvertCtx* ctx, const uint8_t* srcRow, const int y) {
+  if (ctx->smoothUpscale) {
+    processSmoothSourceRow(ctx, srcRow, y);
+  } else if (!ctx->needsScaling) {
+    // 1:1 — outWidth == srcWidth, write directly
+    writeOutputRow(ctx, srcRow, y);
+  } else {
+    // Fixed-point area averaging on X axis
+    for (int outX = 0; outX < ctx->outWidth; outX++) {
+      const int srcXStart = (static_cast<uint32_t>(outX) * ctx->scaleX_fp) >> 16;
+      const int srcXEnd = (static_cast<uint32_t>(outX + 1) * ctx->scaleX_fp) >> 16;
+      int sum = 0;
+      int count = 0;
+      for (int srcX = srcXStart; srcX < srcXEnd && srcX < ctx->srcWidth; srcX++) {
+        sum += srcRow[srcX];
+        count++;
+      }
+      if (count == 0 && srcXStart < ctx->srcWidth) {
+        sum = srcRow[srcXStart];
+        count = 1;
+      }
+      ctx->rowAccum[outX] += sum;
+      ctx->rowCount[outX] += count;
+    }
+
+    // Flush output row(s) whose Y boundary we've crossed
+    const uint32_t srcY_fp = static_cast<uint32_t>(y + 1) << 16;
+    while (srcY_fp >= ctx->nextOutY_srcStart && ctx->currentOutY < ctx->outHeight) {
+      flushScaledRow(ctx);
+      ctx->nextOutY_srcStart = static_cast<uint32_t>(ctx->currentOutY + 1) * ctx->scaleY_fp;
+      if (srcY_fp >= ctx->nextOutY_srcStart) continue;
+      memset(ctx->rowAccum, 0, ctx->outWidth * sizeof(uint32_t));
+      memset(ctx->rowCount, 0, ctx->outWidth * sizeof(uint32_t));
+    }
+  }
+}
+
 // JPEGDEC draw callback — receives one MCU-width × MCU-height block at a time,
 // in left-to-right, top-to-bottom order (baseline JPEG).
 // Accumulates columns into mcuBuf; once the last column arrives (completing the MCU
@@ -501,44 +545,170 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
 
   for (int y = blockY; y < endRow && y < ctx->srcHeight; y++) {
     const uint8_t* srcRow = ctx->mcuBuf + (y - blockY) * ctx->srcWidth;
+    processSourceRow(ctx, srcRow, y);
+    if (ctx->second) processSourceRow(ctx->second, srcRow, y);
+  }
 
-    if (ctx->smoothUpscale) {
-      processSmoothSourceRow(ctx, srcRow, y);
-    } else if (!ctx->needsScaling) {
-      // 1:1 — outWidth == srcWidth, write directly
-      writeOutputRow(ctx, srcRow, y);
+  return !ctx->error && (!ctx->second || !ctx->second->error);
+}
+
+// Per-output geometry, BMP header, row buffer, scaling state and ditherer.
+// Source geometry and the tone table are shared with every output of one
+// decode; the MCU row buffer stays with the primary context.
+static bool setupOutput(BmpConvertCtx& ctx, Print& out, const int targetWidth, const int targetHeight,
+                        const int srcWidth, const int srcHeight, const bool oneBit, const bool crop,
+                        const bool eightBit, const bool progressive, const uint8_t* toneLut) {
+  // Calculate output dimensions (pre-scale to fit display exactly)
+  int outWidth = srcWidth;
+  int outHeight = srcHeight;
+  uint32_t scaleX_fp = 65536;  // 1.0 in 16.16 fixed point
+  uint32_t scaleY_fp = 65536;
+  bool needsScaling = false;
+
+  if (targetWidth > 0 && targetHeight > 0 && (srcWidth != targetWidth || srcHeight != targetHeight)) {
+    const float scaleToFitWidth = static_cast<float>(targetWidth) / srcWidth;
+    const float scaleToFitHeight = static_cast<float>(targetHeight) / srcHeight;
+    float scale = 1.0f;
+    if (crop) {
+      scale = (scaleToFitWidth > scaleToFitHeight) ? scaleToFitWidth : scaleToFitHeight;
     } else {
-      // Fixed-point area averaging on X axis
-      for (int outX = 0; outX < ctx->outWidth; outX++) {
-        const int srcXStart = (static_cast<uint32_t>(outX) * ctx->scaleX_fp) >> 16;
-        const int srcXEnd = (static_cast<uint32_t>(outX + 1) * ctx->scaleX_fp) >> 16;
-        int sum = 0;
-        int count = 0;
-        for (int srcX = srcXStart; srcX < srcXEnd && srcX < ctx->srcWidth; srcX++) {
-          sum += srcRow[srcX];
-          count++;
-        }
-        if (count == 0 && srcXStart < ctx->srcWidth) {
-          sum = srcRow[srcXStart];
-          count = 1;
-        }
-        ctx->rowAccum[outX] += sum;
-        ctx->rowCount[outX] += count;
-      }
+      scale = (scaleToFitWidth < scaleToFitHeight) ? scaleToFitWidth : scaleToFitHeight;
+    }
 
-      // Flush output row(s) whose Y boundary we've crossed
-      const uint32_t srcY_fp = static_cast<uint32_t>(y + 1) << 16;
-      while (srcY_fp >= ctx->nextOutY_srcStart && ctx->currentOutY < ctx->outHeight) {
-        flushScaledRow(ctx);
-        ctx->nextOutY_srcStart = static_cast<uint32_t>(ctx->currentOutY + 1) * ctx->scaleY_fp;
-        if (srcY_fp >= ctx->nextOutY_srcStart) continue;
-        memset(ctx->rowAccum, 0, ctx->outWidth * sizeof(uint32_t));
-        memset(ctx->rowCount, 0, ctx->outWidth * sizeof(uint32_t));
-      }
+    outWidth = static_cast<int>(srcWidth * scale);
+    outHeight = static_cast<int>(srcHeight * scale);
+    if (outWidth < 1) outWidth = 1;
+    if (outHeight < 1) outHeight = 1;
+
+    scaleX_fp = (static_cast<uint32_t>(srcWidth) << 16) / outWidth;
+    scaleY_fp = (static_cast<uint32_t>(srcHeight) << 16) / outHeight;
+    needsScaling = true;
+
+    LOG_DBG("JPG", "Scaling %dx%d -> %dx%d (target %dx%d)", srcWidth, srcHeight, outWidth, outHeight, targetWidth,
+            targetHeight);
+  }
+
+  // Write BMP header with output dimensions
+  int bytesPerRow;
+  if ((USE_8BIT_OUTPUT || eightBit) && !oneBit) {
+    writeBmpHeader8bit(out, outWidth, outHeight);
+    bytesPerRow = (outWidth + 3) / 4 * 4;
+  } else if (oneBit) {
+    writeBmpHeader1bit(out, outWidth, outHeight);
+    bytesPerRow = (outWidth + 31) / 32 * 4;
+  } else {
+    bytesPerRow = (outWidth * 2 + 31) / 32 * 4;
+    const int expectedImageSize = bytesPerRow * outHeight;
+    const int expectedFileSize = 70 + expectedImageSize;
+    LOG_DBG("JPG", "Writing 2-bit BMP: %dx%d, bytesPerRow=%d, imageSize=%d, fileSize=%d, freeHeap=%d", outWidth,
+            outHeight, bytesPerRow, expectedImageSize, expectedFileSize, ESP.getFreeHeap());
+
+    if (!writeBmpHeader2bit(out, outWidth, outHeight)) {
+      LOG_ERR("JPG", "Failed to write BMP header - buffer may be full");
+      return false;
     }
   }
 
-  return ctx->error ? 0 : 1;
+  ctx.bmpOut = &out;
+  ctx.srcWidth = srcWidth;
+  ctx.srcHeight = srcHeight;
+  ctx.outWidth = outWidth;
+  ctx.outHeight = outHeight;
+  ctx.oneBit = oneBit;
+  ctx.eightBit = eightBit && !oneBit;
+  ctx.bytesPerRow = bytesPerRow;
+  ctx.needsScaling = needsScaling;
+  ctx.scaleX_fp = scaleX_fp;
+  ctx.scaleY_fp = scaleY_fp;
+  ctx.smoothUpscale = progressive && needsScaling && srcWidth <= outWidth && srcHeight <= outHeight;
+  ctx.smoothScaleX_fp = interpolationStep(srcWidth, outWidth);
+  ctx.smoothScaleY_fp = interpolationStep(srcHeight, outHeight);
+  ctx.smoothNextOutY = 0;
+  ctx.smoothPrevY = -1;
+  ctx.toneLut = toneLut;
+  ctx.rowsWritten = 0;
+  ctx.callbackCount = 0;
+  ctx.error = false;
+
+  ctx.bmpRow = static_cast<uint8_t*>(malloc(bytesPerRow));
+  if (!ctx.bmpRow) {
+    LOG_ERR("JPG", "Failed to allocate BMP row buffer");
+    return false;
+  }
+
+  if (ctx.smoothUpscale) {
+    // One contiguous allocation avoids three heap blocks while keeping smoothing line-buffered.
+    // 3 * outWidth bytes (a few KB) replaces the 8 * outWidth area-averaging accumulators.
+    const size_t smoothRowsBytes = static_cast<size_t>(outWidth) * 3;
+    ctx.smoothRows = static_cast<uint8_t*>(malloc(smoothRowsBytes));
+    if (!ctx.smoothRows) {
+      LOG_ERR("JPG", "OOM: progressive smoothing buffers (%u bytes)", static_cast<unsigned>(smoothRowsBytes));
+      return false;
+    }
+    ctx.smoothPrevRow = ctx.smoothRows;
+    ctx.smoothCurrRow = ctx.smoothPrevRow + outWidth;
+    ctx.smoothOutRow = ctx.smoothCurrRow + outWidth;
+    LOG_DBG("JPG", "Progressive smoothing: %dx%d -> %dx%d, buffers=%u bytes", srcWidth, srcHeight, outWidth, outHeight,
+            static_cast<unsigned>(smoothRowsBytes));
+  } else if (needsScaling) {
+    ctx.rowAccum = new (std::nothrow) uint32_t[outWidth]();
+    ctx.rowCount = new (std::nothrow) uint32_t[outWidth]();
+    if (!ctx.rowAccum || !ctx.rowCount) {
+      LOG_ERR("JPG", "Failed to allocate scaling buffers");
+      return false;
+    }
+    ctx.nextOutY_srcStart = scaleY_fp;
+  }
+
+  // releaseOutput() deletes whichever ditherer object was created.
+  if (oneBit) {
+    ctx.atkinson1BitDitherer = new (std::nothrow) Atkinson1BitDitherer(outWidth);
+    if (!ctx.atkinson1BitDitherer || !ctx.atkinson1BitDitherer->isValid()) {
+      LOG_ERR("JPG", "OOM: Atkinson1BitDitherer or row buffers");
+      return false;
+    }
+  } else if (!USE_8BIT_OUTPUT && !eightBit) {
+    if (USE_ATKINSON) {
+      ctx.atkinsonDitherer = new (std::nothrow) AtkinsonDitherer(outWidth);
+      if (!ctx.atkinsonDitherer || !ctx.atkinsonDitherer->isValid()) {
+        LOG_ERR("JPG", "OOM: AtkinsonDitherer or row buffers");
+        return false;
+      }
+    } else if (USE_FLOYD_STEINBERG) {
+      ctx.fsDitherer = new (std::nothrow) FloydSteinbergDitherer(outWidth);
+      if (!ctx.fsDitherer || !ctx.fsDitherer->isValid()) {
+        LOG_ERR("JPG", "OOM: FloydSteinbergDitherer or row buffers");
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// Frees what setupOutput() allocated (not the MCU buffer, which the primary
+// context owns). Safe on a context setupOutput() never reached.
+static void releaseOutput(BmpConvertCtx& ctx) {
+  delete[] ctx.rowAccum;
+  delete[] ctx.rowCount;
+  free(ctx.smoothRows);
+  delete ctx.atkinsonDitherer;
+  delete ctx.fsDitherer;
+  delete ctx.atkinson1BitDitherer;
+  free(ctx.bmpRow);
+}
+
+// After a successful decode: drain the smoothing tail and check the row count.
+static bool finishOutput(BmpConvertCtx& ctx) {
+  if (ctx.smoothUpscale && !ctx.error) finishSmoothUpscale(&ctx);
+  if (ctx.error) {
+    LOG_ERR("JPG", "JPEG output failed (ctx.error)");
+    return false;
+  }
+  if (ctx.rowsWritten != ctx.outHeight) {
+    LOG_ERR("JPG", "JPEG decode incomplete: wrote %d/%d BMP rows", ctx.rowsWritten, ctx.outHeight);
+    return false;
+  }
+  return true;
 }
 
 // Draw callback for the luminance pre-pass: the 1/8-scale decode lands here one
@@ -595,12 +765,20 @@ JpegScratchLease::~JpegScratchLease() {
 
 // Internal implementation with configurable target size and bit depth
 bool JpegToBmpConverter::jpegFileToBmpStreamInternal(FsFile& jpegFile, Print& sink, int targetWidth, int targetHeight,
-                                                     bool oneBit, bool crop, bool eightBit) {
-  LOG_DBG("JPG", "Converting JPEG to %s BMP (target: %dx%d)",
+                                                     bool oneBit, bool crop, bool eightBit, Print* secondSink,
+                                                     int secondWidth, int secondHeight) {
+  LOG_DBG("JPG", "Converting JPEG to %s BMP (target: %dx%d%s)",
           oneBit     ? "1-bit"
           : eightBit ? "8-bit"
                      : "2-bit",
-          targetWidth, targetHeight);
+          targetWidth, targetHeight, secondSink ? ", plus a second size" : "");
+  if (secondSink && (secondWidth <= 0 || secondHeight <= 0)) {
+    LOG_ERR("JPG", "Second output needs a positive size (%dx%d)", secondWidth, secondHeight);
+    return false;
+  }
+  // The native 1/N decode must leave enough source for the larger output.
+  const int scaleTargetWidth = std::max(targetWidth, secondSink ? secondWidth : 0);
+  const int scaleTargetHeight = std::max(targetHeight, secondSink ? secondHeight : 0);
 
   // The decoder object (and, below, the MCU buffer) comes from the scratch
   // lease when one is active, so the heap only has to cover the small buffers.
@@ -695,14 +873,14 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(FsFile& jpegFile, Print& si
     // for the width JPEGDEC actually emits, not the full source width.
     scaleFlag = JPEG_SCALE_EIGHTH;
     scaleShift = 3;
-  } else if (targetWidth > 0 && targetHeight > 0) {
-    if ((srcWidth >> 3) >= targetWidth && (srcHeight >> 3) >= targetHeight) {
+  } else if (scaleTargetWidth > 0 && scaleTargetHeight > 0) {
+    if ((srcWidth >> 3) >= scaleTargetWidth && (srcHeight >> 3) >= scaleTargetHeight) {
       scaleFlag = JPEG_SCALE_EIGHTH;
       scaleShift = 3;
-    } else if ((srcWidth >> 2) >= targetWidth && (srcHeight >> 2) >= targetHeight) {
+    } else if ((srcWidth >> 2) >= scaleTargetWidth && (srcHeight >> 2) >= scaleTargetHeight) {
       scaleFlag = JPEG_SCALE_QUARTER;
       scaleShift = 2;
-    } else if ((srcWidth >> 1) >= targetWidth && (srcHeight >> 1) >= targetHeight) {
+    } else if ((srcWidth >> 1) >= scaleTargetWidth && (srcHeight >> 1) >= scaleTargetHeight) {
       scaleFlag = JPEG_SCALE_HALF;
       scaleShift = 1;
     }
@@ -728,105 +906,35 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(FsFile& jpegFile, Print& si
     return false;
   }
 
-  // Calculate output dimensions (pre-scale to fit display exactly)
-  int outWidth = srcWidth;
-  int outHeight = srcHeight;
-  uint32_t scaleX_fp = 65536;  // 1.0 in 16.16 fixed point
-  uint32_t scaleY_fp = 65536;
-  bool needsScaling = false;
-
-  if (targetWidth > 0 && targetHeight > 0 && (srcWidth != targetWidth || srcHeight != targetHeight)) {
-    const float scaleToFitWidth = static_cast<float>(targetWidth) / srcWidth;
-    const float scaleToFitHeight = static_cast<float>(targetHeight) / srcHeight;
-    float scale = 1.0f;
-    if (crop) {
-      scale = (scaleToFitWidth > scaleToFitHeight) ? scaleToFitWidth : scaleToFitHeight;
-    } else {
-      scale = (scaleToFitWidth < scaleToFitHeight) ? scaleToFitWidth : scaleToFitHeight;
-    }
-
-    outWidth = static_cast<int>(srcWidth * scale);
-    outHeight = static_cast<int>(srcHeight * scale);
-    if (outWidth < 1) outWidth = 1;
-    if (outHeight < 1) outHeight = 1;
-
-    scaleX_fp = (static_cast<uint32_t>(srcWidth) << 16) / outWidth;
-    scaleY_fp = (static_cast<uint32_t>(srcHeight) << 16) / outHeight;
-    needsScaling = true;
-
-    LOG_DBG("JPG", "Scaling %dx%d -> %dx%d (target %dx%d)", srcWidth, srcHeight, outWidth, outHeight, targetWidth,
-            targetHeight);
-  }
-
   // Coalesces the one-write-per-row output into 2 KB SD writes. Taken after the decoder
   // object so it cannot split the block that needs. Degrades to pass-through if the nothrow
   // allocation fails, so a tight heap costs speed, never output.
   BufferedPrint bmpOut(sink);
+  // Same for the second output; its buffer is optional, the raw sink is the fallback.
+  std::unique_ptr<BufferedPrint> secondBuffered;
+  if (secondSink) secondBuffered = makeUniqueNoThrow<BufferedPrint>(*secondSink);
 
-  // Write BMP header with output dimensions
-  int bytesPerRow;
-  if ((USE_8BIT_OUTPUT || eightBit) && !oneBit) {
-    writeBmpHeader8bit(bmpOut, outWidth, outHeight);
-    bytesPerRow = (outWidth + 3) / 4 * 4;
-  } else if (oneBit) {
-    writeBmpHeader1bit(bmpOut, outWidth, outHeight);
-    bytesPerRow = (outWidth + 31) / 32 * 4;
-  } else {
-    bytesPerRow = (outWidth * 2 + 31) / 32 * 4;
-    const int expectedImageSize = bytesPerRow * outHeight;
-    const int expectedFileSize = 70 + expectedImageSize;
-    LOG_DBG("JPG", "Writing 2-bit BMP: %dx%d, bytesPerRow=%d, imageSize=%d, fileSize=%d, freeHeap=%d", outWidth,
-            outHeight, bytesPerRow, expectedImageSize, expectedFileSize, ESP.getFreeHeap());
-
-    if (!writeBmpHeader2bit(bmpOut, outWidth, outHeight)) {
-      LOG_ERR("JPG", "Failed to write BMP header - buffer may be full");
-      return false;
-    }
-  }
-
+  // Zero-initialised: releaseOutput() may run on a context setupOutput() never reached.
   BmpConvertCtx ctx = {};
-  ctx.bmpOut = &bmpOut;
-  ctx.srcWidth = srcWidth;
-  ctx.srcHeight = srcHeight;
-  ctx.outWidth = outWidth;
-  ctx.outHeight = outHeight;
-  ctx.oneBit = oneBit;
-  ctx.eightBit = eightBit && !oneBit;
-  ctx.bytesPerRow = bytesPerRow;
-  ctx.needsScaling = needsScaling;
-  ctx.scaleX_fp = scaleX_fp;
-  ctx.scaleY_fp = scaleY_fp;
-  ctx.smoothUpscale = progressive && needsScaling && srcWidth <= outWidth && srcHeight <= outHeight;
-  ctx.smoothScaleX_fp = interpolationStep(srcWidth, outWidth);
-  ctx.smoothScaleY_fp = interpolationStep(srcHeight, outHeight);
-  ctx.smoothNextOutY = 0;
-  ctx.smoothPrevY = -1;
-  ctx.toneLut = toneCurve.table();
-  ctx.rowsWritten = 0;
-  ctx.callbackCount = 0;
-  ctx.error = false;
+  BmpConvertCtx secondCtx = {};
 
   // RAII guard: frees all heap resources on any return path. Scratch-lease
   // residents (decoder object, possibly the MCU buffer) are released back to
   // the lease instead of the heap.
   struct Cleanup {
     BmpConvertCtx& ctx;
+    BmpConvertCtx& secondCtx;
     JPEGDEC* jpeg;
     bool jpegFromScratch;
     bool mcuFromScratch;
     ~Cleanup() {
-      delete[] ctx.rowAccum;
-      delete[] ctx.rowCount;
-      free(ctx.smoothRows);
-      delete ctx.atkinsonDitherer;
-      delete ctx.fsDitherer;
-      delete ctx.atkinson1BitDitherer;
+      releaseOutput(ctx);
+      releaseOutput(secondCtx);
       if (!mcuFromScratch) free(ctx.mcuBuf);
-      free(ctx.bmpRow);
       jpeg->close();
       freeJpegDec(jpeg, jpegFromScratch);
     }
-  } cleanup{ctx, jpeg, useScratch, false};
+  } cleanup{ctx, secondCtx, jpeg, useScratch, false};
 
   // MCU row buffer: MAX_MCU_HEIGHT rows × srcWidth columns of grayscale.
   // Carved from the scratch lease after the decoder object when it fits — the
@@ -844,81 +952,33 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(FsFile& jpegFile, Print& si
   }
   memset(ctx.mcuBuf, 0, mcuBytes);
 
-  ctx.bmpRow = static_cast<uint8_t*>(malloc(bytesPerRow));
-  if (!ctx.bmpRow) {
-    LOG_ERR("JPG", "Failed to allocate BMP row buffer");
+  if (!setupOutput(ctx, bmpOut, targetWidth, targetHeight, srcWidth, srcHeight, oneBit, crop, eightBit, progressive,
+                   toneCurve.table())) {
     return false;
   }
-
-  if (ctx.smoothUpscale) {
-    // One contiguous allocation avoids three heap blocks while keeping smoothing line-buffered.
-    // 3 * outWidth bytes (a few KB) replaces the 8 * outWidth area-averaging accumulators.
-    const size_t smoothRowsBytes = static_cast<size_t>(outWidth) * 3;
-    ctx.smoothRows = static_cast<uint8_t*>(malloc(smoothRowsBytes));
-    if (!ctx.smoothRows) {
-      LOG_ERR("JPG", "OOM: progressive smoothing buffers (%u bytes)", static_cast<unsigned>(smoothRowsBytes));
+  if (secondSink) {
+    Print& secondOut = secondBuffered ? static_cast<Print&>(*secondBuffered) : *secondSink;
+    if (!setupOutput(secondCtx, secondOut, secondWidth, secondHeight, srcWidth, srcHeight, oneBit, crop, eightBit,
+                     progressive, toneCurve.table())) {
       return false;
     }
-    ctx.smoothPrevRow = ctx.smoothRows;
-    ctx.smoothCurrRow = ctx.smoothPrevRow + outWidth;
-    ctx.smoothOutRow = ctx.smoothCurrRow + outWidth;
-    LOG_DBG("JPG", "Progressive smoothing: %dx%d -> %dx%d, buffers=%u bytes", srcWidth, srcHeight, outWidth, outHeight,
-            static_cast<unsigned>(smoothRowsBytes));
-  } else if (needsScaling) {
-    ctx.rowAccum = new (std::nothrow) uint32_t[outWidth]();
-    ctx.rowCount = new (std::nothrow) uint32_t[outWidth]();
-    if (!ctx.rowAccum || !ctx.rowCount) {
-      LOG_ERR("JPG", "Failed to allocate scaling buffers");
-      return false;
-    }
-    ctx.nextOutY_srcStart = scaleY_fp;
-  }
-
-  // The Cleanup guard above deletes whichever ditherer object was created.
-  if (oneBit) {
-    ctx.atkinson1BitDitherer = new (std::nothrow) Atkinson1BitDitherer(outWidth);
-    if (!ctx.atkinson1BitDitherer || !ctx.atkinson1BitDitherer->isValid()) {
-      LOG_ERR("JPG", "OOM: Atkinson1BitDitherer or row buffers");
-      return false;
-    }
-  } else if (!USE_8BIT_OUTPUT && !eightBit) {
-    if (USE_ATKINSON) {
-      ctx.atkinsonDitherer = new (std::nothrow) AtkinsonDitherer(outWidth);
-      if (!ctx.atkinsonDitherer || !ctx.atkinsonDitherer->isValid()) {
-        LOG_ERR("JPG", "OOM: AtkinsonDitherer or row buffers");
-        return false;
-      }
-    } else if (USE_FLOYD_STEINBERG) {
-      ctx.fsDitherer = new (std::nothrow) FloydSteinbergDitherer(outWidth);
-      if (!ctx.fsDitherer || !ctx.fsDitherer->isValid()) {
-        LOG_ERR("JPG", "OOM: FloydSteinbergDitherer or row buffers");
-        return false;
-      }
-    }
+    ctx.second = &secondCtx;
   }
 
   jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
   jpeg->setUserPointer(&ctx);
 
-  LOG_DBG("JPG", "Starting JPEG decode for %dx%d -> %dx%d", srcWidth, srcHeight, outWidth, outHeight);
+  LOG_DBG("JPG", "Starting JPEG decode for %dx%d -> %dx%d", srcWidth, srcHeight, ctx.outWidth, ctx.outHeight);
 
   rc = jpeg->decode(0, 0, scaleFlag);
 
-  if (rc == 1 && ctx.smoothUpscale && !ctx.error) {
-    finishSmoothUpscale(&ctx);
-  }
-
-  if (rc != 1 || ctx.error) {
+  if (rc != 1) {
     LOG_ERR("JPG", "JPEG decode failed (rc=%d, err=%d, ctx.error=%d)", rc, jpeg->getLastError(), ctx.error);
     return false;
   }
+  if (!finishOutput(ctx) || (secondSink && !finishOutput(secondCtx))) return false;
 
-  if (ctx.rowsWritten != ctx.outHeight) {
-    LOG_ERR("JPG", "JPEG decode incomplete: wrote %d/%d BMP rows", ctx.rowsWritten, ctx.outHeight);
-    return false;
-  }
-
-  if (!bmpOut.flushBuffer()) {
+  if (!bmpOut.flushBuffer() || (secondBuffered && !secondBuffered->flushBuffer())) {
     LOG_ERR("JPG", "Failed to flush buffered BMP output");
     return false;
   }
@@ -945,6 +1005,14 @@ bool JpegToBmpConverter::jpegFileToGrayBmpStream(FsFile& jpegFile, Print& bmpOut
 bool JpegToBmpConverter::jpegFileToBmpStreamWithSize(FsFile& jpegFile, Print& bmpOut, int targetMaxWidth,
                                                      int targetMaxHeight) {
   return jpegFileToBmpStreamInternal(jpegFile, bmpOut, targetMaxWidth, targetMaxHeight, false);
+}
+
+// Two thumbnail sizes from one decode (2-bit, cropped like jpegFileToBmpStreamWithSize)
+bool JpegToBmpConverter::jpegFileToBmpStreamsWithSizes(FsFile& jpegFile, Print& first, int firstMaxWidth,
+                                                       int firstMaxHeight, Print& second, int secondMaxWidth,
+                                                       int secondMaxHeight) {
+  return jpegFileToBmpStreamInternal(jpegFile, first, firstMaxWidth, firstMaxHeight, false, true, false, &second,
+                                     secondMaxWidth, secondMaxHeight);
 }
 
 // Convert to 1-bit BMP (black and white only, no grays) for fast home screen rendering

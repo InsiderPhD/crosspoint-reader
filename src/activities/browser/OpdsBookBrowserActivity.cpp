@@ -9,6 +9,7 @@
 #include <OpdsFeedParser.h>
 #include <OpdsJsonParser.h>
 #include <OpdsStream.h>
+#include <OpenSearchDescParser.h>
 #include <WiFi.h>
 
 #include <cstdio>
@@ -91,12 +92,35 @@ void OpdsBookBrowserActivity::openServer(const size_t index) {
   const OpdsServer* picked = OPDS_STORE.getServer(index);
   if (!picked) return;
   server = *picked;
-  auth = HttpDownloader::ScopedAuth{UrlUtils::origin(UrlUtils::ensureProtocol(server.url)), server.username,
-                                    server.password, server.activeCustomHeaders()};
+  // Login withheld until the catalog asks for it (see fetchCatalog()).
+  auth = HttpDownloader::ScopedAuth{UrlUtils::origin(UrlUtils::ensureProtocol(server.url)), "", "",
+                                    server.activeCustomHeaders()};
   state = BrowserState::CHECK_WIFI;
   statusMessage = tr(STR_CHECKING_WIFI);
   requestUpdate();
   checkAndConnectWifi();
+}
+
+bool OpdsBookBrowserActivity::attachCredentials() {
+  if (!auth.username.empty() || server.username.empty()) return false;
+  auth.username = server.username;
+  auth.password = server.password;
+  return true;
+}
+
+bool OpdsBookBrowserActivity::fetchCatalog(const std::string& url, Stream& stream,
+                                           HttpDownloader::FetchResult* result) {
+  HttpDownloader::FetchResult local;
+  if (!result) result = &local;
+  if (HttpDownloader::fetchUrl(url, stream, auth, result)) return true;
+  // Exactly one retry, and only for a Basic challenge from the catalog's own
+  // origin; the login then stays attached for the rest of this visit.
+  if (result->status != 401 || !result->basicChallenge || !attachCredentials()) return false;
+  LOG_DBG("OPDS", "Catalog asked for Basic auth; retrying with the saved login");
+  if (HttpDownloader::fetchUrl(url, stream, auth, result)) return true;
+  auth.username.clear();
+  auth.password.clear();
+  return false;
 }
 
 // Shared by render() and loop()'s tap hit-testing so the two can never disagree.
@@ -155,7 +179,7 @@ void OpdsBookBrowserActivity::showDescription(const OpdsEntry& book) {
       parser.setPreferredLanguage(I18n::languageCode(I18N.getLanguage()));
       parser.captureDescriptionFor("", DESCRIPTION_MAX_BYTES);
       OpdsParserStream stream{parser};
-      if (!HttpDownloader::fetchUrl(url, stream, auth, nullptr)) break;
+      if (!fetchCatalog(url, stream, nullptr)) break;
       parser.flush();
       if (parser.error() || parser.getEntries().empty()) break;
       std::string text = parser.takeDescription();
@@ -181,7 +205,7 @@ void OpdsBookBrowserActivity::showDescription(const OpdsEntry& book) {
     parser.captureDescriptionFor(book.href, DESCRIPTION_MAX_BYTES);
     {
       OpdsParserStream stream{parser};
-      if (!HttpDownloader::fetchUrl(feedUrl, stream, auth, nullptr)) LOG_ERR("OPDS", "Could not load the description");
+      if (!fetchCatalog(feedUrl, stream, nullptr)) LOG_ERR("OPDS", "Could not load the description");
     }
     if (parser) descriptionText = parser.takeDescription();
   }
@@ -551,7 +575,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
     TlsFramebufferBorrow borrow(renderer);
     OpdsParserStream stream{parser};
     HttpDownloader::FetchResult fetch;
-    if (!HttpDownloader::fetchUrl(url, stream, auth, &fetch)) {
+    if (!fetchCatalog(url, stream, &fetch)) {
       state = BrowserState::ERROR;
       // A parser failure rejects the write and aborts the download; report it as a parse
       // error rather than hiding it behind a generic fetch failure.
@@ -572,6 +596,9 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   // the filled-in template as is.
   searchTemplate =
       parser.getSearchTemplate().empty() ? std::string() : UrlUtils::resolveReference(url, parser.getSearchTemplate());
+  if (searchTemplate.empty() && !parser.getSearchDescriptionUrl().empty()) {
+    searchTemplate = fetchSearchDescription(url, parser.getSearchDescriptionUrl());
+  }
   const auto& nextUrl = parser.getNextPageUrl();
   const auto& prevUrl = parser.getPrevPageUrl();
   entries = parser.takeEntries();
@@ -587,6 +614,39 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   state = entries.empty() ? BrowserState::ERROR : BrowserState::BROWSING;
   if (entries.empty()) errorMessage = tr(STR_NO_ENTRIES);
   requestUpdate();
+}
+
+std::string OpdsBookBrowserActivity::fetchSearchDescription(const std::string& feedUrl,
+                                                            const std::string& descriptionHref) {
+  const std::string descriptionUrl = UrlUtils::resolveReference(feedUrl, descriptionHref);
+  // Linked discovery must not step an HTTPS catalog down to plain HTTP. The
+  // login stays scoped to the catalog's origin either way (ScopedAuth).
+  if (UrlUtils::isHttpsUrl(feedUrl) && !UrlUtils::isHttpsUrl(descriptionUrl)) {
+    LOG_ERR("OPDS", "Refusing an http search description for an https catalog");
+    return std::string();
+  }
+  // Expat parser plus one bounded template string; freed before the feed shows.
+  OpenSearchDescParser description;
+  {
+    TlsFramebufferBorrow borrow(renderer);
+    OpdsParserStream stream{description};
+    if (!fetchCatalog(descriptionUrl, stream, nullptr)) {
+      LOG_ERR("OPDS", "Linked search description unavailable");
+      return std::string();
+    }
+  }
+  description.flush();
+  if (description.error() || description.getTemplate().empty()) {
+    LOG_ERR("OPDS", "No usable template in the search description");
+    return std::string();
+  }
+  // Relative templates resolve against the description document, not the feed.
+  std::string resolved = UrlUtils::resolveReference(descriptionUrl, description.getTemplate());
+  if (UrlUtils::isHttpsUrl(feedUrl) && !UrlUtils::isHttpsUrl(resolved)) {
+    LOG_ERR("OPDS", "Refusing an http search template for an https catalog");
+    return std::string();
+  }
+  return resolved;
 }
 
 void OpdsBookBrowserActivity::navigateToEntry(const OpdsEntry& entry) {
@@ -716,6 +776,16 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book, const std::str
         /*legacyConfiguredAuth=*/false, /*expectedSize=*/0, /*cancelFlag=*/nullptr, /*username=*/"",
         /*password=*/"", /*headers=*/{}, /*resumePartial=*/false,
         SETTINGS.opdsUseServerFilename ? &contentDisposition : nullptr, &auth);
+    // A public feed whose acquisition links are protected: the first download
+    // is the first Basic challenge. The failed attempt left no file behind.
+    if (result == HttpDownloader::HTTP_STATUS_ERROR && HttpDownloader::lastHttpStatus() == 401 &&
+        HttpDownloader::lastBasicChallenge() && attachCredentials()) {
+      LOG_DBG("OPDS", "Download asked for Basic auth; retrying with the saved login");
+      result = HttpDownloader::downloadToFile(downloadUrl, filename, nullptr, /*legacyConfiguredAuth=*/false,
+                                              /*expectedSize=*/0, /*cancelFlag=*/nullptr, /*username=*/"",
+                                              /*password=*/"", /*headers=*/{}, /*resumePartial=*/false,
+                                              SETTINGS.opdsUseServerFilename ? &contentDisposition : nullptr, &auth);
+    }
   }
 
   if (result == HttpDownloader::OK && !contentDisposition.empty()) {

@@ -39,8 +39,12 @@ class JpegScratchLease {
 };
 
 class JpegToBmpConverter {
+  // `secondSink` (optional) receives a second BMP of the same source at
+  // `secondWidth` x `secondHeight`, fed from the same decode: the MCU rows are
+  // scaled and dithered twice, the JPEG is entropy-decoded once.
   static bool jpegFileToBmpStreamInternal(FsFile& jpegFile, Print& bmpOut, int targetWidth, int targetHeight,
-                                          bool oneBit, bool crop = true, bool eightBit = false);
+                                          bool oneBit, bool crop = true, bool eightBit = false,
+                                          Print* secondSink = nullptr, int secondWidth = 0, int secondHeight = 0);
 
  public:
   static bool jpegFileToBmpStream(FsFile& jpegFile, Print& bmpOut, bool crop = true);
@@ -49,6 +53,12 @@ class JpegToBmpConverter {
   static bool jpegFileToGrayBmpStream(FsFile& jpegFile, Print& bmpOut, bool crop = true);
   // Convert with custom target size (for thumbnails)
   static bool jpegFileToBmpStreamWithSize(FsFile& jpegFile, Print& bmpOut, int targetMaxWidth, int targetMaxHeight);
+  // Two thumbnail sizes from one decode (two home/library heights of the same
+  // cover). Costs one extra row buffer, scaling accumulators and ditherer for
+  // the second size; the decoder, MCU buffer and tone pre-pass are shared.
+  // Both outputs succeed or the call fails; the caller removes both files then.
+  static bool jpegFileToBmpStreamsWithSizes(FsFile& jpegFile, Print& first, int firstMaxWidth, int firstMaxHeight,
+                                            Print& second, int secondMaxWidth, int secondMaxHeight);
   // Convert to 1-bit BMP (black and white only, no grays) for fast home screen rendering
   static bool jpegFileTo1BitBmpStreamWithSize(FsFile& jpegFile, Print& bmpOut, int targetMaxWidth, int targetMaxHeight);
 };

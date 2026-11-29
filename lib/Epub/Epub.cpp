@@ -1153,6 +1153,50 @@ bool Epub::generateThumbBmpFromSidecar(const int height) const {
   return false;
 }
 
+bool Epub::generateThumbBmp(const int height, const int secondHeight) const {
+  if (secondHeight <= 0 || secondHeight == height) return generateThumbBmp(height);
+  const std::string thumbPath = getThumbBmpPath(height);
+  const std::string secondPath = getThumbBmpPath(secondHeight);
+  // An existing file (a thumbnail or the zero-byte "nothing usable" sentinel)
+  // on either side means the single path has nothing to pair with.
+  if (Storage.exists(thumbPath.c_str()) || Storage.exists(secondPath.c_str())) return generateThumbBmp(height);
+  if (!bookMetadataCache || !bookMetadataCache->isLoaded()) return generateThumbBmp(height);
+  const auto& coverImageHref = bookMetadataCache->coreMetadata.coverItemHref;
+  if (!FsHelpers::hasJpgExtension(coverImageHref)) return generateThumbBmp(height);
+
+  LOG_DBG("EBP", "Generating %d and %d px thumb BMPs from one JPG cover decode", height, secondHeight);
+  const auto coverJpgTempPath = getCachePath() + "/.cover.jpg";
+  FsFile coverJpg;
+  if (!Storage.openFileForWrite("EBP", coverJpgTempPath, coverJpg)) return generateThumbBmp(height);
+  readItemContentsToStream(coverImageHref, coverJpg, 1024);
+  coverJpg.close();
+  if (!Storage.openFileForRead("EBP", coverJpgTempPath, coverJpg)) return generateThumbBmp(height);
+
+  FsFile first, second;
+  bool success =
+      Storage.openFileForWrite("EBP", thumbPath, first) && Storage.openFileForWrite("EBP", secondPath, second) &&
+      JpegToBmpConverter::jpegFileToBmpStreamsWithSizes(coverJpg, first, static_cast<int>(height * 0.6), height, second,
+                                                        static_cast<int>(secondHeight * 0.6), secondHeight);
+  coverJpg.close();
+  if (first) {
+    first.flush();
+    first.close();
+  }
+  if (second) {
+    second.flush();
+    second.close();
+  }
+  Storage.remove(coverJpgTempPath.c_str());
+  if (success) return true;
+
+  // Leave nothing half-written: the single path below re-extracts the cover and
+  // reports the failure (or writes its sentinel) the usual way.
+  LOG_ERR("EBP", "Paired thumb BMPs failed; retrying the %d px one alone", height);
+  Storage.remove(thumbPath.c_str());
+  Storage.remove(secondPath.c_str());
+  return generateThumbBmp(height);
+}
+
 bool Epub::generateThumbBmp(int height) const {
   const std::string thumbPath = getThumbBmpPath(height);
   if (Storage.exists(thumbPath.c_str())) {

@@ -23,13 +23,14 @@
 #include "BookFusionBookIdStore.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "LibraryActivity.h"
 #include "LibraryScan.h"
 #include "MappedInputManager.h"
 #include "ReadingStatsDetailActivity.h"
-#include "activities/settings/HardcoverBookActivity.h"
 #include "RecentBooksStore.h"
 #include "ReleaseNotes.h"
 #include "SilentRestart.h"
+#include "activities/settings/HardcoverBookActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/SyncBookLauncher.h"
@@ -282,7 +283,10 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
             popupRect = GUI.drawPopup(renderer, tr(STR_LOADING));
           }
           GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
-          bool success = epub.generateThumbBmp(coverHeight);
+          // A recent book is also a Library book: write its grid thumbnail from
+          // the same decode while the cover is open, so the Library does not
+          // decode this JPEG again when it is next shown.
+          bool success = epub.generateThumbBmp(coverHeight, LibraryActivity::COVER_HEIGHT);
           if (!success) {
             RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
             book.coverBmpPath = "";

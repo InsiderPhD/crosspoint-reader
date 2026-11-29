@@ -35,6 +35,9 @@ class HttpDownloader {
   // to requests whose UrlUtils::origin() equals `origin`, and redirects are
   // followed hop by hop here (not inside the transport) so a hop to another
   // site, or from https to http on the same host, never receives them.
+  // Callers negotiate Basic auth: leave `username` empty until the site answers
+  // 401 with a Basic challenge (FetchResult::basicChallenge /
+  // lastBasicChallenge()), then fill it in and retry once.
   struct ScopedAuth {
     std::string origin;
     std::string username;  // HTTP Basic, sent when non-empty
@@ -46,11 +49,16 @@ class HttpDownloader {
   struct FetchResult {
     int status = 0;          // HTTP status of the final answer; 0 when none arrived
     bool offOrigin = false;  // the final answer came from outside ScopedAuth::origin
+    // A 401 whose WWW-Authenticate offers the Basic scheme: the site wants the
+    // configured credentials. Never set for an off-origin answer.
+    bool basicChallenge = false;
   };
 
   // HTTP status of the most recent downloadToFile() call (0 if none arrived).
   // Single-task use only: downloads never overlap on this firmware.
   static int lastHttpStatus();
+  // Whether that call's final answer was a Basic challenge (FetchResult::basicChallenge).
+  static bool lastBasicChallenge();
 
   /**
    * Fetch text content from a URL.

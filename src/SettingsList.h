@@ -407,6 +407,13 @@ inline void appendSystemSettings(SettingSink& v) {
                         "sleepTimeout", StrId::STR_CAT_SYSTEM));
   v.push_back(SettingInfo::Toggle(StrId::STR_SHOW_HIDDEN_FILES, &CrossPointSettings::showHiddenFiles, "showHiddenFiles",
                                   StrId::STR_CAT_SYSTEM));
+  // Index into CrossPointSettings::WIFI_TX_POWER_LEVELS; takes effect on the
+  // next WiFi start (see src/platform/WifiTransmitPower.cpp).
+  static_assert(CrossPointSettings::WIFI_TX_POWER_COUNT == 5, "keep the option labels in step with the level table");
+  v.push_back(SettingInfo::Enum(StrId::STR_WIFI_TRANSMIT_POWER, &CrossPointSettings::wifiTransmitPower,
+                                {StrId::STR_DEFAULT_VALUE, StrId::STR_WIFI_TX_POWER_15, StrId::STR_WIFI_TX_POWER_8_5,
+                                 StrId::STR_WIFI_TX_POWER_5, StrId::STR_WIFI_TX_POWER_2},
+                                "wifiTransmitPower", StrId::STR_CAT_SYSTEM));
   v.push_back(SettingInfo::Enum(StrId::STR_MOVE_FINISHED_BOOKS, &CrossPointSettings::finishedBookFolder,
                                 {StrId::STR_NEVER, StrId::STR_TO_READ_FOLDER, StrId::STR_TO_COMPLETED_FOLDER},
                                 "finishedBookFolder", StrId::STR_CAT_SYSTEM));
@@ -728,8 +735,9 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // the serial log. Recount when adding or removing an entry.
 // includes tiltPageTurn, tiltNextPageOnly, tiltSensitivity, pluginsEnabled, opdsDownloadFolder,
 // textGray16, bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime,
-// the three Images rows (combined DynamicEnum + the two hidden field rows) and textDarkness
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 115;
+// the three Images rows (combined DynamicEnum + the two hidden field rows), textDarkness and
+// wifiTransmitPower
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 116;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT

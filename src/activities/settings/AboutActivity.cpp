@@ -12,10 +12,17 @@
 #include "fontIds.h"
 #include "util/TouchListNav.h"
 
+// Short commit of the freeink-sdk submodule, injected per translation unit by
+// scripts/git_branch.py; a build without git (or the submodule) gets "unknown".
+#ifndef FREEINK_SDK_COMMIT
+#define FREEINK_SDK_COMMIT "unknown"
+#endif
+
 namespace {
 enum Row {
   ROW_EXPORT = 0,
   ROW_FIRMWARE,
+  ROW_SDK,
   ROW_DEVICE,
   ROW_CHIP,
   ROW_FLASH,
@@ -38,13 +45,17 @@ enum Row {
 };
 
 constexpr StrId rowNames[ROW_COUNT] = {
-    StrId::STR_ABOUT_EXPORT,   StrId::STR_ABOUT_FIRMWARE,    StrId::STR_DEVICE_NAME,
-    StrId::STR_ABOUT_CHIP,     StrId::STR_ABOUT_FLASH,       StrId::STR_ABOUT_DISPLAY,
-    StrId::STR_BATTERY,        StrId::STR_ABOUT_FREE_MEMORY, StrId::STR_ABOUT_LARGEST_BLOCK,
-    StrId::STR_ABOUT_MIN_FREE, StrId::STR_ABOUT_PSRAM,       StrId::STR_SD_CARD,
-    StrId::STR_ABOUT_SD_FREE,  StrId::STR_ABOUT_TOUCH,       StrId::STR_ABOUT_FRONTLIGHT,
-    StrId::STR_ABOUT_RTC,      StrId::STR_ABOUT_TILT,        StrId::STR_ABOUT_MAC,
-    StrId::STR_ABOUT_UPTIME,   StrId::STR_ABOUT_RESET,
+    StrId::STR_ABOUT_EXPORT,      StrId::STR_ABOUT_FIRMWARE,
+    StrId::STR_ABOUT_FREEINK_SDK, StrId::STR_DEVICE_NAME,
+    StrId::STR_ABOUT_CHIP,        StrId::STR_ABOUT_FLASH,
+    StrId::STR_ABOUT_DISPLAY,     StrId::STR_BATTERY,
+    StrId::STR_ABOUT_FREE_MEMORY, StrId::STR_ABOUT_LARGEST_BLOCK,
+    StrId::STR_ABOUT_MIN_FREE,    StrId::STR_ABOUT_PSRAM,
+    StrId::STR_SD_CARD,           StrId::STR_ABOUT_SD_FREE,
+    StrId::STR_ABOUT_TOUCH,       StrId::STR_ABOUT_FRONTLIGHT,
+    StrId::STR_ABOUT_RTC,         StrId::STR_ABOUT_TILT,
+    StrId::STR_ABOUT_MAC,         StrId::STR_ABOUT_UPTIME,
+    StrId::STR_ABOUT_RESET,
 };
 
 // Longest value is the MAC ("AA:BB:CC:DD:EE:FF") or a chip line; 40 is ample.
@@ -174,6 +185,8 @@ std::string AboutActivity::valueText(const int row) const {
       return std::string();
     case ROW_FIRMWARE:
       return CROSSPOINT_VERSION;
+    case ROW_SDK:
+      return FREEINK_SDK_COMMIT;
     case ROW_DEVICE:
       return s.boardName;
     case ROW_CHIP:

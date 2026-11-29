@@ -213,8 +213,10 @@ class CrossPointWebServer {
   // Plugin job queue: an external caller (or one plugin, via the device) hands
   // a plugin work to do; any open /plugins page hosting that plugin claims and
   // runs it. The firmware stores small opaque {plugin, action, args} blobs and
-  // never interprets them. Fixed pool inside this (heap-allocated, web-session
-  // lifetime) object: no allocation per job, oldest finished slot recycled.
+  // never interprets them. Fixed pool of MAX_PLUGIN_JOBS slots, allocated the
+  // first time a job is submitted and freed with stop(): ordinary File
+  // Transfer sessions never hold it. No allocation per job, oldest finished
+  // slot recycled.
   struct PluginJob {
     uint32_t id = 0;         // 0 = empty slot
     uint32_t updatedAt = 0;  // millis() of last state change
@@ -231,7 +233,7 @@ class CrossPointWebServer {
   static constexpr uint8_t JOB_ERROR = 4;
   static constexpr size_t MAX_PLUGIN_JOBS = 6;
   static constexpr uint32_t PLUGIN_JOB_LEASE_MS = 10UL * 60 * 1000;
-  PluginJob pluginJobs[MAX_PLUGIN_JOBS];
+  std::unique_ptr<PluginJob[]> pluginJobs;  // null until the first job
   uint32_t nextPluginJobId = 1;
   PluginJob* allocPluginJob();
   void handlePluginJobSubmit();    // POST /api/plugin-jobs          -> {id}

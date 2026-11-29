@@ -441,6 +441,9 @@ void CrossPointWebServer::stop() {
   delay(20);
 
   server->stop();
+#if CROSSPOINT_SD_PLUGINS
+  pluginJobs.reset();  // the job pool lives for one web session only
+#endif
   LOG_DBG("WEB", "[MEM] Free heap after server->stop(): %d bytes", ESP.getFreeHeap());
 
   // Brief delay before deletion
