@@ -136,6 +136,11 @@ class Epub {
   std::string getThumbBmpPath() const;
   std::string getThumbBmpPath(int height) const;
   bool generateThumbBmp(int height) const;
+  // Same, but when the `secondHeight` thumbnail is missing too and the cover
+  // is a JPEG, both are written from one decode (the Home and Library sizes
+  // of a book the two screens share). Any other case falls back to
+  // generateThumbBmp(height); the result is that of the `height` thumbnail.
+  bool generateThumbBmp(int height, int secondHeight) const;
   // Path of the cover image file that may sit beside the book
   // ("/Books/Title.epub" -> "/Books/Title.jpg"), for `ext` including the dot.
   std::string sidecarCoverPath(const char* ext) const;
