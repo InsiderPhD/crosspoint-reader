@@ -16,8 +16,9 @@ enum Value : uint8_t { TILT_OFF = 0, TILT_NORMAL = 1, TILT_INVERTED = 2 };
 
 // Mirrors CrossPointSettings::TILT_SENSITIVITY (and CrossInk's tiltSensitivity).
 namespace CrossPointTiltSensitivity {
-enum Value : uint8_t { LOW = 0, NORMAL = 1, HIGH = 2 };
-}
+// Not LOW/HIGH: those are Arduino's GPIO level macros on the device build.
+enum Value : uint8_t { SENSITIVITY_LOW = 0, SENSITIVITY_NORMAL = 1, SENSITIVITY_HIGH = 2 };
+}  // namespace CrossPointTiltSensitivity
 
 class HalTiltSensor;
 extern HalTiltSensor halTiltSensor;  // Singleton
@@ -94,7 +95,7 @@ class HalTiltSensor {
   // Poll the accelerometer and update tilt gesture state. `sensitivity` is a
   // CrossPointTiltSensitivity value; anything out of range reads as Normal.
   void update(const uint8_t mode, const uint8_t orientation, const bool inReader,
-              const uint8_t sensitivity = CrossPointTiltSensitivity::NORMAL);
+              const uint8_t sensitivity = CrossPointTiltSensitivity::SENSITIVITY_NORMAL);
 
   // Returns true once per tilt-forward gesture (next page direction).
   // Consumed on read — subsequent calls return false until next gesture.

@@ -141,9 +141,9 @@ void HalTiltSensor::update(const uint8_t mode, const uint8_t orientation, const 
   if (!_available) {
     return;
   }
-  const float rateThreshold =
-      RATE_THRESHOLDS_DPS[sensitivity <= CrossPointTiltSensitivity::HIGH ? sensitivity
-                                                                         : CrossPointTiltSensitivity::NORMAL];
+  const float rateThreshold = RATE_THRESHOLDS_DPS[sensitivity <= CrossPointTiltSensitivity::SENSITIVITY_HIGH
+                                                      ? sensitivity
+                                                      : CrossPointTiltSensitivity::SENSITIVITY_NORMAL];
 
   // Tilt is only ever consumed by the readers, so the gyro has no reason to run
   // anywhere else. Keeping it awake on Home, in the library and in settings

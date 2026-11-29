@@ -77,52 +77,45 @@ def get_base_version(project_dir):
     return config.get('crosspoint', 'version')
 
 
-def inject_sdk_commit(env):
-    # Every environment: the SDK revision is a build fact, not a dev-only label.
-    project_dir = env['PROJECT_DIR']
-    sdk_commit = get_sdk_commit(project_dir)
-
-    def add_sdk_commit(build_env, node):
-        # Same per-TU scoping as the version define below: only the About
-        # screen names the macro, so an SDK bump rebuilds one object, not all.
-        if b'FREEINK_SDK_COMMIT' not in node.srcnode().get_contents():
-            return node
-        commit_env = build_env.Clone()
-        commit_env.Append(CPPDEFINES=[('FREEINK_SDK_COMMIT', f'\\"{sdk_commit}\\"')])
-        return commit_env.Object(node)
-
-    env.AddBuildMiddleware(add_sdk_commit)
-    print(f'FreeInk SDK commit: {sdk_commit}')
-
-
 def inject_version(env):
-    inject_sdk_commit(env)
-    # Only applies to the dev environments; release envs set the version via
-    # build_flags in platformio.ini and are unaffected.
-    if env['PIOENV'] not in ('default', 'heaptrace'):
-        return
-
+    """One build middleware for both per-TU defines. Two chained middlewares
+    broke the device builds: the first returned the Object() NodeList, which
+    the second then tried to srcnode() (AttributeError in SCons)."""
     project_dir = env['PROJECT_DIR']
-    base_version = get_base_version(project_dir)
-    branch = get_git_branch(project_dir)
-    version_string = f'Dev-KT-v{base_version}-dev+{branch}'
+    # Every environment: the SDK revision is a build fact, not a dev-only label.
+    sdk_commit = get_sdk_commit(project_dir)
+    # Only the dev environments carry the branch in CROSSPOINT_VERSION; release
+    # envs set the version via build_flags in platformio.ini.
+    version_string = None
+    if env['PIOENV'] in ('default', 'heaptrace'):
+        version_string = f'Dev-KT-v{get_base_version(project_dir)}-dev+{get_git_branch(project_dir)}'
 
-    def add_version(build_env, node):
+    def add_defines(build_env, node):
         # A global CPPDEFINES entry changes the command line of every object,
         # so switching branch rebuilt the whole firmware and every library.
-        # Define it only for translation units that name the macro. This is a
-        # textual check of the .cpp itself: CROSSPOINT_VERSION must not be used
-        # from a header (none do today), or its includers would lose the define.
-        if b'CROSSPOINT_VERSION' not in node.srcnode().get_contents():
+        # Define each macro only for translation units that name it. This is a
+        # textual check of the .cpp itself: the macros must not be used from a
+        # header (none are today), or its includers would lose the define.
+        if isinstance(node, (list, tuple)):
             return node
-        version_env = build_env.Clone()
-        version_env.Append(CPPDEFINES=[('CROSSPOINT_VERSION', f'\\"{version_string}\\"')])
-        return version_env.Object(node)
+        contents = node.srcnode().get_contents()
+        defines = []
+        if b'FREEINK_SDK_COMMIT' in contents:
+            defines.append(('FREEINK_SDK_COMMIT', f'\\"{sdk_commit}\\"'))
+        if version_string and b'CROSSPOINT_VERSION' in contents:
+            defines.append(('CROSSPOINT_VERSION', f'\\"{version_string}\\"'))
+        if not defines:
+            return node
+        define_env = build_env.Clone()
+        define_env.Append(CPPDEFINES=defines)
+        return define_env.Object(node)
 
     # Registered from a pre: script, so library builders (which clone this env
     # afterwards) inherit it too: lib/hal and lib/HardcoverSync use the macro.
-    env.AddBuildMiddleware(add_version)
-    print(f'KatiePoint build version: {version_string}')
+    env.AddBuildMiddleware(add_defines)
+    print(f'FreeInk SDK commit: {sdk_commit}')
+    if version_string:
+        print(f'KatiePoint build version: {version_string}')
 
 
 # PlatformIO/SCons entry point — Import and env are SCons builtins injected at runtime.
