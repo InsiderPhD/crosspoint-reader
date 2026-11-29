@@ -1,6 +1,5 @@
 #include "DashboardTheme.h"
 
-#include <Bitmap.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -22,6 +21,7 @@
 #include "components/icons/morning.h"
 #include "components/icons/night.h"
 #include "components/icons/streak24.h"
+#include "components/themes/CoverCache.h"
 #include "fontIds.h"
 #include "util/TimeUtils.h"
 
@@ -309,20 +309,6 @@ const uint8_t* readerTypeIcon() {
 
 // ---- cover ----
 
-Rect fittedBitmapRect(const Bitmap& bitmap, const Rect& target) {
-  if (bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0 || target.width <= 0 || target.height <= 0) {
-    return target;
-  }
-  // drawBitmap fits within and never enlarges, so mirror that here to know
-  // where the artwork actually lands and frame it there.
-  const float widthScale = static_cast<float>(target.width) / static_cast<float>(bitmap.getWidth());
-  const float heightScale = static_cast<float>(target.height) / static_cast<float>(bitmap.getHeight());
-  const float scale = std::min(1.0f, std::min(widthScale, heightScale));
-  const int drawnW = std::clamp(static_cast<int>(bitmap.getWidth() * scale), 1, target.width);
-  const int drawnH = std::clamp(static_cast<int>(bitmap.getHeight() * scale), 1, target.height);
-  return Rect{target.x + (target.width - drawnW) / 2, target.y + (target.height - drawnH) / 2, drawnW, drawnH};
-}
-
 void drawPlaceholderCover(const GfxRenderer& renderer, const Rect& coverRect) {
   renderer.fillRoundedRect(coverRect.x, coverRect.y + coverRect.height / 3, coverRect.width, 2 * coverRect.height / 3,
                            kCoverCornerRadius, /*roundTopLeft=*/false, /*roundTopRight=*/false,
@@ -332,25 +318,18 @@ void drawPlaceholderCover(const GfxRenderer& renderer, const Rect& coverRect) {
   renderer.drawRoundedRect(coverRect.x, coverRect.y, coverRect.width, coverRect.height, 1, kCoverCornerRadius, true);
 }
 
+// The thumbnail is the theme's 400 px one (the size every cover source,
+// including the BookFusion API, primes), while the drawn box is usually
+// shorter (the title block and a landscape frame both take from it). Drawing
+// the thumbnail fitted meant resampling the whole 400 px source on every
+// paint; CoverCache shrinks it once per box size, keeps the result beside the
+// book's thumbnails and draws that copy 1:1 from then on.
 void drawBookCover(const GfxRenderer& renderer, const Rect& coverRect, const RecentBook& book,
                    const int coverThumbHeight) {
-  if (!book.coverBmpPath.empty()) {
-    const std::string thumbPath = UITheme::getCoverThumbPath(book.coverBmpPath, coverThumbHeight);
-    FsFile file;
-    if (Storage.openFileForRead("HOME", thumbPath, file)) {
-      Bitmap bitmap(file);
-      if (bitmap.parseHeaders() == BmpReaderError::Ok && bitmap.getWidth() > 0 && bitmap.getHeight() > 0) {
-        const Rect drawn = fittedBitmapRect(bitmap, coverRect);
-        renderer.drawBitmap(bitmap, drawn.x, drawn.y, drawn.width, drawn.height);
-        renderer.maskRoundedRectOutsideCorners(drawn.x, drawn.y, drawn.width, drawn.height, kCoverCornerRadius,
-                                               Color::White);
-        renderer.drawRoundedRect(drawn.x, drawn.y, drawn.width, drawn.height, 1, kCoverCornerRadius, true);
-        file.close();
-        return;
-      }
-      file.close();
-    }
-  }
+  const CoverCache::CoverPlacement place{coverRect, /*bottomAlign=*/false, /*centerX=*/true, "dash",
+                                         kCoverCornerRadius};
+  Rect drawn;
+  if (CoverCache::drawCoverCached(renderer, book, place, coverThumbHeight, drawn)) return;
   drawPlaceholderCover(renderer, coverRect);
 }
 
