@@ -4239,6 +4239,11 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
     if (display.gray16TextSoftLevel() >= 0) display.setGray16TextSoftPull(gray16::TEXT_SOFT_PULL);
   }
   const unsigned long t0 = millis();
+  // Dark mode: the page is composed as in light mode, then every level is
+  // complemented (0 <-> 15), so the base and the passes see an ordinary
+  // 16-level page that happens to be mostly black. bwFrame stays the
+  // un-inverted B/W page: overlays draw on it and invert at display time.
+  const bool dark = SETTINGS.darkMode != 0;
   uint8_t* const levels = gray16Buffer;
   uint8_t* const bwFrame = gray16Buffer + levelBytes;
   uint8_t* const fb = renderer.getFrameBuffer();
@@ -4338,46 +4343,24 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
     }
     memcpy(fb, bwFrame, frameBytes);  // menus and overlays draw over the B/W page
   };
-  if (withPictures) {
-    // The text turn, not a clean image draw: no full clears going in, and the
-    // next page clears its grays like any text page's. The page's text levels
-    // (deep split as on a text page), then each picture decoded again in 8 bits
-    // over its box; the base is then taken from the composed levels, since it
-    // must hold exactly the deep-path levels black, pictures included. A picture
-    // that fails keeps the box the page drew; none painted and the page goes out
-    // as usual. The dither still aims at the clean-draw tones: the turn's own
-    // (page history makes them somewhat darker) are not measured for these paths.
-    if (quantizer.levels() != 16) return false;
-    renderLevels(coverage, coverage8);
-    const Gray16Sink sink{levels, w, h, &quantizer, &renderer};
-    const int painted = page.renderImagesGray16(renderer, orientedMarginLeft, orientedMarginTop, sink);
-    const unsigned long tComposed = millis();
-    if (painted == 0) {
-      LOG_DBG("ERS", "16-level pictures: none decoded, the page goes out as usual");
-      return false;
-    }
-    if (!deepLevels) {
-      // No text turn on this panel (the X4 Pro's UC8179): the composed page as
-      // one clean 16-level image draw, a flash like the sleep cover's; the
-      // driver makes the next frame a full one.
-      const bool ok = display.displayGray16Image(levels, HalDisplay::HALF_REFRESH, true);
-      memcpy(fb, bwFrame, frameBytes);  // menus and overlays draw over the B/W page
-      if (!ok) {
-        LOG_ERR("ERS", "16-level pictures: image draw refused; normal page instead");
-        return false;
-      }
-      LOG_INF("ERS", "16-level picture page (image draw): %d picture(s), composed %lu ms, drawn %lu ms", painted,
-              tComposed - t0, millis() - tComposed);
-      return true;
-    }
-    // Base (and soft plane, for paths that have a soft level) from the levels:
-    // 1 bpp panel-native, cleared bit = ink.
+  // Every level to its complement: no borrow crosses a nibble, so a byte-wise
+  // NOT inverts both pixels. 192 KB of PSRAM, a word at a time.
+  const auto invertLevels = [&]() {
+    auto* words = reinterpret_cast<uint32_t*>(levels);  // gray16Buffer is heap-aligned
+    for (size_t i = 0; i < levelBytes / sizeof(uint32_t); ++i) words[i] = ~words[i];
+  };
+  // The text turn's base (and soft plane, for paths that have a soft level)
+  // from the composed levels: 1 bpp panel-native, cleared bit = ink. The base
+  // must hold exactly the deep-path levels black. On failure the B/W page is
+  // back in the framebuffer.
+  const auto beginTextTurnFromLevels = [&](const char* what) -> bool {
     uint8_t* soft = nullptr;
     if (textSoftLevel >= 0) {
       soft = static_cast<uint8_t*>(
           heap_caps_malloc(frameBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));  // 48 KB, freed below
       if (!soft) {
-        LOG_ERR("ERS", "16-level pictures: no PSRAM for the soft plane");
+        LOG_ERR("ERS", "%s: no PSRAM for the soft plane", what);
+        memcpy(fb, bwFrame, frameBytes);
         return false;
       }
       memset(soft, 0xFF, frameBytes);
@@ -4397,14 +4380,66 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
     if (soft) heap_caps_free(soft);
     if (!based) {
       memcpy(fb, bwFrame, frameBytes);
-      LOG_ERR("ERS", "16-level pictures: base refused; normal page instead");
+      LOG_ERR("ERS", "%s: base refused; normal page instead", what);
+    }
+    return based;
+  };
+  if (withPictures) {
+    // The text turn, not a clean image draw: no full clears going in, and the
+    // next page clears its grays like any text page's. The page's text levels
+    // (deep split as on a text page), then each picture decoded again in 8 bits
+    // over its box; the base is then taken from the composed levels, since it
+    // must hold exactly the deep-path levels black, pictures included. A picture
+    // that fails keeps the box the page drew; none painted and the page goes out
+    // as usual. The dither still aims at the clean-draw tones: the turn's own
+    // (page history makes them somewhat darker) are not measured for these paths.
+    if (quantizer.levels() != 16) return false;
+    renderLevels(coverage, coverage8);
+    const Gray16Sink sink{levels, w, h, &quantizer, &renderer};
+    const int painted = page.renderImagesGray16(renderer, orientedMarginLeft, orientedMarginTop, sink);
+    const unsigned long tComposed = millis();
+    if (painted == 0) {
+      LOG_DBG("ERS", "16-level pictures: none decoded, the page goes out as usual");
       return false;
     }
+    if (dark) invertLevels();
+    if (!deepLevels) {
+      // No text turn on this panel (the X4 Pro's UC8179): the composed page as
+      // one clean 16-level image draw, a flash like the sleep cover's; the
+      // driver makes the next frame a full one.
+      const bool ok = display.displayGray16Image(levels, HalDisplay::HALF_REFRESH, true);
+      memcpy(fb, bwFrame, frameBytes);  // menus and overlays draw over the B/W page
+      if (!ok) {
+        LOG_ERR("ERS", "16-level pictures: image draw refused; normal page instead");
+        return false;
+      }
+      LOG_INF("ERS", "16-level picture page (image draw): %d picture(s), composed %lu ms, drawn %lu ms", painted,
+              tComposed - t0, millis() - tComposed);
+      return true;
+    }
+    if (!beginTextTurnFromLevels("16-level pictures")) return false;
     const unsigned long tBase = millis();
     display.finishGray16Text(levels, true);
     memcpy(fb, bwFrame, frameBytes);  // menus and overlays draw over the B/W page
     LOG_INF("ERS", "16-level picture page: %d picture(s), composed %lu ms, base %lu ms, gray passes %lu ms", painted,
             tComposed - t0, tBase - tComposed, millis() - tBase);
+    return true;
+  }
+
+  if (dark) {
+    // Dark mode: the levels first (there is no plane render of the inverted
+    // page), complemented, then the base taken from them as a picture page's
+    // is. The page is up a little later than in light mode, where the base
+    // goes out while the levels render.
+    renderLevels(coverage, coverage8);
+    invertLevels();
+    const unsigned long tPlanes = millis();
+    if (!beginTextTurnFromLevels("16-level dark text")) return false;
+    const unsigned long tBase = millis();
+    display.finishGray16Text(levels, true);
+    memcpy(fb, bwFrame, frameBytes);  // menus and overlays draw over the B/W page
+    LOG_INF("ERS", "16-level dark page: planes %lu ms, base %lu ms, gray passes %lu ms", tPlanes - t0, tBase - tPlanes,
+            millis() - tBase);
     return true;
   }
 
@@ -4740,17 +4775,23 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
   }
 
 #if CROSSPOINT_GRAY16_IMAGE
-  // 16-level text: text pages (no images: those keep the planes below) in
-  // light mode, through the panel's 16-level path with non-flashing turns.
-  if (SETTINGS.textGray16 && needsTextGrayscale && !pageHasImages && display.supportsGray16Image() &&
+  // The 16-level paths take dark mode too: the page is composed as levels in
+  // RAM, so inverting it is a complement of every level (presentGray16Page),
+  // unlike the 4-shade passes below, which needsTextGrayscale /
+  // needsImageGrayscale keep out of dark mode.
+  const bool gray16Able = display.supportsGray16Image();
+  const bool text16 = SETTINGS.textGray16 && SETTINGS.textAntiAliasing && gray16Able;
+  const bool pictures16 = pageHasImages && imageGrayscaleWanted && !renderer.areImagesSuppressed() && gray16Able;
+  // 16-level text: text pages (no images: those keep the planes below)
+  // through the panel's 16-level path with non-flashing turns.
+  if (text16 && !pageHasImages &&
       presentGray16Page(page, orientedMarginLeft, orientedMarginTop, viewportBottom, viewportWidth)) {
     return;
   }
-  // Pictures at the panel's 16 levels (Image Grayscale on, light mode), on the
+  // Pictures at the panel's 16 levels (Image Grayscale on), on the
   // non-flashing 16-level text turn.
-  if (needsImageGrayscale && display.supportsGray16Image() &&
-      presentGray16Page(page, orientedMarginLeft, orientedMarginTop, viewportBottom, viewportWidth,
-                        /*withPictures=*/true)) {
+  if (pictures16 && presentGray16Page(page, orientedMarginLeft, orientedMarginTop, viewportBottom, viewportWidth,
+                                      /*withPictures=*/true)) {
     return;
   }
 #endif
