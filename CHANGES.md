@@ -4,6 +4,12 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ---
 
+## Unreleased
+
+### SD font set at the 8/10/12/14 ladder
+
+`lib/EpdFont/scripts/sd-fonts.yaml` is rebuilt from upstream's: the 28 Latin, Greek, Cyrillic, Korean and Japanese families plus OpenDyslexic and JetBrains Mono, all at this firmware's 8/10/12/14 pt (Hebrew, Arabic and the Indic families stay out until the firmware can shape and lay them out). The output is the [`sd-fonts` release](https://github.com/InsiderPhD/crosspoint-reader/releases/tag/sd-fonts) for manual or web-page install; Font Download keeps reading upstream's `crosspoint-fonts` catalog, which the device matches to the ladder by rank. `fontconvert_sdcard.py` gains the `hebrew`, `arabic` and `ipa-chars` presets, explicit `(0xXXXX-0xYYYY)` ranges and upstream's wider `reading` preset so the shared yaml builds, and stores a glyph whose bitmap does not fit the record (OpenDyslexic Bold U+1E04 is 296 rows tall) as a blank advance instead of failing the family. The build's download and output folders are ignored.
+
 ## 2.0.0 — November 2026
 
 Finalises 2.0.0-rc1 to rc5. Tested on the X3, X4, X4 Pro, X4C and BOOX Picco. KatiePoint 2.0 catches up with upstream CrossPoint 2.0.0 and CrossInk 2.0, keeps this fork's own UI, and makes it easy to swap between the three firmwares on one SD card.

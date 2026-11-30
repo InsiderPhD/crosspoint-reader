@@ -4,10 +4,22 @@ CrossPoint supports loading additional fonts from the SD card, including fonts
 with extended Unicode coverage (CJK, Cyrillic, Greek, etc.).
 
 The firmware itself ships one reading family, Bookerly (8/10/12/14 pt), plus the
-UI fonts. Every other reading family is an SD font. Inter, OpenDyslexic and
-JetBrains Mono, which used to be built in, are in the SD catalog
-(`lib/EpdFont/scripts/sd-fonts.yaml`) at the same four sizes, so switching to
-the SD version keeps the same text size.
+UI fonts. Every other reading family is an SD font.
+
+**Settings > Reader > Font Download** reads upstream CrossPoint's catalog
+(`crosspoint-fonts`). The device matches a family's sizes to Small / Medium /
+Large / Extra Large by rank (its four smallest files), so a family published at
+8/10/12/14 pt or 8–18 pt lands on the same text sizes as Bookerly; upstream's
+Korean, Japanese and OpenDyslexic families already do, and their Latin families
+follow once upstream republishes from the 8–18 pt config now on their `develop`
+branch. Until then those come out two steps larger than Bookerly.
+
+This repository also publishes its own set of `.cpfont` files cut at exactly
+8/10/12/14 pt, for manual or web-page install:
+[`sd-fonts` release](https://github.com/InsiderPhD/crosspoint-reader/releases/tag/sd-fonts).
+It is built from `lib/EpdFont/scripts/sd-fonts.yaml` and includes JetBrains
+Mono, which upstream's catalog does not have, and OpenDyslexic, Inter and the
+other families that used to be built in.
 
 ## Installing Fonts
 
@@ -16,7 +28,7 @@ There are three ways to install fonts:
 ### Option 1: Download from device (recommended)
 
 1. Connect your CrossPoint reader to WiFi
-2. Go to **Settings > System > Download Fonts**
+2. Go to **Settings > Reader > Font Download**
 3. Browse available font families and tap to download
 4. Downloaded fonts appear immediately in **Settings > Reader > Font Family**
 
@@ -30,28 +42,47 @@ There are three ways to install fonts:
 ### Option 3: Manual SD card copy
 
 1. Download font files from the
-   [Releases page](https://github.com/crosspoint-reader/crosspoint-reader/releases/tag/sd-fonts)
+   [`sd-fonts` release](https://github.com/InsiderPhD/crosspoint-reader/releases/tag/sd-fonts)
+   (KatiePoint sizes) or upstream's
+   [`crosspoint-fonts` releases](https://github.com/crosspoint-reader/crosspoint-fonts/releases)
 2. Copy font family folders to `/.crosspoint/fonts/` on your SD card:
 
        SD Card Root/
        └── .crosspoint/
            └── fonts/
                ├── Bookerly-SD/
+               │   ├── Bookerly-SD_8.cpfont
+               │   ├── Bookerly-SD_10.cpfont
                │   ├── Bookerly-SD_12.cpfont
-               │   ├── Bookerly-SD_14.cpfont
-               │   ├── Bookerly-SD_16.cpfont
-               │   └── Bookerly-SD_18.cpfont
+               │   └── Bookerly-SD_14.cpfont
                └── ...
 
 3. Insert the SD card and power on your CrossPoint reader
 
 ## Available Pre-Built Fonts
 
-| Font | Best For | Languages |
-|------|----------|-----------|
-| Bookerly-SD | General reading | English, Western European |
-| NotoSansExtended | Multi-script reading | European, Greek, Cyrillic, Georgian, Armenian, Ethiopic |
-| NotoSansCJK | Chinese/Japanese/Korean | CJK + ASCII |
+The `sd-fonts` release has 30 families, each at 8/10/12/14 pt with regular,
+bold, italic and bold-italic where the source font has them:
+
+| Group | Families |
+|-------|----------|
+| Serif | Libron, Literata, Source Serif 4, Noto Serif, Noto Serif Extended, Merriweather, Lora, Gentium Book Plus, IBM Plex Serif, Bitter, Domitian, Libre Baskerville, Vollkorn |
+| Sans | Noto Sans Extended, Inter, Source Sans 3, IBM Plex Sans, Alegreya |
+| Monospace | IBM Plex Mono, Source Code Pro, JetBrains Mono |
+| Accessibility | OpenDyslexic, Atkinson Hyperlegible Next, Lexica Ultralegible |
+| Korean | Pretendard, Pretendard Medium, RIDIBatang, MaruBuri, MaruBuri SemiBold |
+| Japanese | Noto Sans CJK JP |
+
+Families whose scripts need a shaping engine or right-to-left layout (Hebrew,
+Arabic, the Indic scripts) are not in it: the firmware cannot lay them out yet.
+
+To rebuild and republish the set:
+
+    python3 lib/EpdFont/scripts/build-sd-fonts.py --clean --output-dir dist/fonts
+    gh release create sd-fonts dist/fonts/*/*.cpfont --prerelease --latest=false \
+      --title "SD Card Fonts (KatiePoint sizes, manual install)"
+
+It is marked as a pre-release so it never becomes the firmware's Latest.
 
 ## Converting Custom Fonts
 
@@ -66,7 +97,7 @@ To convert your own TrueType/OpenType fonts:
     python3 lib/EpdFont/scripts/fontconvert_sdcard.py \
       MyFont-Regular.ttf \
       --intervals latin-ext \
-      --sizes 12,14,16,18 \
+      --sizes 8,10,12,14 \
       --style regular \
       --name MyFont \
       --output-dir ./MyFont/
@@ -79,7 +110,7 @@ To convert your own TrueType/OpenType fonts:
       --italic MyFont-Italic.ttf \
       --bolditalic MyFont-BoldItalic.ttf \
       --intervals latin-ext \
-      --sizes 12,14,16,18 \
+      --sizes 8,10,12,14 \
       --name MyFont \
       --output-dir ./MyFont/
 

@@ -27,6 +27,7 @@ Usage:
 
 import freetype
 import struct
+import re
 import sys
 import os
 import math
@@ -87,10 +88,14 @@ INTERVAL_PRESETS = {
                     (0xFB00, 0xFB06)],
     "greek":       [(0x0370, 0x03FF), (0x1F00, 0x1FFF)],
     "cyrillic":    [(0x0400, 0x04FF), (0x0500, 0x052F)],
+    "hebrew":      [(0x0590, 0x05FF), (0xFB1D, 0xFB4F)],
+    "arabic":      [(0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF),
+                    (0xFB50, 0xFDF9), (0xFE70, 0xFEFF)],
     "georgian":    [(0x10A0, 0x10FF), (0x2D00, 0x2D2F)],
     "armenian":    [(0x0530, 0x058F)],
     "ethiopic":    [(0x1200, 0x137F), (0x1380, 0x139F), (0x2D80, 0x2DDF)],
     "vietnamese":  [(0x01A0, 0x01B0), (0x1EA0, 0x1EF9)],
+    "ipa-chars":   [(0x0250, 0x02AF), (0x02B0, 0x02FF)],
     "punctuation": [(0x2000, 0x206F)],
     "cjk":         [(0x3000, 0x303F), (0x3040, 0x309F), (0x30A0, 0x30FF),
                     (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0xFF00, 0xFFEF)],
@@ -104,7 +109,7 @@ INTERVAL_PRESETS = {
                     (0x25A0, 0x25FF), (0x2600, 0x26FF), (0x2700, 0x27BF)],
     # Composite preset for English-language literary fiction including scifi/popsci.
     # Greek for physics terms, math operators, miscellaneous symbols (♪♫♬), dingbats.
-    "reading":     [(0x0020, 0x024F), (0x0300, 0x036F), (0x0370, 0x03FF),
+    "reading":     [(0x0020, 0x024F), (0x02B0, 0x02FF), (0x0300, 0x036F), (0x0370, 0x03FF),
                     (0x0400, 0x04FF), (0x1E00, 0x1EFF), (0x2000, 0x206F),
                     (0x2070, 0x209F), (0x20A0, 0x20CF), (0x2150, 0x218F),
                     (0x2190, 0x21FF), (0x2200, 0x22FF), (0x2500, 0x257F),
@@ -125,6 +130,12 @@ def resolve_intervals(preset_str):
     all_intervals = []
     for name in preset_str.split(","):
         name = name.strip().lower()
+        # An explicit range, "(0x018F-0x018F)", for the odd code point a
+        # preset leaves out (the sd-fonts.yaml convention shared with upstream).
+        m = re.fullmatch(r"\((0x[0-9a-f]+)-(0x[0-9a-f]+)\)", name)
+        if m:
+            all_intervals.append((int(m.group(1), 16), int(m.group(2), 16)))
+            continue
         if name not in INTERVAL_PRESETS:
             print(f"Error: unknown interval preset '{name}'", file=sys.stderr)
             print(f"Available presets: {', '.join(sorted(INTERVAL_PRESETS.keys()))}", file=sys.stderr)
@@ -559,6 +570,19 @@ def rasterize_font_style(fontfile, size, intervals, style_id=0, force_autohint=F
                 continue
 
             bitmap = f.glyph.bitmap
+
+            # The glyph record stores width and height in a byte and the
+            # bearings in int16. A glyph the font draws absurdly large (an
+            # OpenDyslexic Bold U+1E04 is 296 rows tall) would corrupt the
+            # table; store it as a blank advance instead, like a missing glyph.
+            if bitmap.width > 255 or bitmap.rows > 255 or not (-32768 <= f.glyph.bitmap_left <= 32767) or \
+                    not (-32768 <= f.glyph.bitmap_top <= 32767):
+                print(f"  [{style_label}] WARNING: U+{code_point:04X} bitmap {bitmap.width}x{bitmap.rows} "
+                      f"exceeds the glyph record; stored blank", file=sys.stderr)
+                glyph = GlyphProps(0, 0, fp4_from_ft16_16(f.glyph.linearHoriAdvance), 0, 0, 0, total_bitmap_size,
+                                   code_point)
+                all_glyphs.append((glyph, b''))
+                continue
 
             if four_bit:
                 packed = pack_bitmap_4bit(bitmap, lut16)

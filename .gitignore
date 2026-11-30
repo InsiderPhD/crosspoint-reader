@@ -33,3 +33,6 @@ build
 # Full-flash dumps taken before the first upload (scripts/flash_backup.py).
 # They contain vendor firmware: never commit them.
 /device-backups/
+lib/EpdFont/scripts/downloaded_fonts/
+lib/EpdFont/scripts/instanced_fonts/
+lib/EpdFont/scripts/output/
