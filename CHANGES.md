@@ -4,6 +4,69 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ---
 
+## 2.0.0 — November 2026
+
+Finalises 2.0.0-rc1 to rc5. Tested on the X3, X4, X4 Pro, X4C and BOOX Picco. KatiePoint 2.0 catches up with upstream CrossPoint 2.0.0 and CrossInk 2.0, keeps this fork's own UI, and makes it easy to swap between the three firmwares on one SD card.
+
+**Coming from 1.x:** settings move to `/.crosspoint/katiepoint-settings.json` (imported from `settings.json` on first boot; the shared keys are written back in upstream's numbering), "Normal" line spacing becomes the +20% step, a single OPDS server moves into `opds.json`, the sleep-screen stats modes become the `stats` / `stats-dark` sleep themes, and `reading_stats.json` is imported once into the Witchhunt-shared `reading-stats.bin` slot file. **From any earlier build, rc5 included,** every book re-indexes once (section cache v53, `book.bin` v15, CSS cache v10). See `docs/swapping-firmware.md`.
+
+### Swap with CrossPoint and CrossInk
+
+- `koreader.json`, `opds.json` and `wifi.json` share their format with the other two firmwares; CrossInk's renamed cache folders are adopted back, so the reading position survives a swap.
+- Cache files and clippings carry fork markers, so none of the three firmwares misreads another's files. Every image refuses a `.bin` built for a different board; a failed SD update shows the flasher's result code.
+- Wi-Fi passwords and tokens saved on a different reader (shared SD card) are ignored and asked for again instead of failing with a confusing error. The firmware's own root folders stay out of the Library.
+- A What's New screen on first boot after an update, also under Settings → System → Release Notes. The About screen shows the FreeInk SDK commit.
+
+### Reading and layout
+
+- **Line spacing as a percentage** in 7 steps that match upstream; widow and orphan control; more CSS selectors, small caps, fieldset boxes and static GIFs; heading sizes on the X3/X4 while memory allows.
+- **Build while you read.** The first page of an unindexed chapter appears right away and the rest is laid out in 40 ms slices behind the page. The web uploader offers Split Long Chapters and Optimize Selected.
+- **Fonts.** Bookerly (8/10/12/14 pt, one step larger than before) is the only built-in reader family; Inter, OpenDyslexic and the monospace family moved to the SD font catalog (`lib/EpdFont/scripts/sd-fonts.yaml`) and install via Settings → Reader → Font Download, the web Fonts page or `/fonts`. 4-bit SD fonts (`fontconvert_sdcard.py --4bit`, `build-sd-fonts.py --4bit`) carry 16 tones on the 16-level panels. Saved `fontFamily` values for the removed families fall back to Bookerly.
+- **Text Darkness** (Normal / Dark / Darker) remaps the anti-aliased edge tones at render time, no re-index. One **Images** row (Display / Display (B&W) / Placeholder / Suppress) replaces the Images enum and the Image Grayscale toggle; the stored keys are unchanged.
+- **Reader controls:** Select Chapter and Rotate 180° as assignable actions; Tilt "next page only" and a tilt sensitivity (Low / Normal / High); the status bar can be centred and gains Chapter % and Date; the reader menu shows chapter, time left and reading speed on their own lines with a Status Bar row; a Delete Clippings action for the button boards. Power pages dictionary definitions when it is the page-turn key.
+- **Dictionary:** every entry and synonym is shown, XDXF dictionaries work, French elided words and words in CJK brackets are found, a word inside a definition can be looked up, a word the chosen dictionary lacks is tried in the other installed dictionaries, and the definition has a touch close target.
+- Highlights stay in place after a layout change, the reading pace is relearned after one, and the reader keeps reading after an EPUB contents jump.
+
+### 16 shades of grey
+
+- **X3.** Settings → Reader → **16-Level Text** (off by default) draws each page as a stack of 16-level planes (about 1.3 s a turn). Pictures are converted at 16 tones (`.px4` cache) and the sleep cover uses them. Text gains the extra tones with a 4-bit SD font only.
+- **X4 Pro with a UC8179 panel.** Sleep covers and picture pages at 16 levels with jpirnay's calibration. UC8279 units (most recent ones) are unchanged.
+- **Picco.** Picture pages ride the non-flashing 16-level text turn, 16-Level Text keeps 16 levels of anti-aliasing on TrueType fonts, and both paths honour dark mode (the composed page is complemented level by level).
+- **Sleep covers.** The 8-bit cover carries the source tones instead of a lifted 1-bit shadow (`GRAY8_COVER_STAMP`, old ones regenerate). A BookFusion book without an 8-bit cover builds one from the EPUB's own cover unless that is a progressive JPEG (decodes at 1/8 only; `JpegToBmpConverter::jpegFileIsProgressive`), so BookFusion's art is never swapped for a blur. Bottom-up BMP sleep images draw again. Progressive JPEG covers that came out as a grid of dark squares decode correctly (existing covers regenerate via BookFusion → Regenerate Cover or by deleting the book's cache folder).
+
+### Home, sleep and stats
+
+- **Licorice** home theme: clock, a Today card (opens Stats), a live tile with a folder and a random clipping, and the book row. Bookshelf gets a Clippings card; every theme a Clippings home item.
+- **Sleep screens are themes:** light, dark, stats, stats-dark and cover-crop are built in; the theme store previews a theme before installing; plugins can publish values for them (`sleep-vars.json`). The sleep frame is painted before plugin sleep delivery and the frontlight goes out as soon as sleep starts, also while charging asleep.
+- **Stats:** battery insights, reading rhythm, a Library tab; the live store is the Witchhunt-shared `reading-stats.bin` plus a `.kp.bin` sidecar and a CrossInk mirror. The JSON import has a 256 KB read cap and keeps a malformed file as `.corrupt.json`, never overwriting it (fixes the 50 KB read-cap wipe).
+
+### Sync
+
+- **CrossPoint Sync:** Smart Sync keeps the furthest position, positions land on the same text across devices, clippings sync, sign-up from the device, Sync Book in the book menus and Sync Books in File Transfer, reading stats with a cross-device streak and a session log that records the start and end position of each session. **Sync on Sleep** pushes the open book's position whenever the device sleeps from the reader. Clipping sync replies are spooled to the card and parsed from there, so a 4 KB clip from another device no longer fails every sync on the C3. A failed clippings sync no longer cancels the position sync.
+- **BookFusion (experimental):** highlights are mirrored both ways. A sync pulls highlights made on the web or phone into the book's clippings (BookFusion's UTF-16 offsets converted to codepoint offsets, text search as the fallback), deletes the BookFusion highlight of a clip deleted here (`.bfdeleted` journal) and removes a clip whose highlight was deleted on BookFusion. The Sync screen's chooser gains Sync highlights only, and Apply pulls before taking the position. Quick Sync (the reader long press) pushes only, a finished book syncs as 100% instead of being refused, the Wi-Fi connect step makes the one NTP attempt, early exits drop the radio, and the popups draw in dark-mode colours with one line per synced item. Sync settings submenu and a matching web card; Regenerate Cover remembers each book's cover link; the web uploader's BookFusion page; download failures say why and where.
+- **TLS on the C3 boards:** 2 KB TLS records (max_fragment_length) and 4096-bit RSA peers, which fixes the X3's "-1" sync on a fragmented heap. **Wi-Fi transmit power** setting (Default / 15 / 8.5 / 5 / 2 dBm).
+- **Hardcover:** Book menu → Hardcover (Dev Mode) to force a push or pick another matched book.
+
+### Touch boards (X4 Pro, Picco)
+
+- **Hold Action → Look Up & Highlight:** hold a word for its definition, keep holding and drag to clip; a tap on text turns the page. **Select Text** with handles and a Look Up / Clip toolbar. **Ask** lists Look Up / Clip / Select Text / Delete Highlight for a hold; a hold on a highlighted word offers to delete that clipping.
+- A key or zone still held when a confirmation opens cannot answer it. Swipe a row left to delete it in Browse Files, Tags/Authors/Series and bookmarks. Pause Page-Turn Gestures reader action. Light panel quick tiles: dark mode, full refresh, rotate, touch page turns and Bluetooth.
+- The touch UI keys off "this board has touch", Home reads Back on the press edge under Full Touch, and at least one reachable control always opens the book menu or goes Home.
+
+### OPDS, plugins and web
+
+- **OPDS:** several catalogs, OPDS 2 (JSON), a description preview before downloading, a download folder per catalog, OpenSearch description documents (calibre-web, COPS, Kavita) and Basic auth sent only after a 401 challenge from the catalog's own origin. Logins are never sent to another site after a redirect.
+- **Plugins (X4 Pro / X4C / Picco):** catalog paging and preview, uninstall, update checks, reading and sleep events, lazy job allocation, capped WebSocket slots, downloads restart when the server ignores Range, headless `/plugins-run`.
+- **USB Drive mode** (File Transfer → USB Drive) on the S3 boards. `/api/opds` and `/api/wifi` with matching Settings cards. WebDAV: `~HHHH` short aliases recognised, stale PUT state reset, failed copies rejected. Credential files are blocked from the web, plugin and WebDAV file routes.
+
+### BOOX Picco (experimental)
+
+Runs the Full Touch UI (Home is a swipe up from the bottom edge; a short Power press opens the reader menu), side keys as Up/Down, frontlight brightness and warmth with a dark-room minimum, and a slide switch that can toggle the frontlight, dark mode, Bluetooth, Auto Page Turn, the status bar or page-turn gestures. Images are app-only (`write-flash 0xE0000`) and run on Onyx's stock table or the optional two-slot table (`pio run -e picco-relayout -t upload`) that enables OTA and SD updates; the app-only upload fails closed. GPIO5 is the hall sensor and is left unassigned, so a magnetic case no longer reads as a held button. Dark mode no longer shows a white bezel ring. See `docs/picco.md`.
+
+### Performance
+
+Witchhunt ports: `book.bin` v15 with a ZIP stat per spine entry, section v53 with a 6-byte RenderStyle, byte-wise glyph blits, packed plane tiles, `lib/JsonText`, AsciiParse instead of `sscanf`, SdFat patches 0003–0006, silent reader resume at boot, X3 panel power-off when idle, strip grey-pass abort, TOC memo, panel prewarm on a turn, dither tables. Two JPEG cover thumbnails from one decode, the Dashboard cover drawn from a cached copy at its box size, two-slot in-place `progress.bin` saves, 2 KiB IPC task stacks on the S3 boards. The X4 Pro UC8279 panel is detected correctly (the rc2 hotfix), TLS tasks get a 16 KB stack on the PSRAM boards, and crash reports name the task and its stack bounds.
+
 ## 1.13.0-rc1 — October 2026 (pre-release)
 
 A catch-up release: it pulls in a large batch of upstream CrossPoint and CrossInk changes rather than adding new features of this fork's own. Tested on X3 and X4 Pro; the X4 and X4C images build but have not been run on hardware.
