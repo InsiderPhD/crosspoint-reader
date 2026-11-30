@@ -112,6 +112,9 @@ class BookFusionSyncActivity final : public Activity {
   // Highlights only: ours go up, BookFusion's come down, deletions both ways.
   // Neither side's reading position is touched.
   void performHighlightSync();
+  // ASK's Apply: pull the highlights (Sync Highlights on), then apply the
+  // fetched position and finish.
+  void applyRemoteAfterHighlightSync();
   void savePullBaseline();
   void finishCancelled();
 };

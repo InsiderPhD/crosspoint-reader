@@ -177,14 +177,19 @@ bool makeBookFusionPosition(const std::shared_ptr<Epub>& epub, const int spineIn
   }
 
   const int spineCount = epub->getSpineItemsCount();
-  if (spineCount <= 0 || spineIndex < 0 || spineIndex >= spineCount) {
+  if (spineCount <= 0 || spineIndex < 0 || spineIndex > spineCount) {
     return false;
   }
 
-  const float intra = pageToIntraSpineProgress(pageNumber, totalPages);
-  out.percentage = epub->calculateProgress(spineIndex, intra) * 100.0f;
-  out.chapterIndex = spineIndex;
-  out.pagePositionInBook = (static_cast<float>(spineIndex) + intra) / static_cast<float>(spineCount);
+  // The "End of book" screen sits one past the last spine item (currentSpineIndex
+  // == spineCount). Report it as the last item read to its end, so a finished
+  // book syncs as 100% instead of the sync refusing the position.
+  const bool pastEnd = spineIndex >= spineCount;
+  const int syncSpineIndex = pastEnd ? spineCount - 1 : spineIndex;
+  const float intra = pastEnd ? 1.0f : pageToIntraSpineProgress(pageNumber, totalPages);
+  out.percentage = epub->calculateProgress(syncSpineIndex, intra) * 100.0f;
+  out.chapterIndex = syncSpineIndex;
+  out.pagePositionInBook = (static_cast<float>(syncSpineIndex) + intra) / static_cast<float>(spineCount);
   return true;
 }
 
@@ -641,18 +646,6 @@ bool anchorPulledBookFusionHighlights(GfxRenderer& renderer, const std::shared_p
     LOG_ERR("BFS", "Failed to persist pulled highlight anchors");
   }
   return scratch.active();
-}
-
-bool syncBookFusionTimeWithNTP() {
-  // Delegate to the shared helper. Critical reason: this function used to call
-  // esp_sntp_init() directly, which DID update the system clock (time(nullptr)
-  // would return the synced time) but never flipped TimeUtils::syncedThisBoot
-  // or persisted APP_STATE.lastKnownValidTimestamp. The result was that the
-  // header date kept showing the "?" stale-clock prefix even after a
-  // successful sync, because getAuthoritativeTimestamp() returned 0 and we
-  // fell through to the persisted (now stale) timestamp. attemptIfStale() goes
-  // through TimeUtils::syncTimeWithNtp which sets both.
-  return WifiTimeSync::attemptIfStale();
 }
 
 void EpubReaderActivity::buildBookPageCache() {
@@ -5720,19 +5713,13 @@ void EpubReaderActivity::performKOReaderQuickSync() {
   const bool hasLastSyncedPosition =
       KOReaderSyncStateStore::loadLastSyncedPosition(epubPath.c_str(), lastSyncedPosition);
 
-  {
-    RenderLock lock(*this);
-    UITheme::drawSyncProgressPopup(renderer, tr(STR_KOREADER_SYNC), "Fetching current time...");
-    if (SETTINGS.darkMode) renderer.invertScreen();
-    renderer.displayBuffer();
-  }
-  const bool internetTimeSynced = syncBookFusionTimeWithNTP();
+  // connectWifiForSyncWithPopup already made this boot's NTP attempt (under its
+  // "Checking the time..." popup); a second one here only repeated the wait.
+  const bool internetTimeSynced = TimeUtils::isClockValid();
 
   {
     RenderLock lock(*this);
-    UITheme::drawSyncProgressPopup(renderer, tr(STR_KOREADER_SYNC), tr(STR_FETCH_PROGRESS));
-    if (SETTINGS.darkMode) renderer.invertScreen();
-    renderer.displayBuffer();
+    showSyncPopup(tr(STR_KOREADER_SYNC), tr(STR_FETCH_PROGRESS));
   }
 
   KOReaderProgress remoteProgress;
@@ -5777,9 +5764,7 @@ void EpubReaderActivity::performKOReaderQuickSync() {
         RenderLock lock(*this);
         char msg[72];
         snprintf(msg, sizeof(msg), "Applying remote progress (%.0f%%)...", remoteProgress.percentage * 100.0f);
-        UITheme::drawSyncProgressPopup(renderer, tr(STR_KOREADER_SYNC), msg);
-        if (SETTINGS.darkMode) renderer.invertScreen();
-        renderer.displayBuffer();
+        showSyncPopup(tr(STR_KOREADER_SYNC), msg);
       }
 
       currentSpineIndex = remotePos.spineIndex;
@@ -5823,9 +5808,7 @@ void EpubReaderActivity::performKOReaderQuickSync() {
   if (shouldUploadProgress) {
     {
       RenderLock lock(*this);
-      UITheme::drawSyncProgressPopup(renderer, tr(STR_KOREADER_SYNC), tr(STR_UPLOAD_PROGRESS));
-      if (SETTINGS.darkMode) renderer.invertScreen();
-      renderer.displayBuffer();
+      showSyncPopup(tr(STR_KOREADER_SYNC), tr(STR_UPLOAD_PROGRESS));
     }
 
     KOReaderProgress uploadProgress;
@@ -5855,19 +5838,17 @@ void EpubReaderActivity::performKOReaderQuickSync() {
   {
     RenderLock lock(*this);
     if (appliedRemoteProgress) {
-      UITheme::drawSyncProgressPopup(renderer, tr(STR_KOREADER_SYNC), "Pulled remote progress to device");
+      showSyncPopup(tr(STR_KOREADER_SYNC), "Pulled remote progress to device");
     } else if (alreadyUpToDate) {
-      UITheme::drawSyncProgressPopup(renderer, tr(STR_KOREADER_SYNC), "Progress already up to date.");
+      showSyncPopup(tr(STR_KOREADER_SYNC), "Progress already up to date.");
     } else if (uploadResult == KOReaderSyncClient::OK) {
-      UITheme::drawSyncProgressPopup(renderer, tr(STR_KOREADER_SYNC), "Pushed local progress to server");
+      showSyncPopup(tr(STR_KOREADER_SYNC), "Pushed local progress to server");
     } else {
       char errorMsg[96];
       snprintf(errorMsg, sizeof(errorMsg), "%s:\n%s", tr(STR_SYNC_FAILED_MSG),
                KOReaderSyncClient::errorString(uploadResult));
-      UITheme::drawSyncProgressPopup(renderer, tr(STR_KOREADER_SYNC), errorMsg);
+      showSyncPopup(tr(STR_KOREADER_SYNC), errorMsg);
     }
-    if (SETTINGS.darkMode) renderer.invertScreen();
-    renderer.displayBuffer();
   }
 
   vTaskDelay(1200 / portTICK_PERIOD_MS);
@@ -5884,14 +5865,17 @@ void EpubReaderActivity::performKOReaderQuickSync() {
   requestUpdateAndWait();
 }
 
+void EpubReaderActivity::showSyncPopup(const char* title, const char* message) {
+  UITheme::drawSyncProgressPopup(renderer, title, message, SETTINGS.darkMode != 0);
+  renderer.displayBuffer();
+}
+
 void EpubReaderActivity::connectWifiForSyncWithPopup(std::function<void()> onSuccess, const char* syncTitle) {
   const char* title = (syncTitle && syncTitle[0] != '\0') ? syncTitle : "BookFusion Sync";
   // Show connecting popup
   {
     RenderLock lock(*this);
-    UITheme::drawSyncProgressPopup(renderer, title, "Connecting to WiFi...");
-    if (SETTINGS.darkMode) renderer.invertScreen();
-    renderer.displayBuffer();
+    showSyncPopup(title, "Connecting to WiFi...");
   }
 
   // Load WiFi credentials
@@ -5903,10 +5887,7 @@ void EpubReaderActivity::connectWifiForSyncWithPopup(std::function<void()> onSuc
     // No saved networks, show error popup
     {
       RenderLock lock(*this);
-      UITheme::drawSyncProgressPopup(renderer, title,
-                                     "No WiFi networks configured.\nPlease set up WiFi in Settings first.");
-      if (SETTINGS.darkMode) renderer.invertScreen();
-      renderer.displayBuffer();
+      showSyncPopup(title, "No WiFi networks configured.\nPlease set up WiFi in Settings first.");
     }
     vTaskDelay(2000 / portTICK_PERIOD_MS);
     return;
@@ -5917,9 +5898,7 @@ void EpubReaderActivity::connectWifiForSyncWithPopup(std::function<void()> onSuc
     // Network found but no credentials
     {
       RenderLock lock(*this);
-      UITheme::drawSyncProgressPopup(renderer, title, "WiFi credentials not found.\nPlease reconnect in Settings.");
-      if (SETTINGS.darkMode) renderer.invertScreen();
-      renderer.displayBuffer();
+      showSyncPopup(title, "WiFi credentials not found.\nPlease reconnect in Settings.");
     }
     vTaskDelay(2000 / portTICK_PERIOD_MS);
     return;
@@ -5968,49 +5947,53 @@ void EpubReaderActivity::connectWifiForSyncWithPopup(std::function<void()> onSuc
       RenderLock lock(*this);
       char statusMsg[64];
       snprintf(statusMsg, sizeof(statusMsg), "Connecting to WiFi...\n(%d/%d)", attempts / 10, maxAttempts / 10);
-      UITheme::drawSyncProgressPopup(renderer, title, statusMsg);
-      if (SETTINGS.darkMode) renderer.invertScreen();
-      renderer.displayBuffer();
+      showSyncPopup(title, statusMsg);
     }
   }
 
   if (WiFi.status() == WL_CONNECTED) {
     LOG_DBG("BFS", "WiFi connected successfully");
 
-    // Show success popup briefly
+    // Catch the NTP sync at the earliest possible moment after the connect, so
+    // quick-syncs that fail mid-flow still leave us with a fresh wall-clock for
+    // the rest of the boot. This is the ONE blocking attempt of the flow (up to
+    // ~9 s on a network that drops NTP); the sync bodies only read the clock.
+    // A no-op once the clock is valid this boot, so the popup is usually gone
+    // before the panel finishes drawing it.
     {
       RenderLock lock(*this);
-      UITheme::drawSyncProgressPopup(renderer, title, "WiFi connected!");
-      if (SETTINGS.darkMode) renderer.invertScreen();
-      renderer.displayBuffer();
+      showSyncPopup(title, tr(STR_BF_CHECKING_TIME));
     }
-
-    vTaskDelay(500 / portTICK_PERIOD_MS);
-
-    // Catch the NTP sync at the earliest possible moment after the connect.
-    // performBookFusionSync also calls attemptIfStale later, but doing it here
-    // means quick-syncs that fail mid-flow still leave us with a fresh
-    // wall-clock for the rest of the boot.
     WifiTimeSync::attemptIfStale();
 
     // Proceed with sync
     onSuccess();
+
+    // The sync bodies drop the radio on their normal exit. Their early exits
+    // (nothing to send, reload failure) used to return with WiFi still up and
+    // draining the battery until the next sleep; make the teardown unconditional.
+    if (WiFi.getMode() != WIFI_OFF) {
+      LOG_DBG("BFS", "Sync returned with WiFi up; tearing it down");
+      BookFusionSyncClient::closeConnection();
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+      delay(100);
+      BluetoothHIDManager::getInstance().noteWifiActivity();
+    }
   } else {
     LOG_DBG("BFS", "WiFi connection failed");
 
     // Show failure popup
     {
       RenderLock lock(*this);
-      UITheme::drawSyncProgressPopup(renderer, title, "WiFi connection failed.\nPlease check your settings.");
-      if (SETTINGS.darkMode) renderer.invertScreen();
-      renderer.displayBuffer();
+      showSyncPopup(title, "WiFi connection failed.\nPlease check your settings.");
     }
     vTaskDelay(2000 / portTICK_PERIOD_MS);
   }
 }
 
 namespace {
-constexpr int BF_QUICK_SYNC_STEPS = 5;
+constexpr int BF_QUICK_SYNC_STEPS = 4;
 
 // "Step 2 of 5\n<text>" for the Quick Sync popup.
 void formatSyncStep(char* out, const size_t size, const int step, const char* text) {
@@ -6047,16 +6030,9 @@ void EpubReaderActivity::performBookFusionSync() {
   // Perform bi-directional sync
   LOG_DBG("BFS", "Starting BookFusion sync for book %u", bookId);
 
-  // Show initial sync popup
-  {
-    RenderLock lock(*this);
-    char msg[96];
-    formatSyncStep(msg, sizeof(msg), 1, tr(STR_BF_CHECKING_TIME));
-    UITheme::drawSyncProgressPopup(renderer, tr(STR_BF_SYNC), msg);
-    if (SETTINGS.darkMode) renderer.invertScreen();
-    renderer.displayBuffer();
-  }
-  const bool internetTimeSynced = syncBookFusionTimeWithNTP();
+  // connectWifiForSyncWithPopup already made this boot's NTP attempt (under its
+  // "Checking the time..." popup); a second one here only repeated the wait.
+  const bool internetTimeSynced = TimeUtils::isClockValid();
   // Hardcover reads the stats record, so bring it up to this page first.
   recordStatsProgress();
 
@@ -6071,10 +6047,16 @@ void EpubReaderActivity::performBookFusionSync() {
   // Convert local position to BookFusion format
   BookFusionPosition localBfPos;
   if (!makeBookFusionPosition(epub, currentSpineIndex, currentPage, totalPages, localBfPos)) {
-    LOG_DBG("BFS", "Could not build local BookFusion position, performing refresh instead");
-    RenderLock lock;
-    renderer.displayBuffer(HalDisplay::FULL_REFRESH);
-    return;
+    LOG_ERR("BFS", "Could not build local BookFusion position (spine %d of %d)", currentSpineIndex,
+            epub ? epub->getSpineItemsCount() : -1);
+    {
+      RenderLock lock(*this);
+      showSyncPopup(tr(STR_BF_SYNC), tr(STR_SYNC_FAILED_MSG));
+    }
+    vTaskDelay(1500 / portTICK_PERIOD_MS);
+    pagesUntilFullRefresh = 1;
+    requestUpdate();
+    return;  // connectWifiForSyncWithPopup drops the radio
   }
   // Local position is captured; free the chapter layout AND the book metadata
   // before the TLS session starts. Under the old mbedTLS transport the
@@ -6092,7 +6074,7 @@ void EpubReaderActivity::performBookFusionSync() {
     // the framebuffer, so wipe the inflate scratch it held; the page is
     // repainted in full when the sync ends.
     if (SETTINGS.bookfusionSyncHighlights && resolveBookFusionHighlightOffsets(renderer, epub)) {
-      renderer.clearScreen();
+      renderer.clearScreen(SETTINGS.darkMode ? 0x00 : 0xFF);  // the page's background, in dark mode too
     }
     // Bookmarks likewise: read the file and map positions while the book is loaded.
     pendingBookmarks = bookmarkPush.prepare(epub);
@@ -6113,10 +6095,8 @@ void EpubReaderActivity::performBookFusionSync() {
   {
     RenderLock lock(*this);
     char msg[96];
-    formatSyncStep(msg, sizeof(msg), 2, tr(STR_BF_DOWNLOADING_PROGRESS));
-    UITheme::drawSyncProgressPopup(renderer, tr(STR_BF_SYNC), msg);
-    if (SETTINGS.darkMode) renderer.invertScreen();
-    renderer.displayBuffer();
+    formatSyncStep(msg, sizeof(msg), 1, tr(STR_BF_DOWNLOADING_PROGRESS));
+    showSyncPopup(tr(STR_BF_SYNC), msg);
   }
 
   // First, try to fetch remote progress from BookFusion
@@ -6201,10 +6181,8 @@ void EpubReaderActivity::performBookFusionSync() {
         char text[72];
         snprintf(text, sizeof(text), tr(STR_BF_APPLYING_PROGRESS_FORMAT), remoteBfPos.percentage);
         char msg[112];
-        formatSyncStep(msg, sizeof(msg), 3, text);
-        UITheme::drawSyncProgressPopup(renderer, tr(STR_BF_SYNC), msg);
-        if (SETTINGS.darkMode) renderer.invertScreen();
-        renderer.displayBuffer();
+        formatSyncStep(msg, sizeof(msg), 2, text);
+        showSyncPopup(tr(STR_BF_SYNC), msg);
       }
 
       int remoteSpineIndex = 0;
@@ -6269,10 +6247,8 @@ void EpubReaderActivity::performBookFusionSync() {
       char text[72];
       snprintf(text, sizeof(text), tr(STR_BF_UPLOADING_PROGRESS_FORMAT), localBfPos.percentage);
       char msg[112];
-      formatSyncStep(msg, sizeof(msg), 3, text);
-      UITheme::drawSyncProgressPopup(renderer, tr(STR_BF_SYNC), msg);
-      if (SETTINGS.darkMode) renderer.invertScreen();
-      renderer.displayBuffer();
+      formatSyncStep(msg, sizeof(msg), 2, text);
+      showSyncPopup(tr(STR_BF_SYNC), msg);
     }
 
     BookFusionPosition uploadedBfPos = localBfPos;
@@ -6312,10 +6288,8 @@ void EpubReaderActivity::performBookFusionSync() {
         snprintf(text, sizeof(text), tr(STR_BF_SYNCING_BOOKMARKS_FORMAT), pendingBookmarks);
       }
       char msg[96];
-      formatSyncStep(msg, sizeof(msg), 4, text);
-      UITheme::drawSyncProgressPopup(renderer, tr(STR_BF_SYNC), msg);
-      if (SETTINGS.darkMode) renderer.invertScreen();
-      renderer.displayBuffer();
+      formatSyncStep(msg, sizeof(msg), 3, text);
+      showSyncPopup(tr(STR_BF_SYNC), msg);
     }
     bookmarksPushed = bookmarkPush.push(bookId);
     if (SETTINGS.bookfusionSyncHighlights) {
@@ -6327,15 +6301,20 @@ void EpubReaderActivity::performBookFusionSync() {
             char text[56];
             snprintf(text, sizeof(text), tr(STR_BF_SYNCING_HIGHLIGHT_FORMAT), current, total);
             char msg[96];
-            formatSyncStep(msg, sizeof(msg), 4, text);
-            UITheme::drawSyncProgressPopup(self->renderer, tr(STR_BF_SYNC), msg);
-            if (SETTINGS.darkMode) self->renderer.invertScreen();
-            self->renderer.displayBuffer();
+            formatSyncStep(msg, sizeof(msg), 3, text);
+            self->showSyncPopup(tr(STR_BF_SYNC), msg);
           },
           this);
     }
   }
   bookmarkPush.commit();
+
+  // Quick sync is push-only for highlights: new clippings go up (above), but
+  // highlights made elsewhere are NOT pulled here. The pull is a list request
+  // plus a chapter-XHTML search per pulled highlight to anchor it, which made
+  // the one-gesture sync noticeably long; the reader menu's Sync row
+  // (BookFusionSyncActivity, "Highlights only" or Apply) is where the pull and
+  // the deletion journal are processed.
 
   // Hardcover, when it is set up: same progress, its own server. The BookFusion
   // session is closed first so the two never hold TLS buffers at once.
@@ -6345,10 +6324,8 @@ void EpubReaderActivity::performBookFusionSync() {
     {
       RenderLock lock(*this);
       char msg[96];
-      formatSyncStep(msg, sizeof(msg), 5, tr(STR_HARDCOVER_UPDATING));
-      UITheme::drawSyncProgressPopup(renderer, tr(STR_BF_SYNC), msg);
-      if (SETTINGS.darkMode) renderer.invertScreen();
-      renderer.displayBuffer();
+      formatSyncStep(msg, sizeof(msg), 4, tr(STR_HARDCOVER_UPDATING));
+      showSyncPopup(tr(STR_BF_SYNC), msg);
     }
     BookFusionSyncClient::closeConnection();
     bool lentFramebuffer = false;
@@ -6361,24 +6338,25 @@ void EpubReaderActivity::performBookFusionSync() {
       // wolfSSL used the framebuffer as heap; the popup below draws over
       // whatever is there, and the page is repainted in full when the sync ends.
       RenderLock lock(*this);
-      renderer.clearScreen();
+      renderer.clearScreen(SETTINGS.darkMode ? 0x00 : 0xFF);
     }
   }
 
-  // Appended to every completion message below, a line per extra thing synced.
-  char extraLines[160] = {};
+  // Appended to every completion message below, a line per extra thing synced
+  // (the popup breaks on '\n'). Heap: one short string for the popup's lifetime,
+  // kept off the loop task's stack.
+  std::string extraLines;
+  extraLines.reserve(224);
   {
-    size_t used = 0;
     const auto appendLine = [&](const char* text) {
-      if (used >= sizeof(extraLines) - 1) return;
-      const int n = snprintf(extraLines + used, sizeof(extraLines) - used, "\n%s", text);
-      if (n > 0) used = std::min(used + static_cast<size_t>(n), sizeof(extraLines) - 1);
+      extraLines += '\n';
+      extraLines += text;
     };
     char line[56];
     if (highlightsPushed == 1) {
-      appendLine(tr(STR_BF_HIGHLIGHT_SYNCED_ONE));
+      appendLine(tr(STR_BF_CLIPPING_PUSHED_ONE));
     } else if (highlightsPushed > 1) {
-      snprintf(line, sizeof(line), tr(STR_BF_HIGHLIGHTS_SYNCED_FORMAT), highlightsPushed);
+      snprintf(line, sizeof(line), tr(STR_BF_CLIPPINGS_PUSHED_FORMAT), highlightsPushed);
       appendLine(line);
     }
     if (bookmarksPushed == 1) {
@@ -6396,26 +6374,25 @@ void EpubReaderActivity::performBookFusionSync() {
   // Show completion popup
   {
     RenderLock lock(*this);
-    char msg[288];
+    std::string msg;
+    msg.reserve(96 + extraLines.size());
     char detail[64];
     if (appliedRemoteProgress) {
       snprintf(detail, sizeof(detail), tr(STR_BF_APPLIED_FORMAT), remoteBfPos.percentage);
-      snprintf(msg, sizeof(msg), "%s\n%s%s", tr(STR_BF_PULLED), detail, extraLines);
+      msg = std::string(tr(STR_BF_PULLED)) + '\n' + detail + extraLines;
     } else if (alreadyUpToDate) {
-      snprintf(msg, sizeof(msg), "%s%s", tr(STR_BF_UP_TO_DATE), extraLines);
+      msg = std::string(tr(STR_BF_UP_TO_DATE)) + extraLines;
     } else if (skippedUploadForReread) {
-      snprintf(msg, sizeof(msg), "%s\n%s%s", tr(STR_BF_REREAD_DETECTED), tr(STR_BF_REREAD_KEPT), extraLines);
+      msg = std::string(tr(STR_BF_REREAD_DETECTED)) + '\n' + tr(STR_BF_REREAD_KEPT) + extraLines;
     } else if (uploadResult == BookFusionSyncClient::OK) {
       LOG_DBG("BFS", "Progress uploaded successfully");
       snprintf(detail, sizeof(detail), tr(STR_BF_UPLOADED_FORMAT), localBfPos.percentage);
-      snprintf(msg, sizeof(msg), "%s\n%s%s", tr(STR_BF_PUSHED), detail, extraLines);
+      msg = std::string(tr(STR_BF_PUSHED)) + '\n' + detail + extraLines;
     } else {
       LOG_DBG("BFS", "Upload failed: %s", BookFusionSyncClient::errorString(uploadResult));
-      snprintf(msg, sizeof(msg), "%s\n%s", tr(STR_SYNC_FAILED_MSG), BookFusionSyncClient::errorString(uploadResult));
+      msg = std::string(tr(STR_SYNC_FAILED_MSG)) + '\n' + BookFusionSyncClient::errorString(uploadResult);
     }
-    UITheme::drawSyncProgressPopup(renderer, tr(STR_BF_SYNC), msg);
-    if (SETTINGS.darkMode) renderer.invertScreen();
-    renderer.displayBuffer();
+    showSyncPopup(tr(STR_BF_SYNC), msg.c_str());
   }
 
   // Wait briefly to show the completion message, then redraw the page so

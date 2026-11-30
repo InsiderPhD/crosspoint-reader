@@ -90,7 +90,12 @@ class UITheme {
                                                      bool pinned = false, bool fileOnly = false,
                                                      bool includeSync = false);
 
-  static void drawSyncProgressPopup(GfxRenderer& renderer, const char* title, const char* statusMessage);
+  // dark: draw the popup in dark-mode colours (black card, white text) on top of
+  // whatever the framebuffer holds, so the caller must NOT invertScreen()
+  // afterwards. Inverting the whole buffer after drawing flips the page under
+  // the popup too, which is wrong whenever that page was already inverted.
+  static void drawSyncProgressPopup(GfxRenderer& renderer, const char* title, const char* statusMessage,
+                                    bool dark = false);
 
   // Where the button hints sit, expressed as a per-edge reserve in the CURRENT
   // logical frame. Screens subtract these before laying out, so content never

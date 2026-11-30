@@ -49,13 +49,13 @@ namespace {
 void appendHighlightMirrorLines(std::string& detail, const int sent, const int pulled, const int removed) {
   char buf[48];
   if (sent > 0) {
-    snprintf(buf, sizeof(buf), sent == 1 ? tr(STR_BF_HIGHLIGHT_SENT_ONE) : tr(STR_BF_HIGHLIGHTS_SENT_FORMAT), sent);
+    snprintf(buf, sizeof(buf), sent == 1 ? tr(STR_BF_CLIPPING_PUSHED_ONE) : tr(STR_BF_CLIPPINGS_PUSHED_FORMAT), sent);
     if (!detail.empty()) detail += '\n';
     detail += buf;
   }
   if (pulled > 0) {
-    snprintf(buf, sizeof(buf), pulled == 1 ? tr(STR_BF_HIGHLIGHT_PULLED_ONE) : tr(STR_BF_HIGHLIGHTS_PULLED_FORMAT),
-             pulled);
+    snprintf(buf, sizeof(buf),
+             pulled == 1 ? tr(STR_BF_HIGHLIGHT_PULLED_DEVICE_ONE) : tr(STR_BF_HIGHLIGHTS_PULLED_DEVICE_FORMAT), pulled);
     if (!detail.empty()) detail += '\n';
     detail += buf;
   }
@@ -137,9 +137,12 @@ std::string BookFusionSyncActivity::chapterNameForSpine(int spineIndex) const {
 void BookFusionSyncActivity::fillLocalCard(const float percentage, const int bookmarks, const char* lastSyncIso) {
   localCard.shown = true;
   localCard.percentage = percentage;
-  localCard.chapter = chapterNameForSpine(currentSpineIndex);
+  // On the "End of book" screen the reader sits one past the last spine item;
+  // name that last chapter rather than a section that does not exist.
+  const int lastSpine = epub ? epub->getSpineItemsCount() - 1 : 0;
+  localCard.chapter = chapterNameForSpine(std::max(0, std::min(currentSpineIndex, lastSpine)));
   localCard.pageText.clear();
-  if (totalPages > 0) {
+  if (totalPages > 0 && currentSpineIndex <= lastSpine) {  // past the end, the page count is the last chapter's
     char buf[32];
     snprintf(buf, sizeof(buf), tr(STR_SYNC_PAGE_FORMAT), currentPage + 1, totalPages);
     localCard.pageText = buf;
@@ -211,11 +214,10 @@ void BookFusionSyncActivity::loop() {
       requestUpdate();
     } else if (mappedInput.wasReleased(Button::Confirm)) {
       if (selectedOption == OPT_APPLY_REMOTE && canApplyRemote) {
-        // Apply: hand the resolved position back to the reader; the result
-        // handler jumps to the chapter and applies the intra-fraction.
-        savePullBaseline();
-        setResult(SyncResult{resolvedSpineIndex, 0, resolvedIntra});
-        finish();
+        // Apply: mirror the highlights as a Pull would, then hand the resolved
+        // position back to the reader; the result handler jumps to the chapter
+        // and applies the intra-fraction.
+        applyRemoteAfterHighlightSync();
       } else {
         {
           RenderLock lock(*this);
@@ -491,8 +493,11 @@ void BookFusionSyncActivity::performPull() {
     TlsFramebufferBorrow borrow(renderer);
     result = BookFusionSyncClient::getProgress(bookId, remoteBfPos);
     if (result == BookFusionSyncClient::OK) {
-      // Highlights are mirrored on a pull too (nothing of ours goes up here).
-      if (SETTINGS.bookfusionSyncHighlights)
+      // Highlights are mirrored on a pull too (nothing of ours goes up here) —
+      // but only on an actual Pull. ASK is the fetch that fills the chooser;
+      // its mirror waits for the user to pick Apply (applyRemoteAfterHighlightSync),
+      // Upload (performPush) or Sync highlights only.
+      if (SETTINGS.bookfusionSyncHighlights && direction == Direction::PULL)
         highlightsPulled = pullBookFusionHighlights(epub, bookId, &highlightsRemoved, &remoteHighlights, nullptr);
       BookFusionSyncClient::countBookmarks(bookId, &remoteBookmarks);
       if (remoteHighlights < 0) BookFusionSyncClient::countHighlights(bookId, &remoteHighlights);
@@ -689,6 +694,37 @@ void BookFusionSyncActivity::performHighlightSync() {
   LOG_INF("BFS", "Highlight sync: %d sent, %d pulled, %d removed, %d on BookFusion (%s)", sent, pulled, removed,
           remoteHighlights, BookFusionSyncClient::errorString(pullResult));
   requestUpdate();
+}
+
+// ASK's Apply row. The chooser's fetch left the highlights alone; this is the
+// user pulling, so BookFusion's highlights come down (and the clips deleted here
+// go) exactly as on a Pull, before the reader takes the position. Nothing of
+// ours is uploaded.
+void BookFusionSyncActivity::applyRemoteAfterHighlightSync() {
+  if (SETTINGS.bookfusionSyncHighlights) {
+    {
+      RenderLock lock(*this);
+      state = SYNCING;
+      statusMessage = stepStatus(2, tr(STR_BF_SYNCING_HIGHLIGHTS));
+      powerDownAfterRender = true;  // blocking network calls follow
+    }
+    requestUpdateAndWait();
+    int pulled = 0;
+    int removed = 0;
+    int remoteHighlights = -1;
+    {
+      TlsFramebufferBorrow borrow(renderer);
+      pulled = pullBookFusionHighlights(epub, bookId, &removed, &remoteHighlights, nullptr);
+    }
+    {
+      RenderLock lock(*this);
+      if (pulled > 0) anchorPulledBookFusionHighlights(renderer, epub);
+    }
+    LOG_INF("BFS", "Apply: %d highlights pulled, %d removed, %d on BookFusion", pulled, removed, remoteHighlights);
+  }
+  savePullBaseline();
+  setResult(SyncResult{resolvedSpineIndex, 0, resolvedIntra});
+  finish();
 }
 
 // Record the fetched remote position as this book's sync baseline, so the next

@@ -320,23 +320,17 @@ UITheme::BookOptionsPopupLayout UITheme::drawBookOptionsPopup(GfxRenderer& rende
   return {Rect{px, py, POPUP_W, popupH}, py + titleBlockH + INFO_COUNT * INFO_H, OPTION_H};
 }
 
-void UITheme::drawSyncProgressPopup(GfxRenderer& renderer, const char* title, const char* statusMessage) {
-  // Some callers compose multi-part messages with '\n'; the glyph renderer has
-  // no glyph for codepoint 10 and wrappedText doesn't treat it as a break, so
-  // flatten newlines to spaces and let the wrapping do its job.
-  char sanitized[160];
-  strlcpy(sanitized, statusMessage ? statusMessage : "", sizeof(sanitized));
-  for (char* c = sanitized; *c; ++c) {
-    if (*c == '\n' || *c == '\r') *c = ' ';
-  }
-  statusMessage = sanitized;
-
+void UITheme::drawSyncProgressPopup(GfxRenderer& renderer, const char* title, const char* statusMessage,
+                                    const bool dark) {
   const int pageWidth = renderer.getScreenWidth();
   const int pageHeight = renderer.getScreenHeight();
   constexpr int POPUP_W = 320;
   constexpr int BORDER = 2;
   constexpr int H_PAD = 16;
   constexpr int LINE_V_PAD = 12;
+  // Lines a status may take: a sync lists the progress, clippings, highlights,
+  // bookmarks and Hardcover, a line each.
+  constexpr int MAX_STATUS_LINES = 8;
 
   const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
 
@@ -344,29 +338,52 @@ void UITheme::drawSyncProgressPopup(GfxRenderer& renderer, const char* title, co
   const auto titleLines = renderer.wrappedText(UI_10_FONT_ID, title, POPUP_W - H_PAD * 2, 2);
   const int titleBlockH = LINE_V_PAD + static_cast<int>(titleLines.size()) * lineH + LINE_V_PAD;
 
-  const auto statusLines = renderer.wrappedText(UI_10_FONT_ID, statusMessage, POPUP_W - H_PAD * 2, 3);
+  // Callers separate the parts of a message with '\n'. The glyph renderer has
+  // no glyph for codepoint 10 and wrappedText doesn't treat it as a break, so
+  // each part is wrapped on its own and starts a new line. Heap: one small
+  // vector of short strings for the duration of the draw.
+  std::vector<std::string> statusLines;
+  statusLines.reserve(MAX_STATUS_LINES);
+  {
+    const char* part = statusMessage ? statusMessage : "";
+    while (static_cast<int>(statusLines.size()) < MAX_STATUS_LINES) {
+      const char* end = part;
+      while (*end && *end != '\n' && *end != '\r') ++end;
+      char segment[128];
+      snprintf(segment, sizeof(segment), "%.*s", static_cast<int>(end - part), part);
+      const int room = MAX_STATUS_LINES - static_cast<int>(statusLines.size());
+      for (auto& line : renderer.wrappedText(UI_10_FONT_ID, segment, POPUP_W - H_PAD * 2, room)) {
+        statusLines.push_back(std::move(line));
+      }
+      while (*end == '\n' || *end == '\r') ++end;
+      if (*end == '\0') break;
+      part = end;
+    }
+  }
   const int statusBlockH = LINE_V_PAD + static_cast<int>(statusLines.size()) * lineH + LINE_V_PAD;
 
   const int popupH = titleBlockH + statusBlockH + H_PAD;
   const int px = (pageWidth - POPUP_W) / 2;
   const int py = (pageHeight - popupH) / 2;
 
-  // Draw popup background and border
-  renderer.fillRect(px, py, POPUP_W, popupH, false);
-  renderer.drawRect(px, py, POPUP_W, popupH, BORDER, true);
+  // Draw popup background and border. `ink` is the text/border colour and the
+  // card is filled with its opposite.
+  const bool ink = !dark;
+  renderer.fillRect(px, py, POPUP_W, popupH, !ink);
+  renderer.drawRect(px, py, POPUP_W, popupH, BORDER, ink);
 
   // Draw title
   for (int i = 0; i < static_cast<int>(titleLines.size()); i++) {
-    renderer.drawText(UI_10_FONT_ID, px + H_PAD, py + LINE_V_PAD + i * lineH, titleLines[i].c_str(), true);
+    renderer.drawText(UI_10_FONT_ID, px + H_PAD, py + LINE_V_PAD + i * lineH, titleLines[i].c_str(), ink);
   }
 
   // Draw separator line
-  renderer.drawLine(px + BORDER, py + titleBlockH, px + POPUP_W - BORDER - 1, py + titleBlockH);
+  renderer.drawLine(px + BORDER, py + titleBlockH, px + POPUP_W - BORDER - 1, py + titleBlockH, ink);
 
   // Draw status message
   for (int i = 0; i < static_cast<int>(statusLines.size()); i++) {
     renderer.drawText(UI_10_FONT_ID, px + H_PAD, py + titleBlockH + LINE_V_PAD + i * lineH, statusLines[i].c_str(),
-                      true);
+                      ink);
   }
 }
 

@@ -455,6 +455,10 @@ class EpubReaderActivity final : public Activity {
   CrossPointPosition koSyncLocalPosition(int currentPage, int totalPages) const;
   void performBookFusionSync();
   void connectWifiForSyncWithPopup(std::function<void()> onSuccess, const char* syncTitle = "BookFusion Sync");
+  // One quick-sync status popup, drawn over the page and pushed to the panel.
+  // Caller holds the RenderLock. In dark mode the popup is drawn in dark
+  // colours on the already-inverted page; nothing here inverts the buffer.
+  void showSyncPopup(const char* title, const char* message);
 
  public:
   explicit EpubReaderActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::unique_ptr<Epub> epub,
