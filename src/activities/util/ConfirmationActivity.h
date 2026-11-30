@@ -4,6 +4,7 @@
 
 #include "../../fontIds.h"
 #include "../Activity.h"
+#include "util/HeldButtonGuard.h"
 
 class ConfirmationActivity : public Activity {
  private:
@@ -19,6 +20,10 @@ class ConfirmationActivity : public Activity {
   std::string safeBody;
   int startY = 0;
   int lineHeight = 0;
+  // A dialog opened by a reader long press (Delete Clippings on a held key)
+  // arrives while that key is still down: its release must not answer the
+  // question. Keys already held when the dialog opened are ignored until let go.
+  HeldButtonGuard heldGuard;
 
 #if FREEINK_CAP_TOUCH
   // The X4 Pro has no bottom hint bar (buttonHintsHeight = 0), so the

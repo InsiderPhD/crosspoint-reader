@@ -11,6 +11,7 @@ ConfirmationActivity::ConfirmationActivity(GfxRenderer& renderer, MappedInputMan
 
 void ConfirmationActivity::onEnter() {
   Activity::onEnter();
+  heldGuard.arm(mappedInput);
 
   lineHeight = renderer.getLineHeight(fontId);
   const int maxWidth = renderer.getScreenWidth() - (margin * 2);
@@ -128,6 +129,10 @@ void ConfirmationActivity::loop() {
     }
   }
 #endif
+
+  // A key held since before the dialog opened (the long press that triggered
+  // it) is not an answer; wait for a fresh press.
+  if (heldGuard.consume(mappedInput)) return;
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
     ActivityResult res;
