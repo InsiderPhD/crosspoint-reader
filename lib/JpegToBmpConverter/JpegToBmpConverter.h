@@ -51,6 +51,12 @@ class JpegToBmpConverter {
   // Same size as jpegFileToBmpStream, but 8-bit grayscale: every tone kept, no
   // dithering (the 16-level sleep cover on the Picco quantizes it to its levels).
   static bool jpegFileToGrayBmpStream(FsFile& jpegFile, Print& bmpOut, bool crop = true);
+  // True for a progressive JPEG (SOF2). JPEGDEC decodes those at 1/8 only, so
+  // an output larger than an eighth of the source is a blurry upscale: callers
+  // that want full tones (the 8-bit sleep cover) can refuse such a source.
+  // Walks the marker segments up to the first frame header; leaves the file
+  // position undefined.
+  static bool jpegFileIsProgressive(FsFile& jpegFile);
   // Convert with custom target size (for thumbnails)
   static bool jpegFileToBmpStreamWithSize(FsFile& jpegFile, Print& bmpOut, int targetMaxWidth, int targetMaxHeight);
   // Two thumbnail sizes from one decode (two home/library heights of the same

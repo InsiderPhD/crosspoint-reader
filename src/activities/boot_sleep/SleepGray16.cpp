@@ -107,9 +107,11 @@ void drawImage(const GfxRenderer& renderer, const Levels& out, const std::string
     int screenY = -cropPixY + (bitmap.isTopDown() ? bmpY : bh - 1 - bmpY);
     if (scaled) screenY = static_cast<int>(std::floor(screenY * scale));
     screenY += g.y;
-    if (screenY >= screenH) break;
+    // Rows come in file order: a bottom-up image's first rows are its lowest,
+    // so only a top-down image is finished once a row lands past the screen.
+    if (screenY >= screenH && bitmap.isTopDown()) break;
     if (bitmap.readNextRowLum(lum, rowBuf) != BmpReaderError::Ok) break;
-    if (screenY < 0 || bmpY < cropPixY) continue;
+    if (screenY < 0 || screenY >= screenH || bmpY < cropPixY) continue;
     for (int bmpX = cropPixX; bmpX < bw - cropPixX; bmpX++) {
       const int idx = bmpX - cropPixX;
       int screenX = scaled ? static_cast<int>(std::floor(idx * scale)) : idx;

@@ -959,7 +959,7 @@ std::string Epub::getCoverBmpPath(bool cropped, bool gray) const {
   return cachePath + "/" + coverFileName + ".bmp";
 }
 
-bool Epub::generateCoverBmp(bool cropped, bool gray) const {
+bool Epub::generateCoverBmp(bool cropped, bool gray, bool rejectProgressiveJpeg) const {
   const auto coverBmpPath = getCoverBmpPath(cropped, gray);
 
   // Already generated, return true
@@ -996,6 +996,12 @@ bool Epub::generateCoverBmp(bool cropped, bool gray) const {
     coverJpg.close();
 
     if (!Storage.openFileForRead("EBP", coverJpgTempPath, coverJpg)) {
+      return false;
+    }
+    if (rejectProgressiveJpeg && JpegToBmpConverter::jpegFileIsProgressive(coverJpg)) {
+      LOG_DBG("EBP", "Cover is a progressive JPEG (decodes at 1/8 only); not converting it");
+      coverJpg.close();
+      Storage.remove(coverJpgTempPath.c_str());
       return false;
     }
 

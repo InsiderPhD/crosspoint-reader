@@ -1001,6 +1001,31 @@ bool JpegToBmpConverter::jpegFileToGrayBmpStream(FsFile& jpegFile, Print& bmpOut
   return jpegFileToBmpStreamInternal(jpegFile, bmpOut, targetWidth, targetHeight, false, crop, /*eightBit=*/true);
 }
 
+bool JpegToBmpConverter::jpegFileIsProgressive(FsFile& jpegFile) {
+  if (!jpegFile.seek(0)) return false;
+  uint8_t soi[2];
+  if (jpegFile.read(soi, 2) != 2 || soi[0] != 0xFF || soi[1] != 0xD8) return false;
+  // Marker segments: 0xFF (fill bytes allowed), marker, then a big-endian
+  // length (including itself) for every marker that carries a payload.
+  for (int segment = 0; segment < 64; ++segment) {
+    int b = jpegFile.read();
+    if (b != 0xFF) return false;
+    while (b == 0xFF) b = jpegFile.read();
+    if (b < 0) return false;
+    const uint8_t marker = static_cast<uint8_t>(b);
+    if (marker == 0xC2 || marker == 0xC6 || marker == 0xCA) return true;  // SOF2/6/10: progressive
+    if ((marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) || marker == 0xDA ||
+        marker == 0xD9)
+      return false;  // any other frame header, or the scan / end before one
+    if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;  // TEM, RSTn: no payload
+    uint8_t len[2];
+    if (jpegFile.read(len, 2) != 2) return false;
+    const uint16_t segLen = static_cast<uint16_t>(len[0] << 8 | len[1]);
+    if (segLen < 2 || !jpegFile.seekCur(segLen - 2)) return false;
+  }
+  return false;
+}
+
 // Convert with custom target size (for thumbnails, 2-bit)
 bool JpegToBmpConverter::jpegFileToBmpStreamWithSize(FsFile& jpegFile, Print& bmpOut, int targetMaxWidth,
                                                      int targetMaxHeight) {

@@ -132,7 +132,9 @@ class Epub {
   // gray: the 8-bit grayscale cover kept for the Picco's 16-level sleep screen.
   std::string getCoverBmpPath(bool cropped = false, bool gray = false) const;
   // gray: 8-bit grayscale (every tone, no dithering), JPEG and PNG covers only.
-  bool generateCoverBmp(bool cropped = false, bool gray = false) const;
+  // rejectProgressiveJpeg: fail instead of converting a progressive JPEG, which
+  // only decodes at 1/8 and would give a blurry upscale.
+  bool generateCoverBmp(bool cropped = false, bool gray = false, bool rejectProgressiveJpeg = false) const;
   std::string getThumbBmpPath() const;
   std::string getThumbBmpPath(int height) const;
   bool generateThumbBmp(int height) const;

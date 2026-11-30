@@ -122,20 +122,39 @@ bool grayVersionOf(const GfxRenderer& renderer, const std::string& coverPath, st
   const bool exists = Storage.exists(path.c_str());
   const bool stale = exists && !gray8CoverIsCurrent(path);
   if (!exists || stale) {
-    // A BookFusion book's 2-bit covers come from the image BookFusion serves;
-    // the EPUB's own cover is often a small progressive JPEG that decodes at
-    // 1/8 (a few dozen pixels wide). Building the gray cover from it would
-    // swap the good art for a blurry one, so only BookFusion's cover refresh
-    // writes it (BookFusionCoverCache); until then the 4-shade path draws
-    // BookFusion's cover. A stale (lifted) one is kept until that refresh: it
-    // still has more tones than the 4-shade cover.
+    // A BookFusion book's 2-bit covers come from the image BookFusion serves,
+    // and its cover refresh (BookFusionCoverCache) writes the gray ones from
+    // that image too. A book fetched before this panel had 16 levels (or on a
+    // board without them) has none, and a pre-stamp one is lifted. The EPUB's
+    // own cover fills in when it decodes at full size. A progressive JPEG
+    // decodes at 1/8 (a few dozen pixels wide) and would swap BookFusion's art
+    // for a blur, so that one is refused: the stale cover is kept (more tones
+    // than the 2-bit one), and with no gray cover at all the 2-bit cover goes
+    // to the 16-level draw, where its four tones posterise.
     if (BookFusionBookIdStore::hasBookId(APP_STATE.openEpubPath.c_str())) {
+      const std::string held = path + ".held";
       if (stale) {
+        Storage.remove(held.c_str());
+        Storage.rename(path.c_str(), held.c_str());
+      }
+      bool built;
+      {
+        InflateScratchLease scratch(renderer.getFrameBuffer(), renderer.getBufferSize());
+        built = epub.load(true, true);
+      }
+      built = built && epub.generateCoverBmp(cropped, /*gray=*/true, /*rejectProgressiveJpeg=*/true);
+      if (built) {
+        Storage.remove(held.c_str());
+        LOG_DBG("SLP", "Gray cover for a BookFusion book built from the EPUB's cover: %s", path.c_str());
+        grayPath = path;
+        return true;
+      }
+      if (stale && Storage.rename(held.c_str(), path.c_str())) {
         LOG_DBG("SLP", "BookFusion book with a pre-stamp gray cover; keeping it until the next cover refresh");
         grayPath = path;
         return true;
       }
-      LOG_DBG("SLP", "BookFusion book without a gray cover; using the 4-shade cover");
+      LOG_DBG("SLP", "BookFusion book without a gray cover: the 2-bit cover goes to the 16-level draw");
       return false;
     }
     if (stale) {
