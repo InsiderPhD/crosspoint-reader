@@ -452,6 +452,10 @@ bool isChargerWake() {
 void chargeWhileAsleepIfPluggedIn() {
   if (!isChargerWake()) return;
   LOG_INF("MAIN", "Plugged in while asleep: charging with the sleep screen up");
+  // setup() has already restored the saved frontlight (halFrontlight.apply above);
+  // this is still a sleep, so put it out before the hold. A power press during the
+  // hold restarts into a full boot, which restores the light again.
+  halFrontlight.off();
   // A 16-level sleep screen cannot take a B/W strip: hold without one (and
   // without touching the glass), leaving its owed-drive file for the next boot.
   // Otherwise the sleep frame saved before sleeping redraws under the strip.
