@@ -17,6 +17,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/HardcoverSync.h"
+#include "util/QrUtils.h"
 
 void HardcoverPushActivity::collectPending(const bool includeUpToDate) {
   const auto& books = READING_STATS.getBooks();
@@ -175,10 +176,33 @@ void HardcoverPushActivity::render(RenderLock&&) {
   char line[96];
 
   switch (state) {
-    case NO_TOKEN:
-      renderer.drawCenteredText(UI_10_FONT_ID, centerY, tr(STR_HARDCOVER_NO_TOKEN), true, EpdFontFamily::BOLD);
-      renderer.drawCenteredText(UI_10_FONT_ID, centerY + lineHeight + 10, tr(STR_HARDCOVER_TOKEN_HINT));
+    case NO_TOKEN: {
+      // Same shape as the BookFusion sign-in screen: where to get the key, a QR
+      // code for it, then where on the device it goes (docs/user-guide/hardcover.md).
+      // The QR code opens Hardcover's new-key form with the four scopes the sync
+      // uses already ticked (read:me, read:catalog, read:library, write:library);
+      // the printed address is the short one a person can type.
+      static constexpr const char* API_KEY_URL =
+          "https://hardcover.app/account/api/keys/new?scope=read:me+read:catalog+read:library+write:library";
+      static constexpr const char* API_KEY_PAGE = "hardcover.app/account/api";
+      static constexpr int QR_CODE_SIZE = 198;
+      int y = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+      renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_HARDCOVER_NO_TOKEN), true, EpdFontFamily::BOLD);
+      y += lineHeight + 8;
+      renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_HARDCOVER_CREATE_KEY_AT));
+      y += lineHeight + 4;
+      renderer.drawCenteredText(UI_12_FONT_ID, y, API_KEY_PAGE, true, EpdFontFamily::REGULAR);
+      y += renderer.getLineHeight(UI_12_FONT_ID) + 2;
+      renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_HARDCOVER_SCOPES));
+      y += lineHeight + 4;
+      renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_BF_OR_SCAN_QR));
+      y += lineHeight + 8;
+      const Rect qrBounds((pageWidth - QR_CODE_SIZE) / 2, y, QR_CODE_SIZE, QR_CODE_SIZE);
+      QrUtils::drawQrCode(renderer, qrBounds, API_KEY_URL);
+      y += QR_CODE_SIZE + 12;
+      renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_HARDCOVER_TOKEN_HINT));
       break;
+    }
 
     case NOTHING_TO_PUSH:
       renderer.drawCenteredText(UI_10_FONT_ID, centerY, tr(STR_HARDCOVER_UP_TO_DATE), true, EpdFontFamily::BOLD);
