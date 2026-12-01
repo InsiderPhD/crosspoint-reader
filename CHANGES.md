@@ -4,7 +4,26 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ---
 
-## Unreleased
+## 2.0.1 — SPEEEEEED edition (2026-12-01)
+
+Wake into the open book, press to readable text, measured on the user's units with the `BOOT_PHASE` boot log (logo off, no serial waits):
+
+| Board | setup() before | setup() after | press to text before | press to text after |
+|---|---|---|---|---|
+| BOOX Picco | 3846 ms | ~900 ms | 6.1 s | ~3.5 s |
+| X4 Pro | 1836 ms | ~610 ms | 4.3 s | ~2.9 s |
+| X3 | 1416 ms | 528 ms | 7.3 s | ~3 s |
+
+What remains is e-ink refresh time: one full refresh for the page (1.7–2 s on every panel) plus the grey passes of the chosen text mode.
+
+### Faster wake into the book
+
+Measured on a Picco with `BOOT_PHASE` logging (2026-12-01): press to readable text was 6.1 s. Five pieces of that are gone or moved off the boot path. The boot splash can be skipped on a wake that resumes a book, on the Picco too (`CROSSPOINT_SILENT_READER_RESUME` now compiles in for every board; the page's own first frame hands back the 16-level owed drive, 2.3 s). A boot resume opens the book quietly, without the late "Loading" popup refresh that fired 300 ms into a cached open. The 200 ms serial settle after `Serial.begin()` and the up-to-500 ms wait for a USB host are dev-build only (`LOG_LEVEL >= 2`); release builds carried the first on every boot and the second on every boot from a wall charger. The reader boot-loop guard moved from `state.json` (`readerActivityLoadCount`, a card write per wake plus a second when the reader restored the path) to RTC memory (`ReaderBootGuard`, survives restarts and deep sleep, clears on power-on). The reading-stats store is not loaded at boot when the boot resumes a book: the reader starts its session, and loads the store, from `loop()` once the first page is up; Home and the sleep screen call `READING_STATS.ensureLoaded()` themselves. Measured after: setup() 3.8 s → 1.4 s, page on glass 6.1 s → 4.8 s; the page's base frame absorbed the 16-level sleep cover's owed balance (~1.5 s). So the 16-level sleep screen now steps aside when none of its images has a 16-level source (a BookFusion book whose cover never got a gray build): the 4-shade passes draw the same 2-bit cover and the wake owes nothing. Both behaviours are settings. Settings → Dev → Boot Logo on Wake (`bootSplashOnWake`) is off by default, so a wake goes straight into the page; turning it on (Dev Mode) paints the logo first at the cost of a second full refresh, 1.7–1.8 s on every board. Settings → Display → 16-Level Sleep Cover (`gray16SleepCover`, on by default, listed on 16-level panels only) off keeps the 4-shade cover on every book, and the wake owes nothing. On the touch boards (Picco TMA525C, X4 Pro GT911) the touch controller's power-on (170–250 ms of fixed waits in the SDK bring-up) moved off the boot path: `gpio.begin(deferTouch)` configures the buttons and begins the controller's I2C bus (shared with the RTC, gauge, charger and Picco frontlight, so those still find it), and the main loop runs `gpio.beginTouch()` after the first activity has entered, so the waits overlap the first page's render; touch reports nothing until then, buttons work throughout (SDK: `InputManager::begin(bool deferTouch)`, `beginTouchBus()`, `Wire.setClock` in the GT911/TMA525C bring-ups since the bus may already be begun).
+ The X4 Pro's SD mount no longer power-cycles the card enable on its first attempt (the OEM 80 ms off + 120 ms on was 200 of its 269 ms; a wake finds the card already off, so only a 20 ms settle is owed); the retries keep the OEM cycle, and the log says which attempt mounted (SDK `SdmmcBlockDevice`).
+
+### Sync Clock on Boot toggle
+
+Settings → System → Sync Clock on Boot (`bootClockSync`, default on) gates the silent NTP attempt the firmware makes against the last-used Wi-Fi network on every boot and wake. Turned off, the radio never comes up at boot, so the first seconds are quicker and the ~40 KB the Wi-Fi stack holds stays free; the clock is then set the next time Wi-Fi is used for anything else (sync, web server, Sync Now). Until then the date reads "?" and reading time lands on the last known day, so leave it on if you care about per-day statistics on a board without an RTC.
 
 ### SD font set at the 8/10/12/14 ladder
 
