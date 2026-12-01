@@ -49,6 +49,8 @@ class ReaderActivity final : public Activity {
   std::string currentBookPath;  // Track current book path for navigation
   // Cached-EPUB opens skip the up-front popup; this shows it late if they turn out slow.
   BookLoadingFeedback openingFeedback;
+  // Boot resume: never start the late popup either (see ActivityManager::goToReader).
+  const bool quietOpen;
   std::unique_ptr<Epub> loadEpub(const std::string& path) const;
   static std::unique_ptr<Xtc> loadXtc(const std::string& path);
   static std::unique_ptr<Txt> loadTxt(const std::string& path);
@@ -65,8 +67,9 @@ class ReaderActivity final : public Activity {
   void onGoBack();
 
  public:
-  explicit ReaderActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string initialBookPath)
-      : Activity("Reader", renderer, mappedInput), initialBookPath(std::move(initialBookPath)) {}
+  explicit ReaderActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string initialBookPath,
+                          const bool quietOpen = false)
+      : Activity("Reader", renderer, mappedInput), initialBookPath(std::move(initialBookPath)), quietOpen(quietOpen) {}
   void onEnter() override;
   bool isReaderActivity() const override { return true; }
 };

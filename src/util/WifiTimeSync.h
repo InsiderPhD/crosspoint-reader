@@ -33,9 +33,11 @@ bool attemptIfStale(uint32_t timeoutMs = 8000);
 //      radio open for the full budget on every boot
 //   4. On association, up to 2 SNTP attempts at 5s each
 //   5. Tears WiFi back down regardless of outcome
-// No-op if the clock is already valid this boot, or if there is no saved
-// last-connected network. Safe to call from main.cpp's setup() — does not
-// block boot because the work runs on a FreeRTOS task.
+// No-op if the clock is already valid this boot, if there is no saved
+// last-connected network, or if SETTINGS.bootClockSync is off (Settings >
+// System > Sync Clock on Boot) — that toggle only gates this boot attempt,
+// attemptIfStale() keeps running whenever WiFi is used for anything else. Safe to call from main.cpp's setup() — does
+// not block boot because the work runs on a FreeRTOS task.
 //
 // Worst case the radio is up for ~18s (8s association + 10s SNTP), starting
 // 1.5s after setup() returns. That overlaps the first activity's own work, and

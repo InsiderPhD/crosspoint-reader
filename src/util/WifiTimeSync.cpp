@@ -5,6 +5,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "HardcoverSync.h"
 #include "TimeUtils.h"
@@ -217,6 +218,13 @@ bool WifiTimeSync::attemptIfStale(const uint32_t timeoutMs) {
 
 void WifiTimeSync::startSilentBootAttempt() {
   if (TimeUtils::wasTimeSyncedThisBoot()) {
+    return;
+  }
+  if (!SETTINGS.bootClockSync) {
+    // Settings > System > Sync Clock on Boot is off: the user traded the boot
+    // clock for a faster, radio-free start. attemptIfStale() still runs when
+    // WiFi comes up for anything else, so the clock is fixed on first use.
+    LOG_DBG("WTS", "Silent boot NTP disabled by setting");
     return;
   }
   // The store is normally loaded by WifiSelectionActivity::onEnter — load it

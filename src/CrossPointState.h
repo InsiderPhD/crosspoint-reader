@@ -46,7 +46,6 @@ class CrossPointState {
   uint16_t recentSleepImages[SLEEP_RECENT_COUNT] = {};  // circular buffer of recent wallpaper indices
   uint8_t recentSleepPos = 0;                           // next write slot
   uint8_t recentSleepFill = 0;                          // valid entries (0..SLEEP_RECENT_COUNT)
-  uint8_t readerActivityLoadCount = 0;
   bool lastSleepFromReader = false;
   // Reader's last computed "time left in book" (pages-left × reading pace),
   // stashed at reader exit so the sleep screen can show it without re-deriving

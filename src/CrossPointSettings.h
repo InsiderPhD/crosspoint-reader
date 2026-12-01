@@ -761,6 +761,22 @@ class CrossPointSettings {
   // WiFi start, so a change takes effect the next time the radio comes up.
   // Lower power shortens range but trims the transmit current spikes.
   uint8_t wifiTransmitPower = WIFI_TX_POWER_DEFAULT;
+  // Silent NTP attempt against the last-used network on every boot (and every
+  // wake, since deep sleep reboots). 1 = on (default). Off skips the ~40KB WiFi
+  // stack and radio time during the first seconds after boot; the clock then
+  // stays unset until WiFi is used for something else, so the date reads "?"
+  // and reading recorded in between lands on the last known day.
+  uint8_t bootClockSync = 1;
+  // Boot logo on a wake that resumes the book. 0 = off (default): main.cpp's
+  // silentReaderResume paints nothing before the page, which takes the first refresh.
+  // On (Dev tab) paints the logo first and the page pays a second full refresh after
+  // it -- 1.7 to 1.8 s on every board measured on 2026-12-01.
+  uint8_t bootSplashOnWake = 0;
+  // Sleep-screen cover at the panel's 16 levels where the panel has them (Picco,
+  // UC8179 X4 Pro; SleepGray16). 1 = on (default). Off keeps the 4-shade cover, whose
+  // wake owes the panel nothing (~1.5 s less on the first page's base frame). Present
+  // on every build so settings.json round-trips; only 16-level boards list it.
+  uint8_t gray16SleepCover = 1;
   // E-ink refresh frequency (default 15 pages)
   uint8_t refreshFrequency = REFRESH_15;
   uint8_t hyphenationEnabled = 0;

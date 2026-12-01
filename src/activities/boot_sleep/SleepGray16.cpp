@@ -193,9 +193,23 @@ bool present(GfxRenderer& renderer, const SleepThemeRenderer::GreyPlan& plan) {
   // The open book's cover in full tones (may borrow the framebuffer to load
   // the book's metadata: the frame is safe in `frame`).
   std::string paths[SleepThemeRenderer::GreyPlan::MAX_IMAGES];
+  uint8_t grayCount = 0;
   for (uint8_t i = 0; i < plan.count; i++) {
     std::string gray;
-    paths[i] = SleepCover::grayVersionOf(renderer, plan.images[i].path, gray) ? gray : plan.images[i].path;
+    const bool hasGray = SleepCover::grayVersionOf(renderer, plan.images[i].path, gray);
+    paths[i] = hasGray ? gray : plan.images[i].path;
+    if (hasGray) grayCount++;
+  }
+  if (grayCount == 0) {
+    // Nothing here has more than four tones (a BookFusion book whose cover never
+    // got a gray build, or no image at all): the 16-level draw would only
+    // posterise the 2-bit cover, and the wake would still pay its drive back --
+    // ~1.5 s on the first page's base frame (2026-12-01 Picco trace). The
+    // 4-shade passes below draw the same cover with nothing owed.
+    memcpy(renderer.getFrameBuffer(), frame, frameBytes);  // grayVersionOf may have borrowed it
+    heap_caps_free(buf);
+    LOG_INF("SG16", "No 16-level image source; keeping the 4-shade sleep screen");
+    return false;
   }
 
   // Black and white from the frame.

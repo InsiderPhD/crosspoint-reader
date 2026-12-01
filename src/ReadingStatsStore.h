@@ -178,6 +178,7 @@ class ReadingStatsStore {
   mutable SummaryCache summaryCache;
   mutable bool dirty = false;
   mutable unsigned long lastSaveMs = 0;
+  bool loadedThisBoot = false;  // set by loadFromFile(), read by ensureLoaded()
 
   void refreshLegacyCounters();
 
@@ -326,6 +327,9 @@ class ReadingStatsStore {
   bool importFromFile(const std::string& path);
   bool saveToFile() const;
   bool loadFromFile();
+  // One-shot loadFromFile(). The boot path skips the eager load when it resumes a book;
+  // the first user (the reader's session start, Home, the sleep screen) loads instead.
+  void ensureLoaded();
   bool releaseMemoryForNetwork();
   bool reloadAfterNetwork();
 

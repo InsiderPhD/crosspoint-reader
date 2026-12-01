@@ -94,6 +94,7 @@
 #include "util/HardcoverSync.h"
 #include "util/HeapReport.h"
 #include "util/PowerHistory.h"
+#include "util/ReaderBootGuard.h"
 #include "util/ScreenshotUtil.h"
 #include "util/TimeUtils.h"
 #include "util/WifiTimeSync.h"
@@ -815,7 +816,10 @@ void EpubReaderActivity::onEnter() {
 
   // APP_STATE.openEpubPath and the recents entry are NOT written here: see
   // rememberBookOnceRendered(), which waits for the first rendered page.
-  READING_STATS.beginSession(epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
+  // The stats session starts from loop() once the first page is up: on a wake into the
+  // book the store is not loaded yet (main.cpp keeps it off the boot path), and its load
+  // plus the session bookkeeping would otherwise sit in front of the first render.
+  statsSessionPending = true;
   CLIPPINGS.loadForBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), "epub");
   openingFeedback.showIfDue(renderer);
 
@@ -893,7 +897,7 @@ void EpubReaderActivity::onExit() {
   // Reset orientation back to portrait for the rest of the UI
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
 
-  APP_STATE.readerActivityLoadCount = 0;
+  ReaderBootGuard::clear();  // a clean exit: the next boot may resume this book
   // Stash the pages-based book time-left for the sleep screen while the
   // section is still alive. Must be set BEFORE saveToFile() so it persists:
   // the sleep screen can repaint in a later boot where the reader never ran
@@ -985,6 +989,15 @@ void EpubReaderActivity::loop() {
   // waits at most one slice, and the reader keeps turning pages while the rest of the
   // chapter is laid out.
   stepCurrentSectionBuild();
+
+  // First page up and no render in flight: start the reading session. beginSession()
+  // loads the store if boot deferred it. Ahead of the Sync hook below, which returns
+  // early and pushes stats. As before, the opening position is not recorded here: the
+  // render task's saveProgress() skips stats, and the first turn or the exit records it.
+  if (statsSessionPending && section && !RenderLock::peek()) {
+    statsSessionPending = false;
+    READING_STATS.beginSession(epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
+  }
 
   // "Sync Book" from a context menu: the first page is on screen (so the book
   // is remembered as the one to reopen after the sync's silent reboot) and no

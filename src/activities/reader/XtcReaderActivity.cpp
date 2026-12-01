@@ -30,6 +30,7 @@
 #include "util/FinishedBookMover.h"
 #include "util/FrontlightToggle.h"
 #include "util/PowerHistory.h"
+#include "util/ReaderBootGuard.h"
 #include "util/ScreenshotUtil.h"
 
 namespace {
@@ -90,7 +91,7 @@ void XtcReaderActivity::onExit() {
   // Rendered but not yet remembered by loop(): do it ahead of the save below.
   rememberBookOnceRendered(true);
 
-  APP_STATE.readerActivityLoadCount = 0;
+  ReaderBootGuard::clear();  // a clean exit: the next boot may resume this book
   APP_STATE.saveToFile();
   if (SETTINGS.readingSpeedSecondsPerPage > 0) {
     SETTINGS.saveToFile();

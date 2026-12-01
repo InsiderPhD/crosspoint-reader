@@ -120,7 +120,9 @@ void SleepActivity::renderThemeSleepScreen(const bool greyscale) const {
 #if CROSSPOINT_GRAY16_IMAGE
   // Picco SE0400NQW47, UC8179 X4 Pro: the theme's images (the book cover in
   // full tones) at the panel's 16 levels, in place of the 4-shade passes below.
-  if (SleepGray16::present(renderer, grey)) return;
+  // Settings > Display > 16-Level Sleep Cover: off keeps the 4-shade passes, and the
+  // wake then owes the panel no balance (see SleepGray16::present).
+  if (SETTINGS.gray16SleepCover && SleepGray16::present(renderer, grey)) return;
 #endif
 
   // The BW paint is the base; the grey passes then hold only the grey images,

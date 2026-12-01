@@ -222,10 +222,10 @@ HalGPIO::DeviceType detectDeviceTypeWithFingerprint() {
 
 #endif  // FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4
 
-void HalGPIO::begin() {
+void HalGPIO::begin(const bool deferTouch) {
   // inputMgr.begin() brings up the board's own peripherals, including (on the
   // X4 Pro) the GT911 touch controller and its I2C bus on SDA=39/SCL=38.
-  inputMgr.begin();
+  inputMgr.begin(deferTouch);
 
 #if FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4
   // C3-only hardware bring-up. Every line below names a pin that means something
@@ -320,6 +320,7 @@ bool HalGPIO::sampleUsbConnected() {
 // the SDK compiles/short-circuits these to false and the whole layer is inert.
 
 bool HalGPIO::hasTouch() const { return inputMgr.hasTouch(); }
+void HalGPIO::beginTouch() { inputMgr.beginTouch(); }
 
 bool HalGPIO::hasHomeKey() const { return BoardConfig::hasHomeKey(); }
 

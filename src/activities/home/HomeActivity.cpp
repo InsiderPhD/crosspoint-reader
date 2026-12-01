@@ -27,6 +27,7 @@
 #include "LibraryScan.h"
 #include "MappedInputManager.h"
 #include "ReadingStatsDetailActivity.h"
+#include "ReadingStatsStore.h"
 #include "RecentBooksStore.h"
 #include "ReleaseNotes.h"
 #include "SilentRestart.h"
@@ -325,6 +326,8 @@ void HomeActivity::onEnter() {
   lastInputMs = millis();
   Activity::onEnter();
   GUI.onHomeEnter();
+  // A boot that resumed the reader skipped the eager stats load; the themes read it.
+  READING_STATS.ensureLoaded();
 
   // Heap defragmentation checkpoint. Long reader sessions (32KB inflate blocks,
   // JPEG decode) and a BLE enable/disable cycle (freeing NimBLE returns ~48KB but

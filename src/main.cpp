@@ -51,6 +51,7 @@
 #include "util/ButtonNavigator.h"
 #include "util/FrontlightScheduler.h"
 #include "util/ProgressAutoSync.h"
+#include "util/ReaderBootGuard.h"
 #if FREEINK_DEVICE_PICCO
 #include <esp_heap_caps.h>
 #include <esp_system.h>
@@ -103,14 +104,14 @@ constexpr uint32_t LOOP_WDT_TIMEOUT_MS = 300000;  // 5 minutes
 #define BOOT_PHASE(tag) ((void)0)
 #endif
 
-// Wake straight into the book without a boot screen (see setup()). Off on the Picco
-// until its always-saved sleep frame and 16-level owed drive have been checked with it.
+// Wake straight into the book without a boot screen (see setup()), unless Settings > Dev >
+// Boot Logo on Wake is on (it is off by default). On the Picco too: the 16-level owed drive
+// restored at boot is given back by whichever frame paints first (Ssd2677Driver::display ->
+// exitGray16; the 16-level text path's clean base frame runs through display() as well), and
+// the splash was that frame -- 2.3 s of a 6.1 s wake on the 2026-12-01 boot trace.
+// -DCROSSPOINT_SILENT_READER_RESUME=0 removes the option entirely.
 #ifndef CROSSPOINT_SILENT_READER_RESUME
-#if FREEINK_DEVICE_PICCO
-#define CROSSPOINT_SILENT_READER_RESUME 0
-#else
 #define CROSSPOINT_SILENT_READER_RESUME 1
-#endif
 #endif
 
 MappedInputManager mappedInputManager(gpio);
@@ -675,7 +676,13 @@ void setup() {
   // failures are visible. Costs a few ms and one duplicate begin(), which is
   // harmless. (Ordering matters on the X4 Pro, where all of that init is new.)
   Serial.begin(115200);
-  delay(200);  // let the host re-open the CDC endpoint before the first write
+#if LOG_LEVEL >= 2
+  // Dev builds only: let the host re-open the CDC endpoint before the first write so
+  // the bring-up lines reach the monitor. Release builds carry ENABLE_SERIAL_LOG too
+  // (LOG_LEVEL 1) and were paying these 200 ms on every boot and wake for lines that
+  // also land in the RTC ring buffer the crash report dumps.
+  delay(200);
+#endif
   LOG_INF("BOOT", "=== setup() entry: serial up before hardware init ===");
   // Heap tracer (heaptrace env only; compiles to nothing elsewhere). Started
   // this early so the hooks see every allocation from hardware init onwards.
@@ -713,7 +720,17 @@ void setup() {
   silentRebootMagic = 0;
   silentRebootTarget = 0;
 
+#if FREEINK_CAP_TOUCH
+  // Buttons and the touch bus now, the controller later: the TMA525C's (Picco) and
+  // GT911's (X4 Pro) power-on is 170-250 ms of fixed waits (reset holds, report
+  // drain, probes) that nothing before the first page needs. loop() runs
+  // gpio.beginTouch() once the first activity has entered, so those waits overlap
+  // the page's render on the render task. The shared I2C bus (RTC, gauge, charger,
+  // frontlight) is still begun here, by InputManager::beginTouchBus().
+  gpio.begin(/*deferTouch=*/true);
+#else
   gpio.begin();
+#endif
 
 #ifndef SIMULATOR
   // The connect screens only see WL_CONNECT_FAILED ("General failure"); the
@@ -757,7 +774,10 @@ void setup() {
   TimeUtils::seedClockFromRtc();
   BOOT_PHASE("power/tilt/clock");
 
-#ifdef ENABLE_SERIAL_LOG
+#if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 2
+  // Dev builds only, like the 200 ms CDC settle above: wait (up to 500 ms) for a
+  // host to open the port so the boot lines reach the monitor. A release build on
+  // a wall charger has USB power and no host, and would sit out the full 500 ms.
   if (gpio.isUsbConnected()) {
     Serial.begin(115200);
     const unsigned long start = millis();
@@ -962,7 +982,7 @@ void setup() {
   const bool resumeReaderAtBoot = !isSilentReboot && !recoveryFirmwareMode && !HalSystem::isRebootFromPanic() &&
                                   !APP_STATE.openEpubPath.empty() && APP_STATE.lastSleepFromReader &&
                                   !mappedInputManager.isPressed(MappedInputManager::Button::Back) &&
-                                  APP_STATE.readerActivityLoadCount == 0;
+                                  !ReaderBootGuard::armed();
   // Waking straight back into the book: paint NOTHING before the page. The panel is bistable,
   // so it still physically shows the sleep screen, and HalDisplay::begin() has just armed a
   // full resync (the X3's driver arms its mandatory full syncs on its own). Whichever frame
@@ -973,9 +993,13 @@ void setup() {
   // the time the book takes to open there is no on-screen acknowledgement of the wake press.
   //
   // Not after a flash (the logo is useful feedback there; the stale state would otherwise
-  // route into the book with no logo), and not on the Picco, which always keeps a sleep frame
-  // for its charge-while-asleep screen and hands a 16-level sleep screen's owed drive back on
-  // its first frame -- its boot path is unchanged until that has been checked on hardware.
+  // route into the book with no logo).
+  //
+  // HARDWARE CHECK (Picco): the 16-level owed drive restored above is now handed back by the
+  // page's first frame instead of the splash (both go through Ssd2677Driver::display, whose
+  // exitGray16 runs the imported balance). Confirm the first page after a wake is clean in
+  // both text modes and that the sleep cover leaves no ghost; if not, build with
+  // -DCROSSPOINT_SILENT_READER_RESUME=0.
   //
   // HARDWARE CHECK (X3): Uc8253X3Driver::begin() arms TWO mandatory full syncs, the second
   // with a conditioning pass. The splash used to take the first and the page the second; now
@@ -985,8 +1009,8 @@ void setup() {
   // sync (Witchhunt's does), or build with -DCROSSPOINT_SILENT_READER_RESUME=0.
   // HARDWARE CHECK (X4 family): the first paint must be a clean full flash, not the page
   // composited over the sleep screen (that is what the armed resync is for).
-  const bool silentReaderResume =
-      CROSSPOINT_SILENT_READER_RESUME && resumeReaderAtBoot && wakeupReason != HalGPIO::WakeupReason::AfterFlash;
+  const bool silentReaderResume = CROSSPOINT_SILENT_READER_RESUME && !SETTINGS.bootSplashOnWake && resumeReaderAtBoot &&
+                                  wakeupReason != HalGPIO::WakeupReason::AfterFlash;
   if (!isSilentReboot) {
     if (APP_STATE.showBootScreen) {
       if (silentReaderResume) {
@@ -1017,7 +1041,11 @@ void setup() {
   }
   BOOT_PHASE("boot screen");
 
-  READING_STATS.loadFromFile();
+  // Resuming a book: the store loads when the reader starts its session, after the first
+  // page is on the panel (EpubReaderActivity::loop), so its ~250 ms (30 books on the
+  // 2026-12-01 Picco trace) no longer sit between the wake press and the page. Every other
+  // route needs it before its first screen (Home's stats themes, the sleep screen).
+  if (!resumeReaderAtBoot) READING_STATS.ensureLoaded();
   BOOT_PHASE("reading stats");
   BF_TOKEN_STORE.loadFromFile();
   HC_TOKEN_STORE.loadFromFile();
@@ -1052,15 +1080,17 @@ void setup() {
     activityManager.goHome();
   } else if (!resumeReaderAtBoot) {
     // Boot to home screen if no book is open, last sleep was not from reader, back button is held, or reader activity
-    // crashed (indicated by readerActivityLoadCount > 0) -- see the predicate above the boot screen.
+    // crashed (ReaderBootGuard still armed) -- see the predicate above the boot screen.
     activityManager.goHome();
   } else {
-    // Clear app state to avoid getting into a boot loop if the epub doesn't load
-    const auto path = APP_STATE.openEpubPath;
-    APP_STATE.openEpubPath = "";
-    APP_STATE.readerActivityLoadCount++;
-    APP_STATE.saveToFile();
-    activityManager.goToReader(path);
+    // Boot-loop guard: armed in RTC memory, cleared by the reader's clean exit, so a book
+    // that takes the firmware down routes the next boot to Home. It used to be a state.json
+    // field, which cost a card write here on every wake (~140 ms on the Picco) and a second
+    // one when the reader restored the path this had just cleared.
+    ReaderBootGuard::arm();
+    // quietOpen: the splash (or, on a silent resume, the sleep screen) is already the
+    // loading feedback; the reader's late popup would only add a panel refresh.
+    activityManager.goToReader(APP_STATE.openEpubPath, /*quietOpen=*/true);
   }
 
   BOOT_PHASE("routing");
@@ -1894,6 +1924,21 @@ void loop() {
 
   const unsigned long activityStartTime = millis();
   activityManager.loop();
+#if FREEINK_CAP_TOUCH
+  // Deferred touch bring-up (see gpio.begin in setup()): the first activity has
+  // entered and kicked its first render, so the controller's fixed waits now run
+  // under the page instead of in front of it. Touch reports nothing until this
+  // returns; buttons work throughout.
+  {
+    static bool touchStarted = false;
+    if (!touchStarted) {
+      touchStarted = true;
+      const unsigned long touchStartMs = millis();
+      gpio.beginTouch();
+      LOG_INF("BOOT", "touch init (deferred) %lu ms (t=%lu)", millis() - touchStartMs, millis());
+    }
+  }
+#endif
 #if CROSSPOINT_SD_PLUGINS
   // Plugin reader events from the pages the render task painted.
   pluginevents::pollReader();

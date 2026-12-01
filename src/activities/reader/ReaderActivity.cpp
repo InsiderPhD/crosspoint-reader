@@ -181,9 +181,11 @@ void ReaderActivity::onEnter() {
                               Epub::hasCache(initialBookPath, "/.crosspoint", SETTINGS.embeddedStyle == 0);
   if (!epubCacheReady) {
     GUI.drawPopup(renderer, tr(STR_LOADING));
-  } else if (!isXtcFile(initialBookPath) && !isTxtFile(initialBookPath)) {
+  } else if (!quietOpen && !isXtcFile(initialBookPath) && !isTxtFile(initialBookPath)) {
     // ...unless it turns out slow anyway: then the popup appears after
-    // BookLoadingFeedback::DELAY_MS, at the next loading stage that checks.
+    // BookLoadingFeedback::DELAY_MS, at the next loading stage that checks. Not on a
+    // boot resume (quietOpen): the splash or the sleep screen is the feedback there, and
+    // the popup was a ~300 ms refresh in front of the page on the 2026-12-01 boot trace.
     openingFeedback.start(millis());
   }
 

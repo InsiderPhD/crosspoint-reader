@@ -141,6 +141,8 @@ class EpubReaderActivity final : public Activity {
   bool bookFinishedRecorded = false;
   // Set by onEnter for a "Sync Book" open; loop() runs the Sync action once.
   bool syncOnFirstPage = false;
+  // Set by onEnter; loop() starts the reading-stats session once the first page is up.
+  bool statsSessionPending = false;
   // Remembers this book as the one to wake into, once a page has rendered.
   RenderedBookGate openGate;
   // renderLockHeld: true from onExit(), which already runs under the RenderLock.

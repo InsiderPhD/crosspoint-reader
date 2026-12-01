@@ -112,7 +112,9 @@ class ActivityManager {
   void goToAuthorBrowser();
   void goToSeriesBrowser();
   void goToLibrary();
-  void goToReader(std::string path);
+  // quietOpen: no late "Loading" popup for a cached open (boot resume: the splash or the
+  // sleep screen is already on the panel and the popup would add a refresh before the page).
+  void goToReader(std::string path, bool quietOpen = false);
   void goToSleep(bool fromTimeout = false);
   void goToBoot();
   void goToFullScreenMessage(std::string message, EpdFontFamily::Style style = EpdFontFamily::REGULAR);

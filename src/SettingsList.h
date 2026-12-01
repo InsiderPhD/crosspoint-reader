@@ -170,6 +170,16 @@ inline void appendDisplaySettings(SettingSink& v) {
   v.push_back(SettingInfo::Enum(StrId::STR_SEAMLESS_SLEEP, &CrossPointSettings::seamlessSleepScreen,
                                 {StrId::STR_NEVER, StrId::STR_AFTER_TIMEOUT, StrId::STR_ALWAYS}, "seamlessSleepScreen",
                                 StrId::STR_CAT_DISPLAY));
+#if CROSSPOINT_GRAY16_IMAGE
+  // 16-level sleep cover (SleepActivity -> SleepGray16::present). Listed only where the
+  // panel has 16 levels; elsewhere no category = hidden, and the key keeps round-tripping.
+  v.push_back(SettingInfo::Toggle(StrId::STR_GRAY16_SLEEP_COVER, &CrossPointSettings::gray16SleepCover,
+                                  "gray16SleepCover", StrId::STR_CAT_DISPLAY)
+                  .withVisibleIf([] { return display.supportsGray16Image(); }));
+#else
+  v.push_back(
+      SettingInfo::Toggle(StrId::STR_GRAY16_SLEEP_COVER, &CrossPointSettings::gray16SleepCover, "gray16SleepCover"));
+#endif
   v.push_back(SettingInfo::Toggle(StrId::STR_SLEEP_FULL_REFRESH, &CrossPointSettings::sleepFullRefresh,
                                   "sleepFullRefresh", StrId::STR_CAT_DISPLAY));
   v.push_back(SettingInfo::Enum(
@@ -414,6 +424,10 @@ inline void appendSystemSettings(SettingSink& v) {
                                 {StrId::STR_DEFAULT_VALUE, StrId::STR_WIFI_TX_POWER_15, StrId::STR_WIFI_TX_POWER_8_5,
                                  StrId::STR_WIFI_TX_POWER_5, StrId::STR_WIFI_TX_POWER_2},
                                 "wifiTransmitPower", StrId::STR_CAT_SYSTEM));
+  // Gates WifiTimeSync::startSilentBootAttempt() in main.cpp. Off = faster,
+  // radio-free boot at the cost of an unset clock until WiFi is next used.
+  v.push_back(SettingInfo::Toggle(StrId::STR_BOOT_CLOCK_SYNC, &CrossPointSettings::bootClockSync, "bootClockSync",
+                                  StrId::STR_CAT_SYSTEM));
   v.push_back(SettingInfo::Enum(StrId::STR_MOVE_FINISHED_BOOKS, &CrossPointSettings::finishedBookFolder,
                                 {StrId::STR_NEVER, StrId::STR_TO_READ_FOLDER, StrId::STR_TO_COMPLETED_FOLDER},
                                 "finishedBookFolder", StrId::STR_CAT_SYSTEM));
@@ -459,6 +473,11 @@ inline void appendSystemSettings(SettingSink& v) {
   // switch back to the in-RAM path list for comparison on hardware.
   v.push_back(SettingInfo::Toggle(StrId::STR_LIBRARY_USE_INDEX, &CrossPointSettings::libraryUseIndex, "libraryUseIndex",
                                   StrId::STR_CAT_DEV));
+  // Dev tab: the boot logo on a wake into the book. Off by default (the page takes
+  // the first refresh, see main.cpp silentReaderResume); on costs a second full
+  // refresh, and exists for anyone who wants to see the logo.
+  v.push_back(SettingInfo::Toggle(StrId::STR_BOOT_SPLASH_ON_WAKE, &CrossPointSettings::bootSplashOnWake,
+                                  "bootSplashOnWake", StrId::STR_CAT_DEV));
 }
 
 // --- KOReader Sync (web-only, uses KOReaderCredentialStore) ---
@@ -735,9 +754,9 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // the serial log. Recount when adding or removing an entry.
 // includes tiltPageTurn, tiltNextPageOnly, tiltSensitivity, pluginsEnabled, opdsDownloadFolder,
 // textGray16, bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime,
-// the three Images rows (combined DynamicEnum + the two hidden field rows), textDarkness and
-// wifiTransmitPower
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 116;
+// the three Images rows (combined DynamicEnum + the two hidden field rows), textDarkness,
+// wifiTransmitPower, bootClockSync, bootSplashOnWake and gray16SleepCover
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 119;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT

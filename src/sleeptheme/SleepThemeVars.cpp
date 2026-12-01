@@ -47,6 +47,7 @@ int dayOfWeek(int y, unsigned m, unsigned d) {
 }
 
 bool estimateBookTimeLeftMs(uint64_t& outMs) {
+  READING_STATS.ensureLoaded();  // a boot that resumed the reader deferred the load
   if (APP_STATE.openEpubPath.empty()) return false;
   // Prefer the reader's own pages-left × pace figure, stashed at reader
   // exit — the same estimate the status bar / reader menu show, and it
@@ -70,6 +71,7 @@ bool estimateBookTimeLeftMs(uint64_t& outMs) {
 }
 
 bool currentWeekGoalMask(uint8_t& outMask) {
+  READING_STATS.ensureLoaded();  // a boot that resumed the reader deferred the load
   // Future days this week simply stay unset.
   const uint32_t todayOrd = TimeUtils::getLocalDayOrdinal(READING_STATS.getDisplayTimestamp());
   int ty = 0;
@@ -95,6 +97,7 @@ bool currentWeekGoalMask(uint8_t& outMask) {
 }
 
 bool daysReadThisMonth(uint32_t& outDays) {
+  READING_STATS.ensureLoaded();  // a boot that resumed the reader deferred the load
   // Count reading days whose (year, month) matches the reference date —
   // mirrors buildMonthSummary() in ReadingStatsActivity.
   const uint32_t refOrdinal = TimeUtils::getLocalDayOrdinal(READING_STATS.getDisplayTimestamp());

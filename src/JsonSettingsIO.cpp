@@ -111,7 +111,6 @@ void JsonSettingsIO::serializeState(const CrossPointState& s, String& json) {
   doc["recentSleepFill"] = s.recentSleepFill;
   doc["preferredSleepFolderPath"] = s.preferredSleepFolderPath;
   doc["recentSleepFolderHash"] = s.recentSleepFolderHash;
-  doc["readerActivityLoadCount"] = s.readerActivityLoadCount;
   doc["lastSleepFromReader"] = s.lastSleepFromReader;
   doc["lastKnownValidTimestamp"] = s.lastKnownValidTimestamp;
   doc["lastHardcoverSyncDay"] = s.lastHardcoverSyncDay;
@@ -169,7 +168,6 @@ bool JsonSettingsIO::loadState(CrossPointState& s, const char* json) {
   }
   s.preferredSleepFolderPath = doc["preferredSleepFolderPath"] | std::string("");
   s.recentSleepFolderHash = doc["recentSleepFolderHash"] | static_cast<uint16_t>(0);
-  s.readerActivityLoadCount = doc["readerActivityLoadCount"] | static_cast<uint8_t>(0);
   s.lastSleepFromReader = doc["lastSleepFromReader"] | false;
   s.lastKnownValidTimestamp = doc["lastKnownValidTimestamp"] | static_cast<uint32_t>(0);
   s.lastHardcoverSyncDay = doc["lastHardcoverSyncDay"] | static_cast<uint32_t>(0);

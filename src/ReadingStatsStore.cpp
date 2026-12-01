@@ -1098,6 +1098,7 @@ void ReadingStatsStore::rebuildSummaryCache() const {
 void ReadingStatsStore::beginSession(const std::string& path, const std::string& title, const std::string& author,
                                      const std::string& coverBmpPath, const uint8_t progressPercent,
                                      const std::string& chapterTitle, const uint8_t chapterProgressPercent) {
+  ensureLoaded();  // first stats user after a boot that resumed straight into the reader
   if (path.empty()) {
     return;
   }
@@ -1869,7 +1870,12 @@ bool ReadingStatsStore::saveToFile() const {
   }
   return persistToFile();
 }
+void ReadingStatsStore::ensureLoaded() {
+  if (!loadedThisBoot) loadFromFile();
+}
+
 bool ReadingStatsStore::loadFromFile() {
+  loadedThisBoot = true;  // a missing or unreadable file is still "loaded": no retry per call
   // A create or an import cut short leaves only its temporary files, never half a history.
   for (const char* path : {READING_STATS_SLOT_FILE, READING_STATS_SIDECAR_FILE}) {
     const std::string tmpPath = std::string(path) + ".tmp";

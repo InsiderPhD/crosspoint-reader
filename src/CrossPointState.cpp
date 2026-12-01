@@ -136,7 +136,8 @@ bool CrossPointState::loadFromBinaryFile() {
   }
 
   if (version >= 3) {
-    serialization::readPod(inputFile, readerActivityLoadCount);
+    uint8_t legacyReaderLoadCount = 0;  // now ReaderBootGuard (RTC memory); read to stay aligned
+    serialization::readPod(inputFile, legacyReaderLoadCount);
   }
 
   if (version >= 4) {

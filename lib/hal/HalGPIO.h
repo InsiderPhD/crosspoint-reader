@@ -107,8 +107,11 @@ class HalGPIO {
 #endif
   }
 
-  // Start button GPIO and setup SPI for screen and SD card
-  void begin();
+  // Start button GPIO and setup SPI for screen and SD card. deferTouch leaves the
+  // touch controller to beginTouch(), for a caller that wants its fixed power-on
+  // waits to overlap the first frame rather than precede it.
+  void begin(bool deferTouch = false);
+  void beginTouch();
 
   // Button input methods
   void update();

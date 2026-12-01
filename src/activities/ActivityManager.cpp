@@ -295,9 +295,9 @@ void ActivityManager::goToSeriesBrowser() {
 
 void ActivityManager::goToLibrary() { replaceActivity(std::make_unique<LibraryActivity>(renderer, mappedInput)); }
 
-void ActivityManager::goToReader(std::string path) {
+void ActivityManager::goToReader(std::string path, const bool quietOpen) {
   ensureSdFontLoaded();
-  replaceActivity(std::make_unique<ReaderActivity>(renderer, mappedInput, std::move(path)));
+  replaceActivity(std::make_unique<ReaderActivity>(renderer, mappedInput, std::move(path), quietOpen));
 }
 
 void ActivityManager::goToSleep(bool fromTimeout) {
