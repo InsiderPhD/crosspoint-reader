@@ -34,7 +34,7 @@ class HardcoverBookActivity final : public Activity {
   enum State { CONNECTING, WORKING, MENU, PICKING, RESULT };
   // What the WORKING frame is for; done inside one loop() pass.
   enum Task { LOOKUP, SEARCH, PUSH };
-  enum Row { ROW_FOUND = 0, ROW_FORCE_SYNC, ROW_CHANGE_BOOK, ROW_COUNT };
+  enum Row { ROW_FOUND = 0, ROW_FORCE_SYNC, ROW_CHANGE_BOOK, ROW_RATE, ROW_COUNT };
   static constexpr size_t MAX_CANDIDATES = 5;
 
   std::string path;
@@ -55,6 +55,8 @@ class HardcoverBookActivity final : public Activity {
   void activateRow();
   void runTask();
   void openPicker();
+  void openRatingPicker();
+  std::string ratingSubtitle() const;
   std::string describe(const HardcoverCandidate& book) const;
   Rect listRect() const;
 };

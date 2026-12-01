@@ -27,6 +27,13 @@ struct HardcoverBookLink {
   // matchQuality). False for links made before the check existed and for ISBN
   // links, which the next push checks once; a failure re-matches the book.
   bool verified = false;
+  // Star rating the reader asked for at the end of the book (1-5, 0 = none).
+  // ratingPending = chosen but not yet sent; the next push sends it (works
+  // offline: the choice waits in this file). ratingAsked stops the prompt
+  // coming back after "Not now".
+  uint8_t rating = 0;
+  bool ratingPending = false;
+  bool ratingAsked = false;
 };
 
 /**

@@ -139,6 +139,11 @@ class EpubReaderActivity final : public Activity {
   unsigned long readingSessionStartMs = 0UL;
   uint32_t sessionPageTurns = 0;
   bool bookFinishedRecorded = false;
+  // End-of-book Hardcover rating prompt: due once the finish is recorded, asked
+  // from loop() when no render is in flight, never twice in a session.
+  bool hardcoverRatingDue = false;
+  bool hardcoverRatingAsked = false;
+  void maybeAskHardcoverRating();
   // Set by onEnter for a "Sync Book" open; loop() runs the Sync action once.
   bool syncOnFirstPage = false;
   // Set by onEnter; loop() starts the reading-stats session once the first page is up.

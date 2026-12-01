@@ -76,6 +76,9 @@ constexpr char M_UPDATE_READ[] =
     "mutation($id:Int!,$p:Int,$e:Int,$s:date,$a:timestamptz){update_user_book_read(id:$id,"
     "object:{progress_pages:$p,edition_id:$e,started_at:$s,action_at:$a}){error user_book_read{id}}}";
 
+// Star rating on the user_book (UserBookUpdateInput.rating: numeric, 0.5-5).
+constexpr char M_SET_RATING[] = "mutation($id:Int!,$r:numeric!){update_user_book(id:$id,object:{rating:$r}){error id}}";
+
 using Error = HardcoverSyncClient::Error;
 
 // Closes the connection when a public call returns, however it returns. Nothing
@@ -349,7 +352,12 @@ Error linkByIsbn(const char* isbn13, HardcoverBookLink& link) {
 // first colon: "The Hobbit: or There and Back Again" -> "thehobbit".
 void titleKey(const char* title, char* out, const size_t outLen, const bool cutAtSubtitle) {
   size_t n = 0;
-  for (const char* p = title; *p && !(cutAtSubtitle && *p == ':') && n + 1 < outLen; ++p) {
+  // The cut key stops at a subtitle (':') and at a bracketed tag: an EPUB's
+  // "The Ballad of Songbirds and Snakes (A Hunger Games Novel)" must key the
+  // same as Hardcover's "The Ballad of Songbirds and Snakes", or every push
+  // re-matches the book (and, until 2.0.1, dropped the link's queued rating).
+  const auto cutsHere = [cutAtSubtitle](const char c) { return cutAtSubtitle && (c == ':' || c == '(' || c == '['); };
+  for (const char* p = title; *p && !cutsHere(*p) && n + 1 < outLen; ++p) {
     const auto c = static_cast<unsigned char>(*p);
     if (c >= 0x80) {
       out[n++] = static_cast<char>(c);
@@ -577,7 +585,14 @@ Error ensureLinked(const HardcoverBookInfo& book, HardcoverBookLink& link) {
     const Error check = verifyLink(book, link);
     if (check != Error::NOT_FOUND) return Error::OK;  // verified, or Hardcover unreachable: push as before
     // Wrong book: everything on Hardcover's side belonged to it. Start over.
+    // Start the link afresh, but a rating the reader queued (and the fact that
+    // we already asked) belongs to the book, not to the match: carry it over.
+    const uint8_t keepRating = link.rating;
+    const bool keepPending = link.ratingPending, keepAsked = link.ratingAsked;
     link = HardcoverBookLink{};
+    link.rating = keepRating;
+    link.ratingPending = keepPending;
+    link.ratingAsked = keepAsked;
   }
 
   const uint32_t now = static_cast<uint32_t>(time(nullptr));
@@ -655,6 +670,24 @@ Error setStatus(HardcoverBookLink& link, const int status) {
 
 // One progress write in a push: a dated replay of a past day, or the current
 // position. 16 bytes; the dates point into the caller's HardcoverBookInfo.
+// Sends a rating the reader queued (HardcoverBookLink::ratingPending). Needs
+// the user_book id, so it runs after the book is on a shelf. Clears the flag
+// on success so the next push does not resend it.
+Error pushPendingRating(HardcoverBookLink& link) {
+  if (!link.ratingPending || link.userBookId == 0 || link.rating == 0) return Error::OK;
+  JsonDocument request;
+  request["query"] = M_SET_RATING;
+  request["variables"]["id"] = link.userBookId;
+  request["variables"]["r"] = link.rating;
+  JsonDocument response;
+  const Error err = runQuery(request, response);
+  if (err != Error::OK) return err;
+  if (mutationFailed(response["data"]["update_user_book"], "update_user_book")) return Error::SERVER_ERROR;
+  link.ratingPending = false;
+  LOG_INF("HCS", "Rated %u/5 on Hardcover", static_cast<unsigned>(link.rating));
+  return Error::OK;
+}
+
 struct ProgressStep {
   int32_t pages = 0;
   float percent = 0.0f;
@@ -847,7 +880,38 @@ bool HardcoverSyncClient::isUpToDate(const char* epubPath, const float percent, 
   if (!HardcoverBookStore::load(epubPath, link)) return false;
   // A book Hardcover couldn't match has nothing to push until the retry window
   // lapses; reporting it as pending would bring WiFi up only to hit the cache.
-  return recentlyMissed(link) || linkIsUpToDate(link, percent, finished);
+  // A queued rating counts as pending work, so the auto and sleep pushes pick
+  // the book up even when its progress is already on Hardcover.
+  return recentlyMissed(link) || (linkIsUpToDate(link, percent, finished) && !link.ratingPending);
+}
+
+bool HardcoverSyncClient::shouldAskForRating(const char* epubPath) {
+  if (!HC_TOKEN_STORE.hasToken() || !epubPath) return false;
+  HardcoverBookLink link;
+  if (!HardcoverBookStore::load(epubPath, link)) return true;  // never synced: still worth asking
+  return !link.ratingAsked && link.rating == 0;
+}
+
+uint8_t HardcoverSyncClient::currentRating(const char* epubPath, bool* pending) {
+  HardcoverBookLink link;
+  if (!epubPath || !HardcoverBookStore::load(epubPath, link)) {
+    if (pending) *pending = false;
+    return 0;
+  }
+  if (pending) *pending = link.ratingPending;
+  return link.rating;
+}
+
+void HardcoverSyncClient::queueRating(const char* epubPath, const uint8_t rating) {
+  if (!epubPath) return;
+  HardcoverBookLink link;
+  HardcoverBookStore::load(epubPath, link);  // a missing sidecar starts from defaults
+  link.ratingAsked = true;
+  if (rating >= 1 && rating <= 5) {
+    link.rating = rating;
+    link.ratingPending = true;
+  }
+  HardcoverBookStore::save(epubPath, link);
 }
 
 void HardcoverSyncClient::forgetSyncState(const char* epubPath) {
@@ -882,7 +946,13 @@ HardcoverSyncClient::Error HardcoverSyncClient::pushProgress(const HardcoverBook
       out->totalPages = link.pages;
       out->markedRead = link.finished;
     }
-    return OK;
+    if (!link.ratingPending) return OK;
+    // Progress is current but a rating waits (chosen offline, or after the
+    // finishing push): one request, then done.
+    ConnectionScope ratingScope;
+    const Error ratingErr = pushPendingRating(link);
+    if (ratingErr == OK) HardcoverBookStore::save(book.epubPath, link);
+    return ratingErr;
   }
 
   ConnectionScope scope;
@@ -963,6 +1033,9 @@ HardcoverSyncClient::Error HardcoverSyncClient::pushProgress(const HardcoverBook
             static_cast<int>(link.pages), static_cast<unsigned>(stepCount - 1), historyCapped ? ", more pending" : "",
             finished ? ", marked Read" : "");
   }
+  // The rating rides on the same connection; a failure here leaves it pending
+  // for the next push and does not undo the progress just recorded.
+  if (err == OK && link.ratingPending) pushPendingRating(link);
   // Save even on failure: ids learned before the failing step spare the retry
   // those requests.
   HardcoverBookStore::save(book.epubPath, link);

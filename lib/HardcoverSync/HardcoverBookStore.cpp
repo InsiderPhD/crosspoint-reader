@@ -49,6 +49,9 @@ bool HardcoverBookStore::load(const char* epubPath, HardcoverBookLink& out) {
   out.finished = doc["finished"] | false;
   out.lastMissEpoch = doc["miss_at"] | 0u;
   out.verified = doc["link_ok"] | false;
+  out.rating = doc["rating"] | 0;
+  out.ratingPending = doc["rating_pending"] | false;
+  out.ratingAsked = doc["rating_asked"] | false;
   return true;
 }
 
@@ -70,6 +73,9 @@ bool HardcoverBookStore::save(const char* epubPath, const HardcoverBookLink& lin
   doc["finished"] = link.finished;
   doc["miss_at"] = link.lastMissEpoch;
   doc["link_ok"] = link.verified;
+  doc["rating"] = link.rating;
+  doc["rating_pending"] = link.ratingPending;
+  doc["rating_asked"] = link.ratingAsked;
 
   String json;
   JsonText::write(doc, json);

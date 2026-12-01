@@ -17,6 +17,7 @@
 #include "activities/util/ListPickerActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/HardcoverRatingPicker.h"
 #include "util/HardcoverSync.h"
 #include "util/TouchListNav.h"
 
@@ -153,9 +154,48 @@ void HardcoverBookActivity::activateRow() {
     case ROW_CHANGE_BOOK:
       startWork(SEARCH);
       break;
+    case ROW_RATE:
+      openRatingPicker();
+      break;
     default:
       break;
   }
+}
+
+// Rate (or re-rate) from the book's menu. The choice is queued in the sidecar
+// like the end-of-book prompt's; with a stats record to push it goes to
+// Hardcover right away, otherwise it waits for the next push of this book.
+void HardcoverBookActivity::openRatingPicker() {
+  state = PICKING;
+  startActivityForResult(
+      HardcoverRatingPicker::make(renderer, mappedInput, HardcoverSyncClient::currentRating(path.c_str())),
+      [this](const ActivityResult& result) {
+        const uint8_t rating = HardcoverRatingPicker::ratingFromResult(result);
+        if (rating == 0) {  // Not now or Back: nothing changes
+          state = MENU;
+          requestUpdate();
+          return;
+        }
+        HardcoverSyncClient::queueRating(path.c_str(), rating);
+        if (READING_STATS.findBook(path) != nullptr) {
+          startWork(PUSH);
+        } else {
+          state = MENU;
+          requestUpdate();
+        }
+      });
+}
+
+std::string HardcoverBookActivity::ratingSubtitle() const {
+  bool pending = false;
+  const uint8_t rating = HardcoverSyncClient::currentRating(path.c_str(), &pending);
+  std::string label = HardcoverRatingPicker::ratingLabel(rating);
+  if (rating != 0 && pending) {
+    char buf[96];
+    snprintf(buf, sizeof(buf), tr(STR_HARDCOVER_RATING_PENDING_FORMAT), label.c_str());
+    return buf;
+  }
+  return label;
 }
 
 void HardcoverBookActivity::openPicker() {
@@ -287,6 +327,8 @@ void HardcoverBookActivity::render(RenderLock&&) {
                 return tr(STR_HARDCOVER_FOUND_BOOK);
               case ROW_FORCE_SYNC:
                 return tr(STR_HARDCOVER_FORCE_SYNC);
+              case ROW_RATE:
+                return tr(STR_HARDCOVER_RATE);
               default:
                 return tr(STR_HARDCOVER_CHANGE_BOOK);
             }
@@ -294,6 +336,7 @@ void HardcoverBookActivity::render(RenderLock&&) {
           [this](const int index) -> std::string {
             if (index == ROW_FOUND) return linked ? describe(link) : std::string(tr(STR_HARDCOVER_NOT_LINKED));
             if (index == ROW_CHANGE_BOOK) return title;
+            if (index == ROW_RATE) return ratingSubtitle();
             return "";
           },
           nullptr, nullptr, false);

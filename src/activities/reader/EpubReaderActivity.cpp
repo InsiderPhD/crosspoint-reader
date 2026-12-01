@@ -22,6 +22,7 @@
 #if CROSSPOINT_GRAY16_PLANES
 #include <Gray16Planes.h>
 #endif
+#include <HardcoverSyncClient.h>
 #include <I18n.h>
 #include <InflateReader.h>
 #include <Logging.h>
@@ -83,7 +84,6 @@
 #include "activities/settings/StatusBarSettingsActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/FrontlightPanelActivity.h"
-#include "activities/util/ListPickerActivity.h"
 #include "clippings/ClippingsManager.h"
 #include "clippings/HighlightOffsetFinder.h"
 #include "components/UITheme.h"
@@ -91,6 +91,7 @@
 #include "util/BookmarkUtil.h"
 #include "util/FinishedBookMover.h"
 #include "util/FrontlightToggle.h"
+#include "util/HardcoverRatingPicker.h"
 #include "util/HardcoverSync.h"
 #include "util/HeapReport.h"
 #include "util/PowerHistory.h"
@@ -845,6 +846,21 @@ void EpubReaderActivity::onEnter() {
 // Back action (e.g. Home).
 void EpubReaderActivity::onResume() { armHeldButtons(); }
 
+// "Rate this book on Hardcover": 5 stars down to 1, then Not now. The choice
+// goes into the book's Hardcover sidecar and the next push sends it, so it
+// works offline; Back or Not now records that we asked and never asks again.
+void EpubReaderActivity::maybeAskHardcoverRating() {
+  if (hardcoverRatingAsked || !epub) return;
+  hardcoverRatingAsked = true;
+  const std::string path = epub->getPath();
+  if (!HardcoverSyncClient::shouldAskForRating(path.c_str())) return;
+  startActivityForResult(
+      HardcoverRatingPicker::make(renderer, mappedInput), [this, path](const ActivityResult& result) {
+        HardcoverSyncClient::queueRating(path.c_str(), HardcoverRatingPicker::ratingFromResult(result));
+        requestUpdate();  // back to the end-of-book screen
+      });
+}
+
 // Marks any button already held as consumed, so its release (or continued hold)
 // doesn't dispatch a reader action for a press that began elsewhere.
 void EpubReaderActivity::armHeldButtons() {
@@ -1018,6 +1034,12 @@ void EpubReaderActivity::loop() {
   if (!bookFinishedRecorded && currentSpineIndex >= epub->getSpineItemsCount()) {
     bookFinishedRecorded = true;
     READING_STATS.updateProgress(100, true);
+    hardcoverRatingDue = true;
+  }
+  if (hardcoverRatingDue && !RenderLock::peek()) {
+    hardcoverRatingDue = false;
+    maybeAskHardcoverRating();
+    return;
   }
 
   // ── Footnote selection on the page ───────────────────────────────────────

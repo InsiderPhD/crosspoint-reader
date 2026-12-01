@@ -92,6 +92,15 @@ class HardcoverSyncClient {
   // skip bringing WiFi up at all. SD read only, no network.
   static bool isUpToDate(const char* epubPath, float percent, bool finished);
 
+  // End-of-book rating prompt. shouldAskForRating: a token is saved and this
+  // book has neither a rating nor a "Not now" recorded. queueRating stores the
+  // choice (1-5; 0 = declined) in the book's sidecar; the next push sends it,
+  // so it works with no connection at the time of asking.
+  static bool shouldAskForRating(const char* epubPath);
+  static void queueRating(const char* epubPath, uint8_t rating);
+  // The stored rating (1-5, 0 = none); *pending = true while it is still queued.
+  static uint8_t currentRating(const char* epubPath, bool* pending = nullptr);
+
   // Forget what this book last sent (position, finished, replayed days, the
   // user's copy and read ids, a cached miss) so the next push re-sends it all
   // and looks the book up on Hardcover again. For when the data was deleted on
