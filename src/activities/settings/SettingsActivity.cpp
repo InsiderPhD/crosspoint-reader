@@ -50,6 +50,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/FirmwareFlasher.h"
+#include "sleeptheme/SleepThemeRenderer.h"
 #include "util/FrontlightScheduler.h"
 #include "util/TimeUtils.h"
 #include "util/TimeZoneRegistry.h"
@@ -674,7 +675,13 @@ void SettingsActivity::render(RenderLock&&) {
           char buf[TimeZoneRegistry::OFFSET_BUFFER_SIZE];
           valueText = TimeUtils::getCurrentTimeZoneLabel(buf, sizeof(buf));
         } else if (setting.type == SettingType::ACTION && setting.action == SettingAction::SleepTheme) {
-          valueText = SETTINGS.sleepTheme[0] != '\0' ? SETTINGS.sleepTheme : tr(STR_NONE_OPT);
+          if (SETTINGS.sleepTheme[0] != '\0') {
+            char name[SleepThemeRenderer::NAME_LEN];
+            SleepThemeRenderer::displayName(SETTINGS.sleepTheme, name, sizeof(name));
+            valueText = name;
+          } else {
+            valueText = tr(STR_NONE_OPT);
+          }
         } else if (setting.type == SettingType::ACTION && setting.action == SettingAction::FontFamily) {
           if (SETTINGS.sdFontFamilyName[0] != '\0') {
             valueText = SETTINGS.sdFontFamilyName;

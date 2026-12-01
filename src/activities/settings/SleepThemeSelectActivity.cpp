@@ -31,7 +31,7 @@ void SleepThemeSelectActivity::placeCursor() {
   configuredMissing = SETTINGS.sleepTheme[0] != '\0' && !SleepThemeRenderer::isBuiltIn(SETTINGS.sleepTheme);
   selectedIndex = storeIndex();
   for (size_t i = 0; i < themes.size(); ++i) {
-    if (strncmp(themes[i].c_str(), SETTINGS.sleepTheme, sizeof(SETTINGS.sleepTheme) - 1) == 0) {
+    if (strncmp(themes[i].id.c_str(), SETTINGS.sleepTheme, sizeof(SETTINGS.sleepTheme) - 1) == 0) {
       selectedIndex = static_cast<int>(i);
       configuredMissing = false;
       break;
@@ -66,19 +66,27 @@ void SleepThemeSelectActivity::discover() {
     }
     snprintf(path, sizeof(path), "%s/%s/theme.bin", SleepThemeRenderer::THEMES_DIR, name);
     if (!Storage.exists(path)) continue;
-    themes.emplace_back(name);
+    addTheme(name);
   }
   addBuiltIns();
+}
+
+void SleepThemeSelectActivity::addTheme(const char* id) {
+  char name[SleepThemeRenderer::NAME_LEN];
+  SleepThemeRenderer::displayName(id, name, sizeof(name));
+  themes.push_back(Entry{id, name});
 }
 
 // The built-in themes are always choices: the device draws them itself until
 // the store's copies are downloaded.
 void SleepThemeSelectActivity::addBuiltIns() {
-  for (const char* name : SleepThemeRenderer::BUILT_IN_THEMES) {
-    if (std::find(themes.begin(), themes.end(), name) == themes.end()) themes.emplace_back(name);
+  for (const char* id : SleepThemeRenderer::BUILT_IN_THEMES) {
+    const bool listed =
+        std::any_of(themes.begin(), themes.end(), [id](const Entry& e) { return strcmp(e.id.c_str(), id) == 0; });
+    if (!listed) addTheme(id);
   }
   std::sort(themes.begin(), themes.end(),
-            [](const std::string& a, const std::string& b) { return strcasecmp(a.c_str(), b.c_str()) < 0; });
+            [](const Entry& a, const Entry& b) { return strcasecmp(a.name.c_str(), b.name.c_str()) < 0; });
 }
 
 void SleepThemeSelectActivity::loop() {
@@ -174,27 +182,43 @@ void SleepThemeSelectActivity::loopPreview() {
     return;
   }
   // Copied: a delete rescans (replaces) the list before it finishes.
-  const std::string name = themes[static_cast<size_t>(previewIndex)];
+  const Entry entry = themes[static_cast<size_t>(previewIndex)];
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
     closePreview();
   } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
-    useTheme(name);
-  } else if (mappedInput.wasReleased(MappedInputManager::Button::Left) && onCard(name)) {
+    useTheme(entry.id);
+  } else if (mappedInput.wasReleased(MappedInputManager::Button::Left) && onCard(entry.id)) {
     // On release: ConfirmationActivity cancels on a Left release, so acting on
     // the press would let this same press's release dismiss it.
     {
       RenderLock lock(*this);
       previewIndex = -1;
     }
-    confirmDelete(name);
+    confirmDelete(entry);
+  } else if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+    {
+      RenderLock lock(*this);
+      previewIndex = -1;
+    }
+    redownload(entry);
   }
 }
 
-void SleepThemeSelectActivity::confirmDelete(const std::string& name) {
+void SleepThemeSelectActivity::redownload(const Entry& entry) {
+  startActivityForResult(std::make_unique<SleepThemeDownloadActivity>(renderer, mappedInput, entry.id),
+                         [this](const ActivityResult&) {
+                           discover();
+                           placeCursor();
+                           requestUpdate();
+                         });
+}
+
+void SleepThemeSelectActivity::confirmDelete(const Entry& entry) {
+  const std::string id = entry.id;
   startActivityForResult(
-      std::make_unique<ConfirmationActivity>(renderer, mappedInput, tr(STR_SLEEP_THEME_DELETE_CONFIRM), name),
-      [this, name](const ActivityResult& result) {
-        if (!result.isCancelled) deleteTheme(name);
+      std::make_unique<ConfirmationActivity>(renderer, mappedInput, tr(STR_SLEEP_THEME_DELETE_CONFIRM), entry.name),
+      [this, id](const ActivityResult& result) {
+        if (!result.isCancelled) deleteTheme(id);
         discover();
         placeCursor();
         requestUpdate();
@@ -250,15 +274,22 @@ void SleepThemeSelectActivity::renderPreview() {
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const std::string& name = themes[static_cast<size_t>(previewIndex)];
+  const Entry& entry = themes[static_cast<size_t>(previewIndex)];
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, name.c_str());
+  char path[96];
+  snprintf(path, sizeof(path), "%s/%s/%s", SleepThemeRenderer::THEMES_DIR, entry.id.c_str(),
+           SleepThemeRenderer::PREVIEW_FILE);
+  // A built-in theme has no picture until its store copy is downloaded: show
+  // the screen the device draws instead.
+  if (SleepThemeRenderer::isBuiltIn(entry.id.c_str()) && !Storage.exists(path)) {
+    renderLivePreview(entry);
+    return;
+  }
+
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, entry.name.c_str());
 
   const int top = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
   const int height = pageHeight - top - metrics.buttonHintsHeight - metrics.verticalSpacing;
-  char path[96];
-  snprintf(path, sizeof(path), "%s/%s/%s", SleepThemeRenderer::THEMES_DIR, name.c_str(),
-           SleepThemeRenderer::PREVIEW_FILE);
   // Dark mode inverts the whole screen afterwards: draw the negative so the
   // picture comes out as the theme really looks.
   if (!SleepThemeRenderer::drawPreview(renderer, path, metrics.contentSidePadding, top,
@@ -267,10 +298,30 @@ void SleepThemeSelectActivity::renderPreview() {
                               tr(STR_SLEEP_THEME_NO_PREVIEW));
   }
 
+  const bool onCardNow = onCard(entry.id);
   const auto labels =
-      mappedInput.mapLabels(tr(STR_BACK), tr(STR_SLEEP_THEME_USE_SHORT), onCard(name) ? tr(STR_DELETE) : "", "");
+      mappedInput.mapLabels(tr(STR_BACK), tr(STR_SLEEP_THEME_USE_SHORT), onCardNow ? tr(STR_DELETE) : "",
+                            onCardNow ? tr(STR_SLEEP_THEME_REDOWNLOAD) : tr(STR_DOWNLOAD));
   // Delete is an action on the Left slot: touch boards only draw (and hit-test)
   // that slot when the screen asks for all of them.
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, /*allSlots=*/true);
+}
+
+void SleepThemeSelectActivity::renderLivePreview(const Entry& entry) {
+  // The whole screen, as SleepActivity paints it: cover-crop is laid out by the
+  // firmware around the open book's cover (the logo screen when there is none),
+  // the others are the logo screen with or without the stats card. Drawn in the
+  // UI's orientation rather than the sleep orientation: it is a preview.
+  if (strcmp(entry.id.c_str(), "cover-crop") != 0 || !SleepThemeRenderer::draw(renderer, entry.id.c_str())) {
+    SleepThemeRenderer::drawFallback(renderer, entry.id.c_str());
+  }
+  // render() inverts the whole screen in dark mode: pre-invert the picture so
+  // it comes out as the theme really looks, and only the action bar follows
+  // dark mode.
+  if (SETTINGS.darkMode) renderer.invertScreen();
+  // Not on the card (or it would have a preview to show), so nothing to delete;
+  // the store's copy can be fetched.
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SLEEP_THEME_USE_SHORT), "", tr(STR_DOWNLOAD));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, /*allSlots=*/true);
 }
 
@@ -309,12 +360,12 @@ void SleepThemeSelectActivity::render(RenderLock&&) {
       renderer, listRect(), totalItems(), selectedIndex,
       [this](int index) -> std::string {
         if (index == storeIndex()) return tr(STR_SLEEP_THEME_STORE);
-        return themes[static_cast<size_t>(index)];
+        return themes[static_cast<size_t>(index)].name;
       },
       nullptr, nullptr,
       [this](int index) -> std::string {
         if (index == storeIndex()) return "";
-        const bool active = strncmp(themes[static_cast<size_t>(index)].c_str(), SETTINGS.sleepTheme,
+        const bool active = strncmp(themes[static_cast<size_t>(index)].id.c_str(), SETTINGS.sleepTheme,
                                     sizeof(SETTINGS.sleepTheme) - 1) == 0;
         return active ? tr(STR_SELECTED) : "";
       },

@@ -1203,6 +1203,39 @@ void drawFallback(GfxRenderer& renderer, const char* themeName) {
   if (dark) renderer.invertScreen();
 }
 
+void displayName(const char* themeName, char* out, size_t outSize) {
+  if (outSize == 0) return;
+  char path[PATH_LEN];
+  snprintf(path, sizeof(path), "%s/%s/%s", THEMES_DIR, themeName, NAME_FILE);
+  if (Storage.readFileToBuffer(path, out, outSize) > 0) {
+    // One line: a trailing newline from a hand-written file is not part of it.
+    for (char* p = out; *p; p++) {
+      if (*p == '\r' || *p == '\n') {
+        *p = '\0';
+        break;
+      }
+    }
+    if (out[0] != '\0') return;
+  }
+  // The built-in screens, named as the store names their downloadable copies.
+  struct BuiltInName {
+    const char* id;
+    StrId name;
+  };
+  static constexpr BuiltInName BUILT_IN_NAMES[] = {
+      {"light", StrId::STR_SLEEP_THEME_BUILTIN_LIGHT},      {"dark", StrId::STR_SLEEP_THEME_BUILTIN_DARK},
+      {"stats", StrId::STR_SLEEP_THEME_BUILTIN_STATS},      {"stats-dark", StrId::STR_SLEEP_THEME_BUILTIN_STATS_DARK},
+      {"cover-crop", StrId::STR_SLEEP_THEME_BUILTIN_COVER},
+  };
+  for (const auto& b : BUILT_IN_NAMES) {
+    if (strcmp(themeName, b.id) == 0) {
+      snprintf(out, outSize, "%s", I18N.get(b.name));
+      return;
+    }
+  }
+  snprintf(out, outSize, "%s", themeName);
+}
+
 bool drawPreview(GfxRenderer& renderer, const char* bmpPath, const int boxX, const int boxY, const int boxW,
                  const int boxH, const bool negative) {
   if (boxW <= 0 || boxH <= 0) return false;

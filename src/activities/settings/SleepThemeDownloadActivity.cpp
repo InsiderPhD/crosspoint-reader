@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "CrossPointSettings.h"
 #include "I18nKeys.h"
@@ -394,8 +395,9 @@ class ThemeCatalogJsonStream final : public Stream {
 
 }  // namespace
 
-SleepThemeDownloadActivity::SleepThemeDownloadActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : Activity("SleepThemeDownload", renderer, mappedInput) {}
+SleepThemeDownloadActivity::SleepThemeDownloadActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                                       std::string reinstallId)
+    : Activity("SleepThemeDownload", renderer, mappedInput), reinstallId_(std::move(reinstallId)) {}
 
 // --- Lifecycle ---
 
@@ -436,9 +438,29 @@ void SleepThemeDownloadActivity::onWifiSelectionComplete(const bool success) {
     return;
   }
 
+  {
+    RenderLock lock(*this);
+    state_ = CATALOG_LIST;
+    selectedIndex_ = 0;
+  }
+  if (reinstallId_.empty()) return;
+
+  // Straight to the one theme the picker asked for.
+  for (size_t i = 0; i < entries_.size(); i++) {
+    if (entries_[i].id != reinstallId_) continue;
+    {
+      RenderLock lock(*this);
+      selectedIndex_ = static_cast<int>(i) + entryRowOffset();
+    }
+    requestUpdateAndWait();
+    downloadEntry(entries_[i]);
+    requestUpdateAndWait();
+    return;
+  }
+  LOG_ERR("STD", "Theme %s is not in the store", reinstallId_.c_str());
   RenderLock lock(*this);
-  state_ = CATALOG_LIST;
-  selectedIndex_ = 0;
+  state_ = ERROR;
+  errorMessage_ = tr(STR_SLEEP_THEME_NOT_IN_STORE);
 }
 
 // --- Catalog fetching ---
@@ -667,6 +689,11 @@ bool SleepThemeDownloadActivity::downloadEntry(CatalogEntry& entry) {
   // theme never lands without it.
   if (!entry.version.empty() && !Storage.writeFile((staging + "/" + VERSION_FILE).c_str(), entry.version.c_str())) {
     LOG_ERR("STD", "Could not write %s/%s", staging.c_str(), VERSION_FILE);
+  }
+  // The catalog's display name, for the pickers (SleepThemeRenderer::displayName).
+  if (!entry.name.empty() &&
+      !Storage.writeFile((staging + "/" + SleepThemeRenderer::NAME_FILE).c_str(), entry.name.c_str())) {
+    LOG_ERR("STD", "Could not write %s/%s", staging.c_str(), SleepThemeRenderer::NAME_FILE);
   }
 
   // Swap the complete theme into place. An update replaces the old folder;
@@ -1002,6 +1029,11 @@ void SleepThemeDownloadActivity::loop() {
   } else if (state_ == COMPLETE) {
     if (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
         mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      // A redownload came for one theme: back to the picker, not the list.
+      if (!reinstallId_.empty()) {
+        finish();
+        return;
+      }
       {
         RenderLock lock(*this);
         state_ = CATALOG_LIST;

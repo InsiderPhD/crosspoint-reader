@@ -81,6 +81,17 @@ void drawFallback(GfxRenderer& renderer, const char* themeName);
 // sleep screen never reads it.
 inline constexpr char PREVIEW_FILE[] = "preview.bmp";
 
+// A store install also saves the theme's display name from the catalog ("Page
+// with a moon") under this name, so the pickers can show it instead of the
+// folder id ("page-overlay").
+inline constexpr char NAME_FILE[] = "store.name";
+inline constexpr size_t NAME_LEN = 64;
+
+// The name the pickers show for a theme: its NAME_FILE when the folder has one,
+// the built-in screen's own name for a BUILT_IN_THEMES entry without one, else
+// the folder id. Always NUL-terminated; outSize at least NAME_LEN.
+void displayName(const char* themeName, char* out, size_t outSize);
+
 // Draws a preview BMP fitted (aspect kept, centred, never enlarged) in the box,
 // dithered, with a 1 px outline. negative draws it inverted, for a screen that
 // is inverted as a whole afterwards (dark mode). False, drawing nothing, when

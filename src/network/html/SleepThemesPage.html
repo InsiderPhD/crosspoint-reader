@@ -1821,6 +1821,8 @@
           // Which build this is: the device's store screen and this page offer
           // an update when the store's version moves on.
           if (build.version) blobs.push(['store.ver', new Blob([build.version])]);
+          // The display name the device's pickers show (SleepThemeRenderer::NAME_FILE).
+          if (theme.name) blobs.push(['store.name', new Blob([String(theme.name).slice(0, 63)])]);
           // The picture the device's Sleep Theme picker shows (SleepThemeRenderer::PREVIEW_FILE),
           // as the device's own store install saves it. Optional: a theme without one still installs.
           msg.textContent = 'Downloading ' + theme.name + ': preview...';

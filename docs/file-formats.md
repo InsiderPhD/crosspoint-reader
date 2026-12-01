@@ -995,7 +995,9 @@ pill where the compiler measured it: fitted, but one per row.
 
 A store install also writes `store.ver` into the theme folder: the build's `version` from the
 store catalog (a short hash of its files). The store screens offer an update when it differs
-from the catalog's, or is missing.
+from the catalog's, or is missing. It writes `store.name` too: the catalog's display name (one
+line, up to 63 bytes), which the device's Sleep Theme picker and Settings row show in place of
+the folder id. Without it a built-in theme shows its own name and anything else its folder id.
 
 Template names are the ones `GET /api/sleep-theme/vars` lists (`src/sleeptheme/SleepThemeVars.h`).
 A version or screen-size mismatch makes the device fall back to the default sleep screen.

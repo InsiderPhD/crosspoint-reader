@@ -43,13 +43,21 @@ struct Rect;
  * Update, Confirm reinstalls it, and an "Update All" row at the top
  * reinstalls every one of them.
  *
+ * Redownload: the picker's preview opens this screen with the theme's id, and
+ * once the catalog is in, that theme is reinstalled without showing the list
+ * (an id the store doesn't have is an error with the list behind it).
+ *
  * A theme downloads into a hidden /sleep-themes/.<id>.part/ folder and is
  * swapped into place only once every file has arrived, so neither the picker
  * nor the sleep screen ever sees half a theme.
  */
 class SleepThemeDownloadActivity final : public Activity {
  public:
-  explicit SleepThemeDownloadActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  // reinstallId: a theme to download straight away once the catalog has loaded
+  // (the picker preview's Redownload / Download), instead of showing the list;
+  // Back from the result returns to the caller. Empty = the browsable store.
+  explicit SleepThemeDownloadActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                      std::string reinstallId = "");
 
   void onEnter() override;
   void onExit() override;
@@ -107,6 +115,7 @@ class SleepThemeDownloadActivity final : public Activity {
 
   State state_ = WIFI_SELECTION;
   ButtonNavigator buttonNavigator_;
+  const std::string reinstallId_;
 
   std::vector<CatalogEntry> entries_;
   int selectedIndex_ = 0;
