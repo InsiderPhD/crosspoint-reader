@@ -14,10 +14,10 @@
 // Notes reopens it any time.
 namespace ReleaseNotes {
 
-constexpr uint16_t RELEASE_NOTES_REVISION = 3;
+constexpr uint16_t RELEASE_NOTES_REVISION = 4;
 // Shown in the header. Not CROSSPOINT_VERSION, so an rc or patch build keeps
 // the label of the release the notes describe.
-constexpr char RELEASE_NOTES_VERSION[] = "2.0.1";
+constexpr char RELEASE_NOTES_VERSION[] = "2.0.2";
 
 struct Item {
   StrId title;

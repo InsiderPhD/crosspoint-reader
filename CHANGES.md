@@ -4,6 +4,26 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ---
 
+## 2.0.2-rc1 — Date Format and sleep theme fixes (2026-12-01, pre-release)
+
+### Rate a finished book on Hardcover
+
+When you page past the end of a book and a Hardcover token is saved, the reader asks once: 5 stars down to 1, or Not now. The choice is written to the book's Hardcover sidecar (`rating`, `rating_pending`, `rating_asked`) and sent with the next push as `update_user_book(rating)`, so it works with no connection at the time; a book whose progress is already current gets a one-request push for the rating alone, and the auto and sleep pushes treat a queued rating as pending work. Not now (or Back) records that the question was asked, and it is never repeated for that book. Whole stars only for now. Two fixes found while testing it: a push that re-matches the book no longer drops the queued rating (the re-match rebuilt the link from scratch), and a title with a bracketed tag such as "(A Hunger Games Novel)" now keys the same as Hardcover's plain title, so it stops re-matching on every push. The book's Hardcover screen (book context menu → Hardcover, a Dev Mode entry) has a **Rate** row with the current rating as its subtitle, for rating or re-rating any book; with a stats record to push, the rating goes up immediately.
+
+### Hardcover set-up on the device
+
+Push to Hardcover without a token now shows where to get one, the way the BookFusion sign-in screen does: the `hardcover.app/account/api` address, the four token scopes the sync needs (`read:me`, `read:catalog`, `read:library`, `write:library`; checked against Hardcover's per-operation scope table), a QR code that opens the new-key form with those scopes pre-ticked, and where to paste the key (web UI → Settings → Hardcover). A step-by-step guide lives in `docs/user-guide/hardcover.md`, linked from the README.
+
+### Date Format setting
+
+Settings → Statistics → **Date Format**: Day/Month/Year (default) or Month/Day/Year (US). It applies wherever a date is printed as digits: the status bar date, the stats screens' day labels, Set Date, book and session dates (`TimeUtils::formatDate` / `formatShortDate` and the two stats day formatters). Sleep themes format their own dates from their template variables and are unchanged. Key `dateFormat`.
+
+### Sleep theme names and built-in previews
+
+- The Sleep Theme picker, its preview header, the delete prompt and the Settings row show the store's display name ("Page with a moon") instead of the folder id ("page-overlay"). A store install (device or web UI) now saves the catalog name as `store.name` in the theme folder (`SleepThemeRenderer::NAME_FILE`, read by `SleepThemeRenderer::displayName`); themes installed before this show the folder id until they are updated or reinstalled. The built-in screens have their own names (Sleeping, light / dark, Sleeping with stats, Book cover, full screen).
+- The built-in themes had no preview until their store copy was downloaded ("No preview available"). The picker now draws the screen itself, as the device draws it at sleep, under the Back / Use bar.
+- The preview's action bar gains **Reinstall** (Download for a built-in that isn't on the card): it opens the store for that one theme and reinstalls it as soon as the catalog has loaded (`SleepThemeDownloadActivity` reinstall id), then Back returns to the picker. A theme the store doesn't have says so.
+
 ## 2.0.1 — SPEEEEEED edition (2026-12-01)
 
 Press the power button, wait for readable text (wake into the open book, logo off, measured with the `BOOT_PHASE` boot log):
