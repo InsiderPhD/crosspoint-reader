@@ -6,15 +6,15 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ## 2.0.1 — SPEEEEEED edition (2026-12-01)
 
-Wake into the open book, press to readable text, measured on the user's units with the `BOOT_PHASE` boot log (logo off, no serial waits):
+Press the power button, wait for readable text (wake into the open book, logo off, measured with the `BOOT_PHASE` boot log):
 
-| Board | setup() before | setup() after | press to text before | press to text after |
-|---|---|---|---|---|
-| BOOX Picco | 3846 ms | ~900 ms | 6.1 s | ~3.5 s |
-| X4 Pro | 1836 ms | ~610 ms | 4.3 s | ~2.9 s |
-| X3 | 1416 ms | 528 ms | 7.3 s | ~3 s |
+| Board | Before | After |
+|---|---|---|
+| BOOX Picco | 6.1 s | 3.5 s |
+| X4 Pro | 4.3 s | 2.9 s |
+| X3 | 7.3 s | 3.0 s |
 
-What remains is e-ink refresh time: one full refresh for the page (1.7–2 s on every panel) plus the grey passes of the chosen text mode.
+setup() itself: Picco 3846 → ~900 ms, X4 Pro 1836 → ~610 ms, X3 1416 → 528 ms. What remains is e-ink refresh time: one full refresh for the page (1.7–2 s on every panel) plus the grey passes of the chosen text mode.
 
 ### Settings tidy
 
