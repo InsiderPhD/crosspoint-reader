@@ -672,6 +672,11 @@ class CrossPointSettings {
   // Daylight saving (TimeZoneRegistry::DstMode): 0 = follow the zone's rule,
   // 1 = forced on (standard + 1h), 2 = forced off (standard time all year).
   uint8_t clockDst = 0;
+  // Numeric date order everywhere a date is printed as digits (status bar,
+  // stats, Set Date): 0 = day/month/year (default), 1 = month/day/year (US).
+  enum DATE_FORMAT : uint8_t { DATE_DAY_MONTH = 0, DATE_MONTH_DAY = 1 };
+  uint8_t dateFormat = DATE_DAY_MONTH;
+  bool monthFirst() const { return dateFormat == DATE_MONTH_DAY; }
   // Clock display format: 0 = 24-hour, 1 = 12-hour
   uint8_t clockFormat = 0;
   // Set once an NTP sync succeeds. Used to skip re-syncing on every WiFi connect.

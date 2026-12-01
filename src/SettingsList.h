@@ -324,6 +324,10 @@ inline void appendStatsSettings(SettingSink& v) {
   v.push_back(SettingInfo::Enum(StrId::STR_MIN_SESSION_THRESHOLD, &CrossPointSettings::minSessionMinutes,
                                 {StrId::STR_MIN_1, StrId::STR_MIN_3, StrId::STR_MIN_5}, "minSessionMinutes",
                                 StrId::STR_CAT_STATS));
+  // Day/month or month/day wherever a date is printed as digits (TimeUtils::formatDate*).
+  v.push_back(SettingInfo::Enum(StrId::STR_DATE_FORMAT, &CrossPointSettings::dateFormat,
+                                {StrId::STR_DATE_FORMAT_DMY, StrId::STR_DATE_FORMAT_MDY}, "dateFormat",
+                                StrId::STR_CAT_STATS));
   // Contact string for "if found" sleep themes (device.contact), e.g. a phone number.
   v.push_back(SettingInfo::String(StrId::STR_RETURN_CONTACT, SETTINGS.returnContact, sizeof(SETTINGS.returnContact),
                                   "returnContact", StrId::STR_CAT_STATS));
@@ -760,8 +764,8 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // includes tiltPageTurn, tiltNextPageOnly, tiltSensitivity, pluginsEnabled, opdsDownloadFolder,
 // textGray16, bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime,
 // the three Images rows (combined DynamicEnum + the two hidden field rows), textDarkness,
-// wifiTransmitPower, bootClockSync, bootSplashOnWake and gray16SleepCover
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 119;
+// wifiTransmitPower, bootClockSync, bootSplashOnWake, gray16SleepCover and dateFormat
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 120;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT

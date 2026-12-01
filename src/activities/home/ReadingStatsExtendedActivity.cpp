@@ -102,7 +102,8 @@ std::string formatDayLabel(const uint32_t dayOrdinal) {
   civilFromDays(static_cast<int>(dayOrdinal), year, month, day);
 
   char buffer[16];
-  snprintf(buffer, sizeof(buffer), "%02u/%02u", day, month);
+  snprintf(buffer, sizeof(buffer), "%02u/%02u", SETTINGS.monthFirst() ? month : day,
+           SETTINGS.monthFirst() ? day : month);  // Settings > Statistics > Date Format
   return buffer;
 }
 

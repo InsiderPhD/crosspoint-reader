@@ -50,9 +50,10 @@ std::string formatDateBuffer(const int year, const unsigned month, const unsigne
   const char* bang = appendBang ? "!" : "";
   char buffer[24];
 
-  // Keep date formatting deterministic for now (dd/mm/yyyy) and avoid adding
-  // new settings keys for this first integration pass.
-  snprintf(buffer, sizeof(buffer), "%02u/%02u/%04d%s", day, month, year, bang);
+  // Settings > Statistics > Date Format: dd/mm/yyyy (default) or mm/dd/yyyy.
+  const unsigned first = SETTINGS.monthFirst() ? month : day;
+  const unsigned second = SETTINGS.monthFirst() ? day : month;
+  snprintf(buffer, sizeof(buffer), "%02u/%02u/%04d%s", first, second, year, bang);
 
   return buffer;
 }
@@ -394,7 +395,7 @@ std::string TimeUtils::formatTime(const uint32_t epochSeconds) {
   return buffer;
 }
 
-// Unpadded day/month (e.g. "10/7") — matches the dd/mm order used elsewhere.
+// Unpadded day/month (e.g. "10/7"), or month/day with Date Format set to US.
 std::string TimeUtils::formatShortDate(const uint32_t epochSeconds) {
   if (!isClockValid(epochSeconds)) {
     return "";
@@ -408,7 +409,9 @@ std::string TimeUtils::formatShortDate(const uint32_t epochSeconds) {
   }
 
   char buffer[8];
-  snprintf(buffer, sizeof(buffer), "%d/%d", localTime.tm_mday, localTime.tm_mon + 1);
+  const int first = SETTINGS.monthFirst() ? localTime.tm_mon + 1 : localTime.tm_mday;
+  const int second = SETTINGS.monthFirst() ? localTime.tm_mday : localTime.tm_mon + 1;
+  snprintf(buffer, sizeof(buffer), "%d/%d", first, second);
   return buffer;
 }
 
