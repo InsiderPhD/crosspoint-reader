@@ -18,11 +18,9 @@
 void SleepActivity::onEnter() {
   Activity::onEnter();
 
-  const bool renderSeamless =
-      SETTINGS.seamlessSleepScreen == CrossPointSettings::SEAMLESS_SLEEP_SCREEN::SEAMLESS_ALWAYS ||
-      (fromTimeout &&
-       SETTINGS.seamlessSleepScreen == CrossPointSettings::SEAMLESS_SLEEP_SCREEN::SEAMLESS_AFTER_TIMEOUT);
-
+  // "Page as Sleep Screen" (seamlessSleepScreen) was retired in 2.0.1: sleep
+  // screens are themes. The key still round-trips; a saved value is ignored.
+  constexpr bool renderSeamless = false;
   if (renderSeamless) {
     return renderLastScreenSleepScreen();
   }

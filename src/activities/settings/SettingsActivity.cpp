@@ -163,7 +163,6 @@ void SettingsActivity::onEnter() {
   systemSettings.push_back(SettingInfo::Action(StrId::STR_BT_PAGE_TURNER, SettingAction::Bluetooth));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_KOREADER_SYNC, SettingAction::KOReaderSync));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_BF_SYNC, SettingAction::BookFusionSync));
-  systemSettings.push_back(SettingInfo::Action(StrId::STR_OPDS_BROWSER, SettingAction::OPDSBrowser));
 #if CROSSPOINT_SD_PLUGINS
   // The Plugins master switch sits right above the plugin list it gates.
   {
@@ -188,9 +187,6 @@ void SettingsActivity::onEnter() {
   systemSettings.push_back(SettingInfo::Action(StrId::STR_BATTERY, SettingAction::Battery));
   // Release Notes: reopens the What's New shown once after an update.
   systemSettings.push_back(SettingInfo::Action(StrId::STR_RELEASE_NOTES, SettingAction::ReleaseNotes));
-  // About: read-only device diagnostics plus the support-file export. Last in
-  // the tab, where "about" screens conventionally sit.
-  systemSettings.push_back(SettingInfo::Action(StrId::STR_ABOUT, SettingAction::About));
   // Stats tab device-only actions (date/timezone pickers). The daily goal +
   // min-session-length Enum entries are already populated above from
   // SettingsList — these actions go below them.
@@ -230,6 +226,9 @@ void SettingsActivity::onEnter() {
   devSettings.push_back(SettingInfo::Action(StrId::STR_DOWNLOAD_FROM_URL, SettingAction::DownloadFromUrl));
   // Reset Reading Stats: testing aid.
   devSettings.push_back(SettingInfo::Action(StrId::STR_RESET_READING_STATS, SettingAction::ResetStats));
+  // About: read-only device diagnostics plus the support-file export. Dev tab
+  // since 2.0.1; the Settings header already names the firmware version.
+  devSettings.push_back(SettingInfo::Action(StrId::STR_ABOUT, SettingAction::About));
 
   readerSettings.push_back(SettingInfo::Action(StrId::STR_FONT_LAYOUT_PREVIEW, SettingAction::FontLayoutPreview));
   // Font Download lives HERE, not inside the Font & Layout preview: launched
@@ -635,8 +634,8 @@ void SettingsActivity::render(RenderLock&&) {
 
   const auto& metrics = UITheme::getInstance().getMetrics();
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_SETTINGS_TITLE),
-                 CROSSPOINT_VERSION);
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight},
+                 "KatiePoint: " CROSSPOINT_VERSION);
 
   std::vector<TabInfo> tabs;
   buildTabs(tabs);

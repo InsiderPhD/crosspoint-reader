@@ -167,9 +167,12 @@ inline void appendDisplaySettings(SettingSink& v) {
   // (SettingsActivity's Sleep Theme row) or on the web UI's Sleep Themes page.
   v.push_back(SettingInfo::String(StrId::STR_SLEEP_THEME, SETTINGS.sleepTheme, sizeof(SETTINGS.sleepTheme),
                                   "sleepTheme", StrId::STR_CAT_DISPLAY));
+  // Retired in 2.0.1 (sleep screens are themes): no category = hidden from the
+  // device and web UI, the key keeps round-tripping, and the value is no longer
+  // honoured (SleepActivity / main.cpp always paint the theme).
   v.push_back(SettingInfo::Enum(StrId::STR_SEAMLESS_SLEEP, &CrossPointSettings::seamlessSleepScreen,
-                                {StrId::STR_NEVER, StrId::STR_AFTER_TIMEOUT, StrId::STR_ALWAYS}, "seamlessSleepScreen",
-                                StrId::STR_CAT_DISPLAY));
+                                {StrId::STR_NEVER, StrId::STR_AFTER_TIMEOUT, StrId::STR_ALWAYS},
+                                "seamlessSleepScreen"));
 #if CROSSPOINT_GRAY16_IMAGE
   // 16-level sleep cover (SleepActivity -> SleepGray16::present). Listed only where the
   // panel has 16 levels; elsewhere no category = hidden, and the key keeps round-tripping.
@@ -415,19 +418,21 @@ inline void appendSystemSettings(SettingSink& v) {
       SettingInfo::Enum(StrId::STR_TIME_TO_SLEEP, &CrossPointSettings::sleepTimeout,
                         {StrId::STR_MIN_1, StrId::STR_MIN_5, StrId::STR_MIN_10, StrId::STR_MIN_15, StrId::STR_MIN_30},
                         "sleepTimeout", StrId::STR_CAT_SYSTEM));
+  // Dev tab since 2.0.1: dotfiles and the firmware's own folders are a developer's concern.
   v.push_back(SettingInfo::Toggle(StrId::STR_SHOW_HIDDEN_FILES, &CrossPointSettings::showHiddenFiles, "showHiddenFiles",
-                                  StrId::STR_CAT_SYSTEM));
+                                  StrId::STR_CAT_DEV));
   // Index into CrossPointSettings::WIFI_TX_POWER_LEVELS; takes effect on the
   // next WiFi start (see src/platform/WifiTransmitPower.cpp).
   static_assert(CrossPointSettings::WIFI_TX_POWER_COUNT == 5, "keep the option labels in step with the level table");
   v.push_back(SettingInfo::Enum(StrId::STR_WIFI_TRANSMIT_POWER, &CrossPointSettings::wifiTransmitPower,
                                 {StrId::STR_DEFAULT_VALUE, StrId::STR_WIFI_TX_POWER_15, StrId::STR_WIFI_TX_POWER_8_5,
                                  StrId::STR_WIFI_TX_POWER_5, StrId::STR_WIFI_TX_POWER_2},
-                                "wifiTransmitPower", StrId::STR_CAT_SYSTEM));
+                                "wifiTransmitPower", StrId::STR_CAT_DEV));
   // Gates WifiTimeSync::startSilentBootAttempt() in main.cpp. Off = faster,
   // radio-free boot at the cost of an unset clock until WiFi is next used.
+  // Statistics tab, next to Set Date and Time Zone.
   v.push_back(SettingInfo::Toggle(StrId::STR_BOOT_CLOCK_SYNC, &CrossPointSettings::bootClockSync, "bootClockSync",
-                                  StrId::STR_CAT_SYSTEM));
+                                  StrId::STR_CAT_STATS));
   v.push_back(SettingInfo::Enum(StrId::STR_MOVE_FINISHED_BOOKS, &CrossPointSettings::finishedBookFolder,
                                 {StrId::STR_NEVER, StrId::STR_TO_READ_FOLDER, StrId::STR_TO_COMPLETED_FOLDER},
                                 "finishedBookFolder", StrId::STR_CAT_SYSTEM));

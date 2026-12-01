@@ -502,9 +502,9 @@ void enterDeepSleep(bool fromTimeout) {
     btMgr.disable();
   }
 
-  const bool isSeamless = SETTINGS.seamlessSleepScreen == CrossPointSettings::SEAMLESS_SLEEP_SCREEN::SEAMLESS_ALWAYS ||
-                          (fromTimeout && SETTINGS.seamlessSleepScreen ==
-                                              CrossPointSettings::SEAMLESS_SLEEP_SCREEN::SEAMLESS_AFTER_TIMEOUT);
+  // "Page as Sleep Screen" (seamlessSleepScreen) was retired in 2.0.1; the
+  // wake always paints the page (or the logo, Dev > Boot Logo on Wake).
+  constexpr bool isSeamless = false;
   APP_STATE.showBootScreen = !isSeamless;
 
   PowerHistory::commitBeforeSleep(gpio.isUsbConnectedCached());
