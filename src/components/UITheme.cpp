@@ -10,6 +10,7 @@
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
 #include "components/themes/BaseTheme.h"
+#include "components/themes/bookfusion/BookFusionTheme.h"
 #include "components/themes/bookshelf/BookshelfTheme.h"
 #include "components/themes/dashboard/DashboardTheme.h"
 #include "components/themes/licorice/LicoriceTheme.h"
@@ -65,6 +66,10 @@ void UITheme::setTheme(CrossPointSettings::UI_THEME type) {
       LOG_DBG("UI", "Using Licorice theme");
       currentTheme = std::make_unique<LicoriceTheme>();
       break;
+    case CrossPointSettings::UI_THEME::BOOKFUSION:
+      LOG_DBG("UI", "Using BookFusion theme");
+      currentTheme = std::make_unique<BookFusionTheme>();
+      break;
     default:
       LOG_DBG("UI", "Unknown theme %d, falling back to Lyra", static_cast<int>(type));
       currentTheme = std::make_unique<LyraTheme>();
@@ -112,7 +117,7 @@ namespace {
 // out of this list silently. A new theme with a new homeCoverHeight must be
 // added here — the static_assert fires if the count stops matching.
 constexpr int kCoverThumbHeights[] = {
-    // DashboardMetrics, BookshelfMetrics and LicoriceMetrics deliberately
+    // DashboardMetrics, BookshelfMetrics, LicoriceMetrics and BookFusionMetrics deliberately
     // reuse BaseMetrics' height, so they add no entry here.
     BaseMetrics::values.homeCoverHeight,
     LyraMetrics::values.homeCoverHeight,

@@ -6,6 +6,7 @@ namespace ReleaseNotes {
 
 const Item ITEMS[] = {
     // 2.0.2
+    {StrId::STR_NOTES_2_0_2_BF_THEME_TITLE, StrId::STR_NOTES_2_0_2_BF_THEME_BODY},
     {StrId::STR_NOTES_2_0_2_DATES_TITLE, StrId::STR_NOTES_2_0_2_DATES_BODY},
     {StrId::STR_NOTES_2_0_2_SLEEP_TITLE, StrId::STR_NOTES_2_0_2_SLEEP_BODY},
     {StrId::STR_NOTES_2_0_2_HC_RATE_TITLE, StrId::STR_NOTES_2_0_2_HC_RATE_BODY},

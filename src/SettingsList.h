@@ -35,7 +35,7 @@ namespace SettingsListDetail {
 constexpr uint8_t kUiThemeOptions[] = {CrossPointSettings::CLASSIC,       CrossPointSettings::LYRA,
                                        CrossPointSettings::LYRA_3_COVERS, CrossPointSettings::LYRA_CAROUSEL,
                                        CrossPointSettings::DASHBOARD,     CrossPointSettings::BOOKSHELF,
-                                       CrossPointSettings::LICORICE};
+                                       CrossPointSettings::LICORICE,      CrossPointSettings::BOOKFUSION};
 
 inline uint8_t getUiThemeIndex() {
   const uint8_t theme =
@@ -194,7 +194,7 @@ inline void appendDisplaySettings(SettingSink& v) {
   v.push_back(SettingInfo::DynamicEnum(
       StrId::STR_UI_THEME,
       {StrId::STR_THEME_CLASSIC, StrId::STR_THEME_LYRA, StrId::STR_THEME_LYRA_EXTENDED, StrId::STR_THEME_LYRA_CAROUSEL,
-       StrId::STR_THEME_DASHBOARD, StrId::STR_THEME_BOOKSHELF, StrId::STR_THEME_LICORICE},
+       StrId::STR_THEME_DASHBOARD, StrId::STR_THEME_BOOKSHELF, StrId::STR_THEME_LICORICE, StrId::STR_THEME_BOOKFUSION},
       getUiThemeIndex, setUiThemeIndex, "uiTheme", StrId::STR_CAT_DISPLAY));
   v.push_back(SettingInfo::Toggle(StrId::STR_SUNLIGHT_FADING_FIX, &CrossPointSettings::fadingFix, "fadingFix",
                                   StrId::STR_CAT_DISPLAY));

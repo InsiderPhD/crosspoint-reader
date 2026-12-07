@@ -43,7 +43,10 @@
 static constexpr size_t FRAG_RESTART_THRESHOLD = 24 * 1024;
 
 int HomeActivity::getMenuItemCount() const {
-  return 6 + getCoverSlotsUsed();  // Library, File Browser, File transfer, Stats, Settings, Clippings
+  // Library, File Browser, Clippings, Stats, File transfer, Settings, and the
+  // three group views for a theme that asks for them (homeGroupShelves).
+  const int groups = UITheme::getInstance().getMetrics().homeGroupShelves ? 3 : 0;
+  return 6 + groups + getCoverSlotsUsed();
 }
 
 int HomeActivity::getCoverSlotsUsed() const { return static_cast<int>(recentBooks.size()); }
@@ -665,9 +668,28 @@ void HomeActivity::loop() {
   // replaced by Home inside that same loop, so the release half arrives in
   // the new Home -- which used to read it as "rotate back one" and wrap the
   // selector from the most recent book to the last slot on every return.
+  //
+  // A theme whose covers are not one linear strip (BookFusion's carousel beside
+  // its cover row) steps the swipe its own way through homeNavigate; -1 or
+  // "stay" from the theme keeps the wrapping rotation every other theme has.
   if (CrossPointSettings::FULL_TOUCH_UI) {
-    if (mappedInput.wasSwipe() == MappedInputManager::Swipe::Right && rotateCoverSelection(1)) return;
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back) && rotateCoverSelection(-1)) return;
+    const auto stepCovers = [this, menuCount](const BaseTheme::NavDirection dir) {
+      const int coverCount = getCoverSlotsUsed();
+      if (selectorIndex >= coverCount) return false;
+      const int target = GUI.homeNavigate(selectorIndex, coverCount, menuCount, dir);
+      if (target < 0 || target >= coverCount || target == selectorIndex) return false;
+      selectorIndex = target;
+      requestUpdate();
+      return true;
+    };
+    if (mappedInput.wasSwipe() == MappedInputManager::Swipe::Right &&
+        (stepCovers(BaseTheme::NavDirection::Right) || rotateCoverSelection(1))) {
+      return;
+    }
+    if (mappedInput.wasPressed(MappedInputManager::Button::Back) &&
+        (stepCovers(BaseTheme::NavDirection::Left) || rotateCoverSelection(-1))) {
+      return;
+    }
   }
 
   // Full Touch: first tap on a tile moves the selector, a second tap opens it.
@@ -772,10 +794,21 @@ void HomeActivity::activateSelectedTile() {
     const int clippingsIdx = idx++;
     const int statsIdx = idx++;
     const int fileTransferIdx = idx++;
-    const int settingsIdx = idx;
+    const int settingsIdx = idx++;
+    // Only present with homeGroupShelves (getMenuItemCount); unreachable otherwise.
+    const int authorsIdx = idx++;
+    const int seriesIdx = idx++;
+    const int tagsIdx = idx;
+    const bool groups = UITheme::getInstance().getMetrics().homeGroupShelves;
 
     if (selectorIndex < static_cast<int>(recentBooks.size())) {
       onSelectBook(recentBooks[selectorIndex].path);
+    } else if (groups && menuSelectedIndex == authorsIdx) {
+      activityManager.goToAuthorBrowser();
+    } else if (groups && menuSelectedIndex == seriesIdx) {
+      activityManager.goToSeriesBrowser();
+    } else if (groups && menuSelectedIndex == tagsIdx) {
+      activityManager.goToTagBrowser();
     } else if (menuSelectedIndex == libraryIdx) {
       onLibraryOpen();
     } else if (menuSelectedIndex == fileBrowserIdx) {
@@ -822,6 +855,11 @@ void HomeActivity::render(RenderLock&&) {
   std::vector<const char*> menuItems = {tr(STR_LIBRARY),       tr(STR_BROWSE_FILES),  tr(STR_CLIPPINGS),
                                         tr(STR_READING_STATS), tr(STR_FILE_TRANSFER), tr(STR_SETTINGS_TITLE)};
   std::vector<UIIcon> menuIcons = {Library, Folder, Clippings, Stats, Transfer, Settings};
+  if (metrics.homeGroupShelves) {
+    // The Library's group views, for a theme that draws them as shelf rows.
+    menuItems.insert(menuItems.end(), {tr(STR_AUTHORS), tr(STR_SERIES), tr(STR_TAGS)});
+    menuIcons.insert(menuIcons.end(), {Authors, Series, Tags});
+  }
 
   const int menuOffset = getCoverSlotsUsed();
   GUI.drawButtonMenu(

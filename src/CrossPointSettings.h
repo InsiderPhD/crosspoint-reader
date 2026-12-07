@@ -285,6 +285,7 @@ class CrossPointSettings {
     DASHBOARD = 5,
     BOOKSHELF = 6,
     LICORICE = 7,
+    BOOKFUSION = 8,
     UI_THEME_COUNT
   };
 

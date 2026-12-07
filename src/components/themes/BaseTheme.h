@@ -68,6 +68,10 @@ struct ThemeMetrics {
   // a label): its screen is navigated directly. The theme then lays out over
   // the strip; on the X4 Pro an undrawn action bar publishes no tap targets.
   bool homeHideButtonHints;
+  // HomeActivity appends Authors, Series and Tags to the home menu (opening
+  // the Library's group views directly) for a theme that draws them as its
+  // own rows. Off everywhere else: the stock menus have no room for three more.
+  bool homeGroupShelves;
 
   int buttonHintsHeight;
   int sideButtonHintsWidth;
@@ -113,6 +117,11 @@ enum UIIcon {
   Search,
   Stats,
   Clippings,
+  // The Library's group views, offered as home menu items only to a theme
+  // that sets ThemeMetrics::homeGroupShelves (BookFusion's shelf rows).
+  Authors,
+  Series,
+  Tags,
   None,  // Render nothing — the row reserves icon space but draws blank.
 };
 
@@ -151,6 +160,7 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .homePinnedBooks = false,
                                  .homeLiveClock = false,
                                  .homeHideButtonHints = false,
+                                 .homeGroupShelves = false,
 #if FREEINK_CAP_TOUCH
                                  // X4 Pro has no front buttons, so this strip holds the tappable
                                  // action bar instead of four button labels (see ActionBar.h).
