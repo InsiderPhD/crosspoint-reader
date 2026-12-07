@@ -42,7 +42,10 @@ class FontLayoutPreviewActivity final : public Activity {
   bool handlesDirectTouch() const override { return true; }
 
  private:
-  enum class RowKind : uint8_t { Enum, Value, Toggle, Action };
+  // TextAa: the None / Default / 16-Level choice over textAntiAliasing +
+  // textGray16 (util/TextAaMode.h); `field` is textAntiAliasing so the
+  // Book Settings override and the AA preview pass key on it as before.
+  enum class RowKind : uint8_t { Enum, Value, Toggle, Action, TextAa };
 
   // One editable row. For Enum/Value/Toggle, `field` points at the backing
   // CrossPointSettings member; Enum also uses `enumLabels`/`enumCount`, Value

@@ -15,6 +15,7 @@
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/TextAaMode.h"
 #include "util/TouchListNav.h"
 
 // ---- Row table -------------------------------------------------------------
@@ -22,6 +23,7 @@
 // settings list (SettingsList.h) so translations stay in one place.
 namespace {
 constexpr StrId kFamilyLabels[] = {StrId::STR_BOOKERLY};
+constexpr StrId kTextAaLabels[] = {StrId::STR_TEXT_AA_NONE, StrId::STR_TEXT_AA_DEFAULT, StrId::STR_TEXT_AA_GRAY16};
 constexpr StrId kSizeLabels[] = {StrId::STR_SMALL, StrId::STR_MEDIUM, StrId::STR_LARGE, StrId::STR_X_LARGE};
 // Same order as the persisted index (CrossPointSettings::LINE_COMPRESSION).
 constexpr StrId kSpacingLabels[] = {
@@ -212,7 +214,8 @@ const FontLayoutPreviewActivity::Row FontLayoutPreviewActivity::kRows[] = {
     {StrId::STR_PARAGRAPH_INDENT, RowKind::Enum, &CrossPointSettings::paragraphIndent, kIndentLabels,
      TextLayoutOptions::PARAGRAPH_INDENT_COUNT, 0, 0, 0, false, false},
     {StrId::STR_BIONIC_READING, RowKind::Toggle, &CrossPointSettings::bionicReading, nullptr, 0, 0, 0, 0, false, false},
-    {StrId::STR_TEXT_AA, RowKind::Toggle, &CrossPointSettings::textAntiAliasing, nullptr, 0, 0, 0, 0, false, false},
+    {StrId::STR_TEXT_AA, RowKind::TextAa, &CrossPointSettings::textAntiAliasing, kTextAaLabels, TextAaMode::Count, 0, 0,
+     0, false, false},
     {StrId::STR_READER_DARK_MODE, RowKind::Toggle, &CrossPointSettings::darkMode, nullptr, 0, 0, 0, 0, false, false},
     {StrId::STR_ORIENTATION, RowKind::Enum, &CrossPointSettings::orientation, kOrientLabels,
      CrossPointSettings::ORIENTATION_COUNT, 0, 0, 0, false, true},
@@ -380,6 +383,18 @@ void FontLayoutPreviewActivity::changeRow(const Row& row) {
     case RowKind::Toggle:
       SETTINGS.*(row.field) = !(SETTINGS.*(row.field));
       break;
+    case RowKind::TextAa: {
+      if (mode == Mode::Book) {
+        // textGray16 is device-wide (not a BookSettings field): a book only
+        // chooses AA on or off, and shows 16-Level when the device draws it.
+        SETTINGS.textAntiAliasing = !SETTINGS.textAntiAliasing;
+        break;
+      }
+      const uint8_t current = TextAaMode::selected(SETTINGS.textAntiAliasing, SETTINGS.textGray16);
+      TextAaMode::apply(static_cast<uint8_t>((current + 1) % TextAaMode::optionCount()), SETTINGS.textAntiAliasing,
+                        SETTINGS.textGray16);
+      break;
+    }
     case RowKind::Value: {
       int v = SETTINGS.*(row.field);
       v += row.valStep;
@@ -500,6 +515,10 @@ std::string FontLayoutPreviewActivity::rowValueText(const Row& row) const {
     }
     case RowKind::Toggle:
       return SETTINGS.*(row.field) ? tr(STR_STATE_ON) : tr(STR_STATE_OFF);
+    case RowKind::TextAa: {
+      const uint8_t v = TextAaMode::selected(SETTINGS.textAntiAliasing, SETTINGS.textGray16);
+      return v < row.enumCount ? I18N.get(row.enumLabels[v]) : "";
+    }
     case RowKind::Value: {
       std::string text = std::to_string(SETTINGS.*(row.field));
       if (row.field == &CrossPointSettings::wordSpacing) text += '%';

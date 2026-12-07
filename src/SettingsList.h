@@ -15,6 +15,7 @@
 #include "activities/settings/SettingsActivity.h"
 #include "platform/Gray16Support.h"
 #include "util/ImageDisplayMode.h"
+#include "util/TextAaMode.h"
 
 // Shared settings list used by both the device settings UI and the web settings API.
 // Each entry has a key (for JSON API) and category (for grouping).
@@ -263,22 +264,36 @@ inline void appendReaderTypographySettings(SettingSink& v) {
 inline void appendReaderBehaviourSettings(SettingSink& v) {
   v.push_back(SettingInfo::Toggle(StrId::STR_EXTRA_SPACING, &CrossPointSettings::extraParagraphSpacing,
                                   "extraParagraphSpacing", StrId::STR_CAT_READER));
-  v.push_back(SettingInfo::Toggle(StrId::STR_TEXT_AA, &CrossPointSettings::textAntiAliasing, "textAntiAliasing",
-                                  StrId::STR_CAT_READER));
+  // Text Anti-Aliasing: one row over the persisted textAntiAliasing +
+  // textGray16 pair (same shape as the Images row below). None / Default (four
+  // tones) everywhere; 16-Level is offered only where the build and the panel
+  // the boot probe found can draw it (TextAaMode::gray16Available: the X3's
+  // planes, the Picco's text turn). The two field rows below keep their keys
+  // and values round-tripping through settings.json (no category = hidden);
+  // the visible DynamicEnum has no valuePtr, so JsonSettingsIO never writes
+  // its key -- it exists for the web settings page, which addresses rows by
+  // key. The device Settings list hides it (SettingsActivity.cpp) because the
+  // Font & Layout preview edits it with live sample text.
+  {
+    std::vector<StrId> aaModes;
+    aaModes.reserve(TextAaMode::Count);
+    aaModes.push_back(StrId::STR_TEXT_AA_NONE);
+    aaModes.push_back(StrId::STR_TEXT_AA_DEFAULT);
+    if (TextAaMode::gray16Available()) aaModes.push_back(StrId::STR_TEXT_AA_GRAY16);
+    v.push_back(SettingInfo::DynamicEnum(
+        StrId::STR_TEXT_AA, std::move(aaModes),
+        [] {
+          const uint8_t mode = TextAaMode::selected(SETTINGS.textAntiAliasing, SETTINGS.textGray16);
+          return static_cast<uint8_t>(mode < TextAaMode::optionCount() ? mode : TextAaMode::Default);
+        },
+        [](const uint8_t mode) { TextAaMode::apply(mode, SETTINGS.textAntiAliasing, SETTINGS.textGray16); },
+        "textAaMode", StrId::STR_CAT_READER));
+  }
+  v.push_back(SettingInfo::Toggle(StrId::STR_TEXT_AA, &CrossPointSettings::textAntiAliasing, "textAntiAliasing"));
+  v.push_back(SettingInfo::Toggle(StrId::STR_TEXT_GRAY16, &CrossPointSettings::textGray16, "textGray16"));
   v.push_back(SettingInfo::Enum(StrId::STR_TEXT_DARKNESS, &CrossPointSettings::textDarkness,
                                 {StrId::STR_NORMAL, StrId::STR_DARK, StrId::STR_DARKER}, "textDarkness",
                                 StrId::STR_CAT_READER));
-#if CROSSPOINT_GRAY16_PLANES || FREEINK_DEVICE_PICCO
-  // 16-level text: the X3's two-pass planes (shown only once the boot probe has
-  // found that panel: the C3 image also serves the X4) and the Picco's text
-  // turn. The X4 Pro draws 16-level pictures only, so the row stays hidden
-  // there (no category = hidden from UI) and the key keeps round-tripping.
-  v.push_back(
-      SettingInfo::Toggle(StrId::STR_TEXT_GRAY16, &CrossPointSettings::textGray16, "textGray16", StrId::STR_CAT_READER)
-          .withVisibleIf([] { return display.supportsGray16Planes() || display.gray16DeepLevels() != 0; }));
-#else
-  v.push_back(SettingInfo::Toggle(StrId::STR_TEXT_GRAY16, &CrossPointSettings::textGray16, "textGray16"));
-#endif
   // Images: one row over the persisted imageRendering + imageGrayscale pair
   // (CrossInk f1891a2ea0). The two field rows below keep their keys and values
   // round-tripping through settings.json (no category = hidden); the visible
@@ -763,9 +778,10 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // the serial log. Recount when adding or removing an entry.
 // includes tiltPageTurn, tiltNextPageOnly, tiltSensitivity, pluginsEnabled, opdsDownloadFolder,
 // textGray16, bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime,
-// the three Images rows (combined DynamicEnum + the two hidden field rows), textDarkness,
+// the three Images rows and the three Text Anti-Aliasing rows (combined DynamicEnum + the two
+// hidden field rows each), textDarkness,
 // wifiTransmitPower, bootClockSync, bootSplashOnWake, gray16SleepCover and dateFormat
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 120;
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 121;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT

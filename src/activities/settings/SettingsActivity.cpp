@@ -96,7 +96,7 @@ void SettingsActivity::onEnter() {
          std::strcmp(setting.key, "wordSpacing") == 0 || std::strcmp(setting.key, "characterSpacing") == 0 ||
          std::strcmp(setting.key, "paragraphIndent") == 0 || std::strcmp(setting.key, "paragraphAlignment") == 0 ||
          std::strcmp(setting.key, "screenMargin") == 0 || std::strcmp(setting.key, "extraParagraphSpacing") == 0 ||
-         std::strcmp(setting.key, "bionicReading") == 0 || std::strcmp(setting.key, "textAntiAliasing") == 0 ||
+         std::strcmp(setting.key, "bionicReading") == 0 || std::strcmp(setting.key, "textAaMode") == 0 ||
          std::strcmp(setting.key, "orientation") == 0)) {
       return;
     }
