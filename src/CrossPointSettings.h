@@ -438,6 +438,9 @@ class CrossPointSettings {
     // on the next sync. The button boards' way to delete a clip from the page;
     // touch boards can also hold on the highlight.
     READER_ACTION_DELETE_PAGE_CLIPPINGS = 31,
+    // Opens the pictures on the page full screen, with zoom and pan (EpubImageViewerActivity).
+    // The button boards' way in; touch boards can also tap the picture. EPUB only.
+    READER_ACTION_VIEW_IMAGES = 32,
     READER_ACTION_COUNT
   };
 

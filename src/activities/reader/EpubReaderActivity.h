@@ -275,6 +275,22 @@ class EpubReaderActivity final : public Activity {
   std::array<int16_t, MAX_GUIDE_LINES> guideLineY{};
   int guideLineCount = 0;
   int16_t guideLeft = 0, guideRight = 0, guideTop = 0, guideBottom = 0;
+  // Pictures on the current page, in screen coordinates, with the extracted source file each was
+  // decoded from: a tap hit-tests these, and the View Images action opens them all. Rebuilt per
+  // page in renderContents (cleared at the start of every render); at most a few per page, so a
+  // fixed array, plus one short path string per picture on picture pages only.
+  static constexpr int MAX_PAGE_IMAGES = 4;
+  struct PageImageBox {
+    int16_t x, y, w, h;
+  };
+  std::array<PageImageBox, MAX_PAGE_IMAGES> pageImageBoxes{};
+  std::array<std::string, MAX_PAGE_IMAGES> pageImagePaths;
+  int pageImageCount = 0;
+  void computePageImageBoxes(const Page& page, int orientedMarginLeft, int orientedMarginTop);
+  // Index into pageImageBoxes of the picture under a screen point, or -1.
+  int pageImageAt(int x, int y) const;
+  // Full-screen viewer over the page's pictures, starting at `startIndex`. False when there is none.
+  bool openImageViewer(int startIndex);
   // A clipping's word span on the current page. byVisibleOrdinal: from/to count every
   // non-blank word on the page (an offset re-anchor); otherwise they count the words
   // startClipSelection numbers (non-blank and positive advance), the saved indices.

@@ -50,6 +50,7 @@
 #include "CrossPointState.h"
 #include "DeepSleep.h"
 #include "DictionaryDefinitionActivity.h"
+#include "EpubImageViewerActivity.h"
 #include "EpubReaderBookmarksActivity.h"
 #include "EpubReaderChapterSelectionActivity.h"
 #include "EpubReaderClippingListActivity.h"
@@ -1361,6 +1362,15 @@ void EpubReaderActivity::loop() {
         executeReaderAction(holdAction);
       }
       return;
+    }
+  }
+
+  // ── A tap on a picture opens it full screen (before the tap zones) ───────
+  {
+    int tapX, tapY;
+    if (pageImageCount > 0 && mappedInput.wasTapPoint(tapX, tapY)) {
+      const int hit = pageImageAt(tapX, tapY);
+      if (hit >= 0 && openImageViewer(hit)) return;
     }
   }
 
@@ -3233,6 +3243,48 @@ void EpubReaderActivity::computeReadingGuides(const Page& page, const int orient
   }
 }
 
+void EpubReaderActivity::computePageImageBoxes(const Page& page, const int orientedMarginLeft,
+                                               const int orientedMarginTop) {
+  pageImageCount = 0;
+  for (const auto& element : page.elements) {
+    if (pageImageCount >= MAX_PAGE_IMAGES) break;
+    if (element->getTag() != TAG_PageImage) continue;
+    const auto& image = static_cast<const PageImage&>(*element);
+    const auto& block = image.getImageBlock();
+    auto& box = pageImageBoxes[pageImageCount];
+    box.x = static_cast<int16_t>(image.xPos + orientedMarginLeft);
+    box.y = static_cast<int16_t>(image.yPos + orientedMarginTop);
+    box.w = static_cast<int16_t>(block.getWidth());
+    box.h = static_cast<int16_t>(block.getHeight());
+    pageImagePaths[pageImageCount] = block.getImagePath();
+    ++pageImageCount;
+  }
+}
+
+int EpubReaderActivity::pageImageAt(const int x, const int y) const {
+  for (int i = 0; i < pageImageCount; ++i) {
+    const auto& box = pageImageBoxes[i];
+    if (x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h) return i;
+  }
+  return -1;
+}
+
+bool EpubReaderActivity::openImageViewer(const int startIndex) {
+  if (pageImageCount <= 0 || renderer.areImagesSuppressed()) return false;
+  // Copied out: the page's arrays are rebuilt by the next render, which may run while the
+  // viewer is open (a sleep/wake repaint of the stack).
+  std::vector<std::string> paths;
+  paths.reserve(pageImageCount);
+  for (int i = 0; i < pageImageCount; ++i) paths.push_back(pageImagePaths[i]);
+  startActivityForResult(std::make_unique<EpubImageViewerActivity>(renderer, mappedInput, std::move(paths), startIndex),
+                         [this](const ActivityResult&) {
+                           // The viewer drew over the whole panel: a full refresh clears its ghosting.
+                           pagesUntilFullRefresh = 1;
+                           requestUpdate();
+                         });
+  return true;
+}
+
 void EpubReaderActivity::drawReadingGuides() const {
   // Every other pixel: visible enough to lead the eye, light enough not to compete with the text.
   switch (SETTINGS.readingGuideLines) {
@@ -3372,6 +3424,8 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   if (!epub) {
     return;
   }
+  // Only renderContents knows the page's pictures; any other screen this render shows has none.
+  pageImageCount = 0;
   // Whatever this render puts on the panel replaces the opening feedback, so
   // it must never pop up over a later page.
   struct FinishFeedbackOnExit {
@@ -4723,6 +4777,7 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
   // After the prewarm so the advance-width lookups hit the warmed glyph cache.
   computeClippingHighlights(page, orientedMarginLeft, orientedMarginTop);
   computeReadingGuides(page, orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
+  computePageImageBoxes(page, orientedMarginLeft, orientedMarginTop);
   const uint32_t heapAfter = esp_get_free_heap_size();
   fcm->logStats("prewarm");
   const auto tPrewarm = millis();
@@ -5581,6 +5636,9 @@ bool EpubReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION a
     case A::READER_ACTION_DELETE_PAGE_CLIPPINGS:
       deletePageClippings();
       return false;
+
+    case A::READER_ACTION_VIEW_IMAGES:
+      return openImageViewer(0);
 
     case A::READER_ACTION_FORCE_REFRESH: {
       RenderLock lock;

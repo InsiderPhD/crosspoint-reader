@@ -72,6 +72,8 @@ const char* actionDescription(const uint8_t action) {
       return tr(STR_RA_DESC_LIGHT_PANEL);
     case A::READER_ACTION_DELETE_PAGE_CLIPPINGS:
       return tr(STR_RA_DESC_DELETE_CLIPPINGS);
+    case A::READER_ACTION_VIEW_IMAGES:
+      return tr(STR_RA_DESC_VIEW_IMAGES);
     default:
       return tr(STR_RA_DESC_NONE);
   }

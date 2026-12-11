@@ -402,6 +402,8 @@ const char* ReaderControlsActivity::actionName(const CrossPointSettings::READER_
       return tr(STR_LIGHT_PANEL);
     case CrossPointSettings::READER_ACTION_DELETE_PAGE_CLIPPINGS:
       return tr(STR_READER_ACTION_DELETE_CLIPPINGS);
+    case CrossPointSettings::READER_ACTION_VIEW_IMAGES:
+      return tr(STR_READER_ACTION_VIEW_IMAGES);
     default:
       return tr(STR_NONE_OPT);
   }
