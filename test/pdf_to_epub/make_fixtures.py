@@ -85,6 +85,40 @@ def prose_expect():
     return e
 
 
+class NumberedDoc(BaseDocTemplate):
+    """Page numbers only, set close to the text (about one line below or above the frame) in the
+    styles books use: "— 501 —" centred, a bare number at the outer margin, or at the top."""
+
+    def __init__(self, path, **kw):
+        super().__init__(path, pagesize=A5, bottomMargin=40, topMargin=40, **kw)
+        frame = Frame(self.leftMargin, self.bottomMargin, self.width, self.height, id="body",
+                      topPadding=0, bottomPadding=0)
+        self.addPageTemplates([PageTemplate(id="p", frames=[frame], onPage=self.decorate)])
+
+    @staticmethod
+    def decorate(canv, doc):
+        n = 500 + doc.page
+        canv.saveState()
+        canv.setFont("Helvetica", 10)
+        if doc.page % 3 == 0:
+            canv.drawRightString(A5[0] - doc.rightMargin, A5[1] - 40 + 6, "%d" % n)
+        elif doc.page % 2:
+            canv.drawCentredString(A5[0] / 2, 40 - 9, "\u2014 %d \u2014" % n)
+        else:
+            canv.drawString(doc.leftMargin, 40 - 9, "%d" % n)
+        canv.restoreState()
+
+
+def page_numbers(path):
+    body = getSampleStyleSheet()["BodyText"]
+    story = [Paragraph(("Numbered paragraph %d. " % k) + LOREM * 4, body) for k in range(30)]
+    NumberedDoc(path, title="Numbered").build(story)
+
+
+def page_numbers_expect():
+    return ["+Numbered paragraph 0.", "+Numbered paragraph 29."] + ["-%d" % n for n in range(501, 510)]
+
+
 def raw_pdf(objects, trailer_extra="", root=1):
     """objects: list of bytes bodies (object i+1). Returns bytes with a correct xref."""
     out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
@@ -242,6 +276,10 @@ def main():
     write("incremental", incremental(), ["+Replaced by an incremental update.", "-Kerned"])
     write("broken_xref", broken_xref(), ["+Kerned words spaced apart.", "+hyphenated conversion"])
     write("no_text", no_text(), ["status:no text"])
+
+    page_numbers(tmp)
+    write("page_numbers", open(tmp, "rb").read(), page_numbers_expect())
+    os.remove(tmp)
     print("fixtures written to", OUT)
 
 

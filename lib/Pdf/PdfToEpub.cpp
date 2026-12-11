@@ -104,23 +104,52 @@ std::string stripTags(const std::string& html) {
   return out;
 }
 
-// "12", "- 12 -", "Page 12", "12 of 300", "xiv"
-bool isPageNumberText(const std::string& plain) {
+// A page-number line without its decoration: "12", "- 12 -", "— 12 —", "[12]", "Page 12",
+// "12 of 300", "xiv" all give the number (lowercased). Empty when the line is anything else.
+std::string pageNumberCore(const std::string& plain) {
   std::string s;
-  for (const char c : plain) {
-    if (c == ' ' || c == '-' || c == '|' || c == '/' || c == '.' || c == '(' || c == ')') continue;
+  for (size_t i = 0; i < plain.size(); i++) {
+    const char c = plain[i];
+    const auto u = static_cast<uint8_t>(c);
+    // Dashes, bullets and no-break / thin spaces (U+00A0, U+2002-2015, U+2022, U+2027, U+00B7).
+    if (u == 0xC2 && i + 1 < plain.size() &&
+        (static_cast<uint8_t>(plain[i + 1]) == 0xA0 || static_cast<uint8_t>(plain[i + 1]) == 0xB7)) {
+      i++;
+      continue;
+    }
+    if (u == 0xE2 && i + 2 < plain.size() && static_cast<uint8_t>(plain[i + 1]) == 0x80) {
+      const auto v = static_cast<uint8_t>(plain[i + 2]);
+      if ((v >= 0x82 && v <= 0x95) || v == 0xA2 || v == 0xA7 || v == 0xAF) {
+        i += 2;
+        continue;
+      }
+    }
+    if (strchr(" -|/.()[]*~", c)) continue;
     s.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c));
   }
   if (s.compare(0, 4, "page") == 0) s.erase(0, 4);
   const size_t of = s.find("of");
   if (of != std::string::npos) s.erase(of, 2);
-  if (s.empty() || s.size() > 10) return false;
+  if (s.empty() || s.size() > 10) return {};
   bool digits = true, roman = true;
   for (const char c : s) {
     if (c < '0' || c > '9') digits = false;
     if (!strchr("ivxlcdm", c)) roman = false;
   }
-  return digits || (roman && s.size() <= 6);
+  return digits || (roman && s.size() <= 6) ? s : std::string();
+}
+
+bool isPageNumberText(const std::string& plain) { return !pageNumberCore(plain).empty(); }
+
+// The arabic value of a page-number line, or -1 (roman numerals, not a number).
+long pageNumberValue(const std::string& core) {
+  if (core.empty() || core.size() > 9 || core[0] < '0' || core[0] > '9') return -1;
+  long v = 0;
+  for (const char c : core) {
+    if (c < '0' || c > '9') return -1;
+    v = v * 10 + (c - '0');
+  }
+  return v;
 }
 
 // Running-header key: lowercased text without digits.
@@ -545,6 +574,7 @@ class Reflow {
       lastKeys[e][0] = std::move(key);
     }
 
+    dropPageNumbers(lines, st, keep);
     placeTargets(lines, keep);
 
     const TextLine* prev = nullptr;
@@ -627,6 +657,58 @@ class Reflow {
     size_t line;    // index into the page's lines
     size_t target;  // index into targets
   };
+
+  // Page numbers set too close to the text for edgeLines() to call them apart. A line that is
+  // only a page number (pageNumberCore) and one of the two top-most or bottom-most lines goes
+  // when it is centred or at the right (a paragraph's last line starts at the left margin), or
+  // when its value continues the numbering seen on an earlier page. Lines dropped already are
+  // still read, to keep that numbering current.
+  void dropPageNumbers(const std::vector<TextLine>& lines, const PageStats& st, std::vector<uint8_t>& keep) {
+    if (lines.size() < 2) return;
+    int top[2] = {-1, -1}, bottom[2] = {-1, -1};
+    for (size_t i = 0; i < lines.size(); i++) {
+      const int k = static_cast<int>(i);
+      const float y = lines[i].y;
+      if (top[0] < 0 || y > lines[top[0]].y) {
+        top[1] = top[0];
+        top[0] = k;
+      } else if (top[1] < 0 || y > lines[top[1]].y) {
+        top[1] = k;
+      }
+      if (bottom[0] < 0 || y < lines[bottom[0]].y) {
+        bottom[1] = bottom[0];
+        bottom[0] = k;
+      } else if (bottom[1] < 0 || y < lines[bottom[1]].y) {
+        bottom[1] = k;
+      }
+    }
+    const int candidates[4] = {top[0], bottom[0], top[1], bottom[1]};
+    for (int c = 0; c < 4; c++) {
+      const int idx = candidates[c];
+      if (idx < 0 || std::find(candidates, candidates + c, idx) != candidates + c) {
+        continue;  // a page with few lines lists a line twice
+      }
+      const TextLine& l = lines[idx];
+      if (l.chars > 12 || l.size >= st.body * 1.3f) continue;
+      const std::string core = pageNumberCore(stripTags(l.html));
+      if (core.empty()) continue;
+      const long value = pageNumberValue(core);
+      const bool extreme = c < 2;
+      const bool inSequence = value >= 0 && lastNumber >= 0 && value > lastNumber &&
+                              static_cast<uint32_t>(value - lastNumber) == pageIndex - lastNumberPage;
+      const bool offLeft = l.x0 > st.left + 2.0f * st.body;
+      if (!keep[idx] || inSequence || (extreme && offLeft)) {
+        keep[idx] = 0;
+      } else if (!extreme) {
+        continue;  // an inner line that is a number: text, unless numbering vouches for it
+      }
+      // Dropped, or the page's outermost number: either starts or continues the numbering.
+      if (value >= 0) {
+        lastNumber = value;
+        lastNumberPage = pageIndex;
+      }
+    }
+  }
 
   // Pick the line each waiting outline entry heads: the first line at or below the
   // destination's top whose text starts with the entry's title; failing that the first line at
@@ -791,6 +873,8 @@ class Reflow {
   std::vector<size_t> waiting;  // targets not yet placed on a line
   std::vector<Placed> placed;   // this page's placements, in line order
   uint16_t blockAnchor = NO_ANCHOR;
+  long lastNumber = -1;  // the last page number seen, and on which page (dropPageNumbers)
+  uint32_t lastNumberPage = 0;
   std::string block;
   Kind blockKind = Kind::None;
   float blockSize = 0;
