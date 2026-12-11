@@ -146,15 +146,28 @@ class Epub {
   // Path of the cover image file that may sit beside the book
   // ("/Books/Title.epub" -> "/Books/Title.jpg"), for `ext` including the dot.
   std::string sidecarCoverPath(const char* ext) const;
+  // The first cover sidecar that exists (.jpg, .jpeg, .png), or "" when there is none.
+  std::string findSidecarCover() const;
   // Build the thumbnail from that sidecar, if one is there and converts.
   //
-  // A book cannot be assumed to carry usable artwork of its own: plenty of
-  // sideloaded EPUBs simply have none, or name a cover that does not decode.
-  // Whoever put the book on the card (a BookFusion download, the user) can
-  // fetch the artwork from the catalogue that has it and drop it next to the
-  // book. Tried only after the embedded cover has failed, so a book that IS
-  // optimised for the device keeps using its own.
+  // A sidecar is the user's explicit choice (dropped on the card, or set from the
+  // web Files page), so it wins over the book's own cover for every thumbnail and
+  // for the sleep cover. The book's cover remains the fallback when the sidecar is
+  // missing or does not decode.
   bool generateThumbBmpFromSidecar(int height) const;
+  // Packaged device thumbnail: a pre-sized JPEG at META-INF/thumbnail.jpg (written
+  // by scripts/add_epub_thumbnail.py). Converting it is much cheaper than decoding a
+  // full-size cover. Thumbnails only: it is too small for the sleep cover.
+  static constexpr const char* PACKAGED_THUMBNAIL_PATH = "META-INF/thumbnail.jpg";
+  bool generateThumbBmpFromPackagedThumbnail(int height) const;
+  // Delete every cover and thumbnail BMP derived from the book's artwork, so the
+  // next request rebuilds them from whatever source now wins. Layout, progress and
+  // metadata are untouched.
+  void invalidateCoverCache() const;
+  // Called on load: if the sidecar cover was added, changed or removed since the
+  // cached covers were built (a stamp in the cache dir records which file they came
+  // from), invalidate them. Catches sidecars dropped on the card over USB.
+  void syncCoverSidecarStamp() const;
   uint8_t* readItemContentsToBytes(const std::string& itemHref, size_t* size = nullptr,
                                    bool trailingNullByte = false) const;
   // allowEarlyStop: a sink that takes fewer bytes than offered has seen enough; the read ends

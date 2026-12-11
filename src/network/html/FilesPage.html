@@ -1770,6 +1770,25 @@
   </div>
 </div>
 
+<!-- Cover Modal -->
+<div class="modal-overlay" id="coverModal">
+  <div class="modal">
+    <button class="modal-close" onclick="closeCoverModal()">&times;</button>
+    <h3>🖼️ Book Cover</h3>
+    <div class="folder-form">
+      <p class="file-info">Cover for <strong id="coverItemName"></strong></p>
+      <p class="file-info">The image is saved beside the book and used instead of the book's own cover in the
+        library, on Home and on the sleep screen.</p>
+      <img id="coverPreview" alt="" style="display:none;max-width:180px;max-height:300px;margin:8px auto;border:1px solid #ccc">
+      <input type="file" id="coverFile" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp" onchange="previewCover()">
+      <input type="hidden" id="coverItemPath">
+      <button class="rename-btn-confirm" id="coverSetBtn" onclick="confirmSetCover()">Set Cover</button>
+      <button class="delete-btn-cancel" id="coverRemoveBtn" onclick="confirmRemoveCover()">Use Book's Own Cover</button>
+      <button class="delete-btn-cancel" onclick="closeCoverModal()">Cancel</button>
+    </div>
+  </div>
+</div>
+
 <!-- Rename Modal -->
 <div class="modal-overlay" id="renameModal">
   <div class="modal">
@@ -1930,6 +1949,7 @@
           if (overlay.id === 'folderModal') return closeFolderModal();
           if (overlay.id === 'deleteModal') return closeDeleteModal();
           if (overlay.id === 'renameModal') return closeRenameModal();
+          if (overlay.id === 'coverModal') return closeCoverModal();
           if (overlay.id === 'moveModal') return closeMoveModal();
           overlay.classList.remove('open');
         }
@@ -2104,6 +2124,9 @@
           fileTableContent += `<td class="actions-col"><div class="action-icon-group">`;
           fileTableContent += `<button class="move-btn" onclick="openMoveModal('${file.name.replaceAll("'", "\\'")}', '${filePath.replaceAll("'", "\\'")}' )" title="Move file">📂</button>`;
           fileTableContent += `<button class="rename-btn" onclick="openRenameModal('${file.name.replaceAll("'", "\\'")}', '${filePath.replaceAll("'", "\\'")}' )" title="Rename file">✏️</button>`;
+          if (file.isEpub) {
+            fileTableContent += `<button class="rename-btn" onclick="openCoverModal('${file.name.replaceAll("'", "\\'")}', '${filePath.replaceAll("'", "\\'")}' )" title="Set cover">🖼️</button>`;
+          }
           fileTableContent += `<button class="delete-btn" onclick="openDeleteModal('${file.name.replaceAll("'", "\\'")}', '${filePath.replaceAll("'", "\\'")}', false)" title="Delete file">🗑️</button>`;
           fileTableContent += `</div></td>`;
           fileTableContent += '</tr>';
@@ -6073,6 +6096,111 @@ function retryAllFailedUploads() {
     };
 
     xhr.send(formData);
+  }
+
+  // Cover functions. The browser does the image work: it scales the picture to fit 600x1000
+  // (enough for the full-screen sleep cover and the largest Home cover) and re-encodes it as a
+  // baseline JPEG, which the device decodes at full quality (progressive JPEGs only decode at
+  // 1/8 there). The device then only stores the file and rebuilds its cover cache.
+  const COVER_MAX_W = 600, COVER_MAX_H = 1000;
+
+  function coverSidecarName(bookName) {
+    const dot = bookName.lastIndexOf('.');
+    return (dot > 0 ? bookName.substring(0, dot) : bookName) + '.jpg';
+  }
+
+  function openCoverModal(name, path) {
+    document.getElementById('coverItemName').textContent = '📗 ' + name;
+    document.getElementById('coverItemPath').value = path;
+    document.getElementById('coverFile').value = '';
+    const preview = document.getElementById('coverPreview');
+    // Show the current sidecar, if there is one.
+    const dir = path.substring(0, path.lastIndexOf('/') + 1);
+    preview.style.display = 'none';
+    preview.onload = () => { preview.style.display = 'block'; };
+    preview.onerror = () => { preview.style.display = 'none'; };
+    preview.src = '/download?path=' + encodeURIComponent(dir + coverSidecarName(name)) + '&t=' + Date.now();
+    document.getElementById('coverModal').classList.add('open');
+  }
+
+  function closeCoverModal() {
+    document.getElementById('coverModal').classList.remove('open');
+  }
+
+  function previewCover() {
+    const file = document.getElementById('coverFile').files[0];
+    if (!file) return;
+    const preview = document.getElementById('coverPreview');
+    preview.onload = () => { preview.style.display = 'block'; };
+    preview.src = URL.createObjectURL(file);
+  }
+
+  function coverToJpegBlob(file) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, COVER_MAX_W / img.naturalWidth, COVER_MAX_H / img.naturalHeight);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff';  // transparent PNGs land on white, as the device would draw them
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(img.src);
+        canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('could not encode JPEG')), 'image/jpeg', 0.9);
+      };
+      img.onerror = () => reject(new Error('not an image this browser can read'));
+      img.src = URL.createObjectURL(file);
+    });
+  }
+
+  function postCoverAction(path, action) {
+    const formData = new FormData();
+    formData.append('path', path);
+    formData.append('action', action);
+    return fetch('/api/book/cover', { method: 'POST', body: formData }).then(async r => {
+      if (!r.ok) throw new Error((await r.text()) || r.statusText);
+    });
+  }
+
+  async function confirmSetCover() {
+    const path = document.getElementById('coverItemPath').value;
+    const file = document.getElementById('coverFile').files[0];
+    if (!file) {
+      alert('Choose an image first.');
+      return;
+    }
+    const btn = document.getElementById('coverSetBtn');
+    btn.disabled = true;
+    try {
+      const blob = await coverToJpegBlob(file);
+      const dir = path.substring(0, path.lastIndexOf('/')) || '/';
+      const name = coverSidecarName(path.substring(path.lastIndexOf('/') + 1));
+      const formData = new FormData();
+      formData.append('file', blob, name);
+      const up = await fetch('/upload?path=' + encodeURIComponent(dir), { method: 'POST', body: formData });
+      if (!up.ok) throw new Error(await up.text());
+      await postCoverAction(path, 'set');
+      closeCoverModal();
+      window.location.reload();
+    } catch (e) {
+      alert('Failed to set cover: ' + e.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function confirmRemoveCover() {
+    const path = document.getElementById('coverItemPath').value;
+    try {
+      await postCoverAction(path, 'remove');
+      closeCoverModal();
+      window.location.reload();
+    } catch (e) {
+      alert('Failed to remove cover: ' + e.message);
+    }
   }
 
   // Rename functions

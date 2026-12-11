@@ -250,6 +250,9 @@ void CrossPointWebServer::begin() {
   server->on("/upload", HTTP_POST, [this] { handleUploadPost(upload); }, [this] { handleUpload(upload); });
   // In-place optimize from the File Manager: the browser sends the optimized book back here.
   server->on("/api/book/replace", HTTP_POST, [this] { handleBookReplace(); }, [this] { handleBookReplaceData(); });
+  // Cover sidecar ("<book>.jpg" beside the EPUB): the browser uploads the image through /upload,
+  // then calls this to make it the only sidecar and rebuild the covers; or to remove it.
+  server->on("/api/book/cover", HTTP_POST, [this] { handleBookCover(); });
 
   // Create folder endpoint
   server->on("/mkdir", HTTP_POST, [this] { handleCreateFolder(); });
@@ -1167,6 +1170,45 @@ void CrossPointWebServer::handleBookReplaceData() {
   }
   if (bookReplaceRefused) return;  // the body still streams in; nothing is written
   handleUpload(upload);
+}
+
+void CrossPointWebServer::handleBookCover() {
+  const String path = normalizeWebPath(server->arg("path"));
+  if (path == "/" || !FsHelpers::hasEpubExtension(path) || protectedpaths::isSensitivePath(path.c_str()) ||
+      !Storage.exists(path.c_str())) {
+    LOG_ERR("WEB", "Refused cover change: %s", path.c_str());
+    server->send(400, "application/json", "{\"error\":\"not a book on the card\"}");
+    return;
+  }
+  const String action = server->arg("action");
+  const bool remove = action == "remove";
+  if (!remove && action != "set") {
+    server->send(400, "application/json", "{\"error\":\"action must be set or remove\"}");
+    return;
+  }
+
+  Epub epub(path.c_str(), "/.crosspoint");
+  // "set": the browser has just uploaded "<book>.jpg"; any .jpeg/.png sidecar would only confuse
+  // which file wins, so it goes. "remove": all of them go and the book's own cover returns.
+  for (const char* ext : {".jpg", ".jpeg", ".png"}) {
+    if (!remove && strcmp(ext, ".jpg") == 0) continue;
+    const std::string sidecar = epub.sidecarCoverPath(ext);
+    if (Storage.exists(sidecar.c_str()) && !Storage.remove(sidecar.c_str())) {
+      LOG_ERR("WEB", "Could not remove cover sidecar %s", sidecar.c_str());
+    }
+  }
+  if (!remove && !Storage.exists(epub.sidecarCoverPath(".jpg").c_str())) {
+    server->send(400, "application/json", "{\"error\":\"cover image was not uploaded\"}");
+    return;
+  }
+
+  // Unconditional: a re-upload can keep the same size and, with no clock set, the same FAT time,
+  // which the load-time stamp check alone would miss.
+  esp_task_wdt_reset();
+  epub.invalidateCoverCache();
+  epub.syncCoverSidecarStamp();
+  LOG_DBG("WEB", "Cover %s for %s", remove ? "removed" : "set", path.c_str());
+  server->send(200, "application/json", "{\"ok\":true}");
 }
 
 void CrossPointWebServer::handleBookReplace() {

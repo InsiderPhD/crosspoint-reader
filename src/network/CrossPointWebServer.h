@@ -135,6 +135,7 @@ class CrossPointWebServer {
   // keeping the original as .bak. keep=1 keeps the reading position (the chapter
   // list did not change); otherwise the book starts afresh, as after a re-upload.
   void handleBookReplace();
+  void handleBookCover();
   void handleBookReplaceData();
   // /api/book/replace was asked for something that is not a book on the card; the
   // body is read and dropped, and the POST completion answers 400.

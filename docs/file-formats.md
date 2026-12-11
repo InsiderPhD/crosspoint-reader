@@ -795,6 +795,23 @@ A reader that knows fewer fields ignores the extra bytes and bits; one that know
 missing fields as not overridden, so adding a field needs no version bump. An out-of-range value drops
 that one override. Values of fields whose mask bit is clear are written but never read.
 
+## Book covers: sidecar, packaged thumbnail, `cover_src.txt`
+
+Cover and thumbnail BMPs in `epub_<hash>/` (`cover*.bmp`, `thumb_<H>.bmp` and the `thumb_<key>_<w>x<h>.bmp`
+rescales) are built from the first source that exists and converts:
+
+1. **Cover sidecar** beside the book: `Title.jpg`, `Title.jpeg` or `Title.png` for `Title.epub`. Used for
+   thumbnails and the sleep cover. The web Files page writes `Title.jpg` (scaled to fit 600x1000, baseline
+   JPEG); renaming or moving the book moves it too.
+2. **Packaged thumbnail** `META-INF/thumbnail.jpg` inside the EPUB, written by
+   `scripts/add_epub_thumbnail.py` (fits 360x600, baseline). Thumbnails only.
+3. The book's own cover image from the OPF.
+
+`cover_src.txt` (plain text, no newline) records which sidecar the cached covers came from:
+`<sidecar path>|<size>|<FAT packed mtime>`. It is absent when there is no sidecar. `Epub::load` compares
+it with the card; any difference (sidecar added, replaced, removed or moved) deletes the cover BMPs so they
+are rebuilt from the new source. Layout, progress and metadata are untouched.
+
 ## Publisher page list: `pagelist.bin`
 
 Optional, in the book's cache directory. Written while `book.bin` is built, from the EPUB 3

@@ -663,6 +663,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     // where createSectionFile never runs and so never clears it. Inline-style parsing
     // is unaffected: clear() drops only rulesBySelector_.
     cssParser->clear();
+    syncCoverSidecarStamp();
     LOG_DBG("EBP", "Loaded ePub: %s", filepath.c_str());
     return true;
   }
@@ -768,6 +769,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     return false;
   }
 
+  syncCoverSidecarStamp();
   LOG_DBG("EBP", "Loaded ePub: %s", filepath.c_str());
   return true;
 }
@@ -959,6 +961,46 @@ std::string Epub::getCoverBmpPath(bool cropped, bool gray) const {
   return cachePath + "/" + coverFileName + ".bmp";
 }
 
+namespace {
+
+// Full-screen cover BMP (cover.bmp and its cropped / gray variants) from a JPEG or PNG
+// already on the card. Same converters as the embedded-cover path; nothing left behind
+// on failure.
+bool coverBmpFromImageFile(const std::string& sourcePath, const std::string& coverBmpPath, const bool cropped,
+                           const bool gray, const bool rejectProgressiveJpeg) {
+  const bool isPng = FsHelpers::hasPngExtension(sourcePath);
+  FsFile source;
+  if (!Storage.openFileForRead("EBP", sourcePath, source)) return false;
+  if (!isPng && rejectProgressiveJpeg && JpegToBmpConverter::jpegFileIsProgressive(source)) {
+    LOG_DBG("EBP", "Sidecar is a progressive JPEG (decodes at 1/8 only); not converting it");
+    source.close();
+    return false;
+  }
+  FsFile coverBmp;
+  if (!Storage.openFileForWrite("EBP", coverBmpPath, coverBmp)) {
+    source.close();
+    return false;
+  }
+  bool success;
+  if (isPng) {
+    success = gray ? PngToBmpConverter::pngFileToGrayBmpStream(source, coverBmp, cropped)
+                   : PngToBmpConverter::pngFileToBmpStream(source, coverBmp, cropped);
+  } else {
+    success = gray ? JpegToBmpConverter::jpegFileToGrayBmpStream(source, coverBmp, cropped)
+                   : JpegToBmpConverter::jpegFileToBmpStream(source, coverBmp, cropped);
+  }
+  source.close();
+  coverBmp.flush();
+  coverBmp.close();
+  if (!success || !coverBmpIsReadable(coverBmpPath)) {
+    Storage.remove(coverBmpPath.c_str());
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
 bool Epub::generateCoverBmp(bool cropped, bool gray, bool rejectProgressiveJpeg) const {
   const auto coverBmpPath = getCoverBmpPath(cropped, gray);
 
@@ -970,6 +1012,17 @@ bool Epub::generateCoverBmp(bool cropped, bool gray, bool rejectProgressiveJpeg)
 
     LOG_ERR("EBP", "Removing invalid cached cover BMP: %s", coverBmpPath.c_str());
     Storage.remove(coverBmpPath.c_str());
+  }
+
+  // The user's sidecar wins over the book's own cover (the book's cover stays the fallback
+  // when the sidecar does not convert).
+  const std::string sidecar = findSidecarCover();
+  if (!sidecar.empty()) {
+    if (coverBmpFromImageFile(sidecar, coverBmpPath, cropped, gray, rejectProgressiveJpeg)) {
+      LOG_DBG("EBP", "Generated cover BMP from sidecar %s", sidecar.c_str());
+      return true;
+    }
+    LOG_ERR("EBP", "Cover sidecar would not convert for the cover BMP: %s", sidecar.c_str());
   }
 
   if (!bookMetadataCache || !bookMetadataCache->isLoaded()) {
@@ -1119,44 +1172,148 @@ std::string Epub::sidecarCoverPath(const char* ext) const {
   return book.substr(0, dot) + ext;
 }
 
-bool Epub::generateThumbBmpFromSidecar(const int height) const {
-  static constexpr const char* kExtensions[] = {".jpg", ".jpeg", ".png"};
+namespace {
 
-  for (const char* ext : kExtensions) {
-    const std::string sourcePath = sidecarCoverPath(ext);
-    if (!Storage.exists(sourcePath.c_str())) continue;
+constexpr const char* kSidecarExtensions[] = {".jpg", ".jpeg", ".png"};
+constexpr const char* kCoverStampName = "/cover_src.txt";
 
-    FsFile source;
-    if (!Storage.openFileForRead("EBP", sourcePath, source)) continue;
+// Thumbnail BMP from a JPEG/PNG file already on the card. Leaves nothing behind on failure.
+bool thumbBmpFromImageFile(const std::string& sourcePath, const std::string& thumbPath, const int height) {
+  FsFile source;
+  if (!Storage.openFileForRead("EBP", sourcePath, source)) return false;
 
-    FsFile thumbBmp;
-    if (!Storage.openFileForWrite("EBP", getThumbBmpPath(height), thumbBmp)) {
-      source.close();
-      return false;
-    }
-
-    const int targetWidth = static_cast<int>(height * 0.6);
-    const bool success = FsHelpers::hasPngExtension(sourcePath)
-                             ? PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(source, thumbBmp, targetWidth, height)
-                             : JpegToBmpConverter::jpegFileToBmpStreamWithSize(source, thumbBmp, targetWidth, height);
-
+  FsFile thumbBmp;
+  if (!Storage.openFileForWrite("EBP", thumbPath, thumbBmp)) {
     source.close();
-    thumbBmp.flush();
-    thumbBmp.close();
-
-    if (!success) {
-      // Leave nothing half-written for the next extension to trip over, or for
-      // the library to draw as a cover.
-      LOG_ERR("EBP", "Cover sidecar would not convert: %s", sourcePath.c_str());
-      Storage.remove(getThumbBmpPath(height).c_str());
-      continue;
-    }
-
-    LOG_DBG("EBP", "Generated thumb BMP from cover sidecar %s", sourcePath.c_str());
-    return true;
+    return false;
   }
 
+  const int targetWidth = static_cast<int>(height * 0.6);
+  const bool success = FsHelpers::hasPngExtension(sourcePath)
+                           ? PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(source, thumbBmp, targetWidth, height)
+                           : JpegToBmpConverter::jpegFileToBmpStreamWithSize(source, thumbBmp, targetWidth, height);
+
+  source.close();
+  thumbBmp.flush();
+  thumbBmp.close();
+
+  if (!success) {
+    // Nothing half-written for the library to draw as a cover.
+    Storage.remove(thumbPath.c_str());
+  }
+  return success;
+}
+
+}  // namespace
+
+std::string Epub::findSidecarCover() const {
+  for (const char* ext : kSidecarExtensions) {
+    std::string candidate = sidecarCoverPath(ext);
+    if (Storage.exists(candidate.c_str())) return candidate;
+  }
+  return {};
+}
+
+bool Epub::generateThumbBmpFromSidecar(const int height) const {
+  for (const char* ext : kSidecarExtensions) {
+    const std::string sourcePath = sidecarCoverPath(ext);
+    if (!Storage.exists(sourcePath.c_str())) continue;
+    if (thumbBmpFromImageFile(sourcePath, getThumbBmpPath(height), height)) {
+      LOG_DBG("EBP", "Generated thumb BMP from cover sidecar %s", sourcePath.c_str());
+      return true;
+    }
+    LOG_ERR("EBP", "Cover sidecar would not convert: %s", sourcePath.c_str());
+  }
   return false;
+}
+
+bool Epub::generateThumbBmpFromPackagedThumbnail(const int height) const {
+  size_t size = 0;
+  if (!getItemSize(PACKAGED_THUMBNAIL_PATH, &size) || size == 0) return false;
+
+  const auto tempPath = getCachePath() + "/.thumb.jpg";
+  FsFile temp;
+  if (!Storage.openFileForWrite("EBP", tempPath, temp)) return false;
+  const bool extracted = readItemContentsToStream(PACKAGED_THUMBNAIL_PATH, temp, 1024);
+  temp.close();
+
+  const bool success = extracted && thumbBmpFromImageFile(tempPath, getThumbBmpPath(height), height);
+  Storage.remove(tempPath.c_str());
+  LOG_DBG("EBP", "Generated thumb BMP from packaged thumbnail, success: %s", success ? "yes" : "no");
+  return success;
+}
+
+void Epub::invalidateCoverCache() const {
+  // Names first, deletes after: removing entries while walking a folder confuses the FAT cursor.
+  // A book's cache holds a handful of cover files (a few thumb sizes, the cover variants and
+  // the CoverCache rescales); heap rather than stack because the names can be long.
+  std::vector<std::string> doomed;
+  doomed.reserve(8);
+  {
+    FsFile dir = Storage.open(cachePath.c_str());
+    if (dir && dir.isDirectory()) {
+      for (FsFile entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+        if (entry.isDirectory()) continue;
+        char name[64];
+        if (entry.getName(name, sizeof(name)) == 0) continue;
+        const bool isCover = strncmp(name, "cover", 5) == 0 || strncmp(name, "thumb_", 6) == 0;
+        if (!isCover || !FsHelpers::checkFileExtension(std::string_view(name), ".bmp")) continue;
+        doomed.emplace_back(name);
+      }
+    }
+    dir.close();
+  }
+  for (const auto& name : doomed) {
+    const std::string full = cachePath + "/" + name;
+    if (!Storage.remove(full.c_str())) LOG_ERR("EBP", "Could not drop cover cache %s", full.c_str());
+  }
+  LOG_DBG("EBP", "Invalidated %u cover cache files for %s", static_cast<unsigned>(doomed.size()), filepath.c_str());
+}
+
+void Epub::syncCoverSidecarStamp() const {
+  // Stamp = "<sidecar path>|<size>|<FAT mtime>". Its absence means "built without a sidecar",
+  // so a library with no sidecars never writes one. Cost on load: up to three stats and one
+  // small read.
+  std::string current;
+  const std::string sidecar = findSidecarCover();
+  if (!sidecar.empty()) {
+    FsFile f;
+    if (Storage.openFileForRead("EBP", sidecar, f)) {
+      char tail[32];
+      snprintf(tail, sizeof(tail), "|%lu|%lu", static_cast<unsigned long>(f.fileSize()),
+               static_cast<unsigned long>(f.getModifyDateTimePacked()));
+      f.close();
+      current = sidecar + tail;
+    }
+  }
+
+  const std::string stampPath = cachePath + kCoverStampName;
+  std::string stored;
+  if (Storage.exists(stampPath.c_str())) {
+    FsFile f;
+    if (Storage.openFileForRead("EBP", stampPath, f)) {
+      char chunk[64];
+      int n;
+      while (stored.size() < 512 && (n = f.read(chunk, sizeof(chunk))) > 0) {
+        stored.append(chunk, static_cast<size_t>(n));
+      }
+      f.close();
+    }
+  }
+
+  if (current == stored) return;
+
+  LOG_INF("EBP", "Cover sidecar changed (%s); rebuilding covers", current.empty() ? "removed" : current.c_str());
+  invalidateCoverCache();
+  if (current.empty()) {
+    Storage.remove(stampPath.c_str());
+    return;
+  }
+  FsFile f;
+  if (Storage.openFileForWrite("EBP", stampPath, f)) {
+    f.write(static_cast<const void*>(current.data()), current.size());
+    f.close();
+  }
 }
 
 bool Epub::generateThumbBmp(const int height, const int secondHeight) const {
@@ -1169,6 +1326,11 @@ bool Epub::generateThumbBmp(const int height, const int secondHeight) const {
   if (!bookMetadataCache || !bookMetadataCache->isLoaded()) return generateThumbBmp(height);
   const auto& coverImageHref = bookMetadataCache->coreMetadata.coverItemHref;
   if (!FsHelpers::hasJpgExtension(coverImageHref)) return generateThumbBmp(height);
+  // A sidecar or a packaged thumbnail wins over the cover; the single path knows the order.
+  size_t packagedSize = 0;
+  if (!findSidecarCover().empty() || getItemSize(PACKAGED_THUMBNAIL_PATH, &packagedSize)) {
+    return generateThumbBmp(height);
+  }
 
   LOG_DBG("EBP", "Generating %d and %d px thumb BMPs from one JPG cover decode", height, secondHeight);
   const auto coverJpgTempPath = getCachePath() + "/.cover.jpg";
@@ -1227,6 +1389,10 @@ bool Epub::generateThumbBmp(int height) const {
     LOG_ERR("EBP", "Cannot generate thumb BMP, cache not loaded");
     return false;
   }
+
+  // Source order: the user's sidecar, then a pre-sized packaged thumbnail, then the book's cover.
+  if (generateThumbBmpFromSidecar(height)) return true;
+  if (generateThumbBmpFromPackagedThumbnail(height)) return true;
 
   const auto coverImageHref = bookMetadataCache->coreMetadata.coverItemHref;
   if (coverImageHref.empty()) {
@@ -1321,11 +1487,6 @@ bool Epub::generateThumbBmp(int height) const {
     LOG_ERR("EBP", "Failed to generate thumb BMP from GIF cover image");
   } else {
     LOG_ERR("EBP", "Cover image format not supported for thumbnail: %s", coverImageHref.c_str());
-  }
-
-  // Nothing usable inside the book: try artwork left beside it.
-  if (generateThumbBmpFromSidecar(height)) {
-    return true;
   }
 
   // Write an empty bmp file to avoid generation attempts in the future

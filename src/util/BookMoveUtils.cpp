@@ -130,6 +130,26 @@ RenameResult renameFile(const std::string& oldPath, const std::string& newPath) 
     }
     BookFusionBookIdStore::movePath(oldPath.c_str(), newPath.c_str());
     KOReaderSyncStateStore::movePath(oldPath.c_str(), newPath.c_str());
+    // A cover sidecar ("Title.jpg" beside "Title.epub") is the user's chosen artwork: it goes too.
+    // The cache's cover stamp then names the old path, so the next load rebuilds the covers once.
+    const auto withoutExt = [](const std::string& p) {
+      const size_t dot = p.find_last_of('.');
+      const size_t slash = p.find_last_of('/');
+      return (dot == std::string::npos || (slash != std::string::npos && dot < slash)) ? p : p.substr(0, dot);
+    };
+    const std::string oldBase = withoutExt(oldPath);
+    const std::string newBase = withoutExt(newPath);
+    if (oldBase != newBase) {
+      for (const char* ext : {".jpg", ".jpeg", ".png"}) {
+        const std::string oldCover = oldBase + ext;
+        if (!Storage.exists(oldCover.c_str())) continue;
+        const std::string newCover = newBase + ext;
+        if (Storage.exists(newCover.c_str())) Storage.remove(newCover.c_str());  // orphan, as above
+        if (!Storage.rename(oldCover.c_str(), newCover.c_str())) {
+          LOG_ERR("MOVE", "Failed to move cover sidecar %s -> %s", oldCover.c_str(), newCover.c_str());
+        }
+      }
+    }
   }
   HardcoverBookStore::movePath(oldPath.c_str(), newPath.c_str());
 
