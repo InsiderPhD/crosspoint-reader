@@ -75,6 +75,9 @@ inline bool hasXtcExtension(const String& fileName) {
   return hasXtcExtension(std::string_view{fileName.c_str(), fileName.length()});
 }
 
+// Check for .pdf extension (case-insensitive)
+bool hasPdfExtension(std::string_view fileName);
+
 // Check for .txt extension (case-insensitive)
 bool hasTxtExtension(std::string_view fileName);
 inline bool hasTxtExtension(const String& fileName) {

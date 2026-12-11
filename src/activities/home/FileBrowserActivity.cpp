@@ -71,12 +71,28 @@ void FileBrowserActivity::loadFiles() {
         }
       } else if (FsHelpers::hasEpubExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
                  FsHelpers::hasTxtExtension(filename) || FsHelpers::hasMarkdownExtension(filename) ||
-                 FsHelpers::hasImageExtension(filename)) {
+                 FsHelpers::hasImageExtension(filename) || FsHelpers::hasPdfExtension(filename)) {
         fileEntries.emplace_back(filename);
       }
     }
   }
   root.close();
+
+  // A PDF that has been converted shows as its EPUB only ("Book.pdf" beside "Book.epub").
+  {
+    size_t kept = 0;
+    for (size_t i = 0; i < fileEntries.size(); i++) {
+      const std::string& f = fileEntries[i];
+      const bool converted =
+          FsHelpers::hasPdfExtension(f) &&
+          std::find(fileEntries.begin(), fileEntries.end(), f.substr(0, f.size() - 4) + ".epub") != fileEntries.end();
+      if (!converted) {
+        if (kept != i) std::swap(fileEntries[kept], fileEntries[i]);
+        kept++;
+      }
+    }
+    fileEntries.resize(kept);
+  }
 
   // Folders always keep natural sort and pin to the bottom of the display list.
   FsHelpers::sortFileList(folderEntries);

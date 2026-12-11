@@ -9,6 +9,7 @@
 #include "CrossPointState.h"
 #include "Epub.h"
 #include "EpubReaderActivity.h"
+#include "PdfConvertActivity.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontGlobals.h"
 #include "Txt.h"
@@ -154,6 +155,18 @@ void ReaderActivity::onEnter() {
   if (isImageFile(initialBookPath)) {
     onGoToBmpViewer(initialBookPath);  // BmpViewerActivity (BMP/JPEG/PNG) draws its own loading popup
     return;
+  }
+
+  // A PDF reads as the EPUB converted from it (docs/pdf.md). The first open converts; the
+  // converter then reopens the reader on the EPUB.
+  if (FsHelpers::hasPdfExtension(initialBookPath)) {
+    std::string epubPath = PdfConvertActivity::epubPathFor(initialBookPath);
+    if (!Storage.exists(epubPath.c_str())) {
+      activityManager.replaceActivity(std::make_unique<PdfConvertActivity>(renderer, mappedInput, initialBookPath));
+      return;
+    }
+    initialBookPath = std::move(epubPath);
+    currentBookPath = initialBookPath;
   }
 
   // Forget the remembered book until this one has rendered a page (upstream

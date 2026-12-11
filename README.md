@@ -61,6 +61,7 @@ With that in mind, basically all non-english translations are non-existant, sorr
 - **Picture viewer** — tap a picture in a book (touch boards) or bind the **Images** reader action to a button to open the page's pictures full screen. Confirm/tap zooms 1× → 2× → 4× (a tap zooms on the tapped spot); when zoomed the direction keys or a drag pan, otherwise they step between the page's pictures. Each view re-decodes the original picture, so zooming shows real detail.
 - **Book covers & metadata from the web** — the File Manager's 🖼️ sets a book's cover (saved as `Title.jpg` beside the book, which now wins over the book's own cover everywhere, sleep screen included; dropping one on the card over USB works too) and 🏷️ edits title, authors, series, tags, publisher, language and description inside the EPUB. `scripts/add_epub_thumbnail.py` embeds a small pre-sized thumbnail so first library visits skip decoding full-size covers.
 - **Reading Guide Lines** — optional dotted rules under each line or in thirds across the page (Settings → Reader, under Bionic Reading).
+- **PDF books** — open a `.pdf` from the file browser and it is converted once, on the device, into a reflowable EPUB beside it (text only; see [docs/pdf.md](./docs/pdf.md)).
 
 ## Custom sleep screens
 
