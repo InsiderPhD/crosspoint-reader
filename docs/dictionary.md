@@ -78,6 +78,19 @@ On the C3 boards the styled path declines more often than it does upstream, beca
 
 
 
+## Vocabulary
+
+Words you look up can be kept in a vocabulary list, shown in the **Vocabulary** tab of **Clippings** (Home). **Settings → Reader → Save to Vocabulary** picks how a word gets there:
+
+- **Manual** (default) — on the first page of a definition, **Left** reads **Save** (tap it on the X4 Pro); press it to add the word. **Up** still pages back.
+- **Automatic** — every definition you open, including nested lookups, is added. A *"Saved to vocabulary"* popup marks a new word; a word already in the list is skipped silently.
+
+The saved form is the dictionary's headword (so `running` may be saved as `run`), together with the title of the book you were reading. The list holds up to 500 words; at that limit a new word shows *"Vocabulary list is full"* until you delete some.
+
+In the **Vocabulary** tab (**Left/Right** switch between Books and Vocabulary) the newest word is first. **Confirm** looks it up again in the current dictionary and opens its definition; **hold Confirm** (1 s), or long-tap on the X4 Pro, deletes it.
+
+The list is a plain text file, `/.crosspoint/vocab.tsv` — one `word<TAB>book title` line per word, oldest first — so it can be copied off the card into a flashcard app.
+
 ## Where to find dictionaries
 
 > credit to https://github.com/koreader/koreader/wiki/Dictionary-support for the list.

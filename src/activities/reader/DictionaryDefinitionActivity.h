@@ -34,15 +34,23 @@ class DictionaryDefinitionActivity final : public Activity {
   // outlives this activity, which is a reader sub-screen) and the word that
   // produced this definition, replayed when the user comes back to it. Without
   // them the screen is a plain viewer.
+  //
+  // vocabBook non-null turns on the Vocabulary hooks (SETTINGS.vocabSaveMode):
+  // every definition shown is saved automatically, or the first page offers
+  // Save. It names the book the word came from ("" when unknown). Left null by
+  // the Vocabulary tab itself, whose words are saved already.
   explicit DictionaryDefinitionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string headword,
                                         std::string definition, bool htmlDefinition = false,
-                                        DictionaryLookup* lookup = nullptr, std::string query = {})
+                                        DictionaryLookup* lookup = nullptr, std::string query = {},
+                                        const char* vocabBook = nullptr)
       : Activity("DictionaryDefinition", renderer, mappedInput),
         headword(std::move(headword)),
         definition(std::move(definition)),
         htmlDefinition(htmlDefinition),
         lookup(lookup),
-        query(std::move(query)) {}
+        query(std::move(query)),
+        vocabEnabled(vocabBook != nullptr),
+        vocabBook(vocabBook ? vocabBook : "") {}
 
   void onEnter() override;
   void onExit() override;
@@ -131,6 +139,12 @@ class DictionaryDefinitionActivity final : public Activity {
   // released) when it is not found or fails; *message names why.
   bool loadQuery(const char* q, StrId* message);
   void showMessage(StrId message);
+  // Vocabulary: after a definition loads, save it (Automatic) or note whether
+  // it is saved already (Manual). Sets state only; the caller repaints.
+  void refreshVocab();
+  // Manual mode, first page, not saved yet: Left reads Save.
+  bool canSaveVocab() const;
+  void saveVocab();
   void moveCursorLine(int direction);
 
   std::string headword;
@@ -160,4 +174,8 @@ class DictionaryDefinitionActivity final : public Activity {
   bool messageVisible = false;
   StrId message = StrId::STR_DICT_NOT_FOUND;
   unsigned long messageTime = 0;
+
+  bool vocabEnabled;
+  bool vocabSaved = false;
+  std::string vocabBook;
 };

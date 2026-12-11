@@ -838,6 +838,14 @@ struct PageListBin {
 Entries with an empty label, a target outside the spine or an anchor of 50 bytes or more are
 skipped; a label longer than 11 bytes is cut on a UTF-8 boundary; at most 8000 entries are kept.
 
+## Vocabulary: `/.crosspoint/vocab.tsv`
+
+The words saved from the dictionary (`src/VocabStore.cpp`). UTF-8 text, one entry per line,
+oldest first: `word<TAB>book title\n`. Tabs and line breaks inside either field are written as
+spaces, each field is cut to 64 bytes on a UTF-8 boundary, and the book title may be empty.
+Words are unique (ASCII case-insensitive). At most 500 lines and 32 KB; adds beyond that are
+refused. Deleting a word rewrites the file through `vocab.tsv.tmp`.
+
 ## Clippings: `/.crosspoint/clippings/kp_epub_<hash>.bin`
 
 Saved clippings for one book, keyed by `std::hash` of the book path. Owned by

@@ -731,6 +731,11 @@ class CrossPointSettings {
   // rather than by index so adding or removing a dictionary folder cannot
   // silently repoint the setting at a different one.
   char dictionaryName[32] = "";
+  // How a looked-up word reaches the Vocabulary list (Clippings > Vocabulary):
+  // Manual = the definition screen offers Save; Automatic = every definition
+  // opened is saved (no duplicates). Off the reader's hot path: one SD append.
+  enum VOCAB_SAVE_MODE : uint8_t { VOCAB_SAVE_MANUAL = 0, VOCAB_SAVE_AUTO = 1, VOCAB_SAVE_MODE_COUNT };
+  uint8_t vocabSaveMode = VOCAB_SAVE_MANUAL;
   // SD font resolver: returns the font ID for (sdFontFamilyName, fontSize), or 0 if not loaded.
   // Set by SdCardFontSystem::begin() so getReaderFontId() can route to SD fonts without
   // a hard link from CrossPointSettings (which is also built into web/tests).

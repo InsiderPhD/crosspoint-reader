@@ -2950,10 +2950,10 @@ void EpubReaderActivity::performDictionaryLookup(const std::string& word) {
     // The session and the looked-up word let the definition screen look up a
     // word inside the definition and come back to this one (DictionaryLookup
     // is a member of this activity, so it outlives the sub-screen).
-    startActivityForResult(
-        std::make_unique<DictionaryDefinitionActivity>(renderer, mappedInput, outcome.headword, outcome.definition,
-                                                       outcome.html, &dictionaryLookup, word),
-        [this](const ActivityResult&) { requestUpdate(); });
+    startActivityForResult(std::make_unique<DictionaryDefinitionActivity>(
+                               renderer, mappedInput, outcome.headword, outcome.definition, outcome.html,
+                               &dictionaryLookup, word, epub ? epub->getTitle().c_str() : ""),
+                           [this](const ActivityResult&) { requestUpdate(); });
     return;
   }
 

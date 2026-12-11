@@ -11,6 +11,7 @@
 #include <cstdio>
 
 #include "CrossPointSettings.h"
+#include "VocabStore.h"
 #include "activities/RenderLock.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -71,7 +72,52 @@ bool DictionaryDefinitionActivity::History::push(const std::string& q, const int
 void DictionaryDefinitionActivity::onEnter() {
   Activity::onEnter();
   prepareDefinition();
+  refreshVocab();
   requestUpdate();
+}
+
+void DictionaryDefinitionActivity::refreshVocab() {
+  vocabSaved = false;
+  if (!vocabEnabled || headword.empty()) return;
+  if (SETTINGS.vocabSaveMode != CrossPointSettings::VOCAB_SAVE_AUTO) {
+    // One streamed pass over the list (<= 32KB, stack buffers only).
+    vocabSaved = VocabStore::contains(headword.c_str());
+    return;
+  }
+  const auto result = VocabStore::add(headword.c_str(), vocabBook.c_str());
+  vocabSaved = result == VocabStore::AddResult::Added || result == VocabStore::AddResult::AlreadySaved;
+  // Only news is shown: a word seen before saves silently.
+  if (result == VocabStore::AddResult::AlreadySaved) return;
+  message = result == VocabStore::AddResult::Added  ? StrId::STR_VOCAB_SAVED
+            : result == VocabStore::AddResult::Full ? StrId::STR_VOCAB_FULL
+                                                    : StrId::STR_VOCAB_SAVE_FAILED;
+  messageVisible = true;
+  messageTime = millis();
+}
+
+bool DictionaryDefinitionActivity::canSaveVocab() const {
+  return vocabEnabled && !vocabSaved && !selecting && currentPage == 0 &&
+         SETTINGS.vocabSaveMode != CrossPointSettings::VOCAB_SAVE_AUTO;
+}
+
+void DictionaryDefinitionActivity::saveVocab() {
+  const auto result = VocabStore::add(headword.c_str(), vocabBook.c_str());
+  switch (result) {
+    case VocabStore::AddResult::Added:
+      vocabSaved = true;
+      showMessage(StrId::STR_VOCAB_SAVED);
+      return;
+    case VocabStore::AddResult::AlreadySaved:
+      vocabSaved = true;
+      showMessage(StrId::STR_VOCAB_ALREADY_SAVED);
+      return;
+    case VocabStore::AddResult::Full:
+      showMessage(StrId::STR_VOCAB_FULL);
+      return;
+    case VocabStore::AddResult::Failed:
+      showMessage(StrId::STR_VOCAB_SAVE_FAILED);
+      return;
+  }
 }
 
 void DictionaryDefinitionActivity::onExit() {
@@ -450,6 +496,7 @@ bool DictionaryDefinitionActivity::loadQuery(const char* q, StrId* why) {
   definition = std::move(outcome.definition);
   htmlDefinition = outcome.html;
   prepareDefinition();
+  refreshVocab();
   return true;
 }
 
@@ -658,6 +705,15 @@ void DictionaryDefinitionActivity::loop() {
   }
 #endif
 
+  // Manual vocabulary: on the first page Left is Save (there is no page
+  // before it; Up still pages). The X4 Pro's hint-bar Save slot arrives as a
+  // Left press too. onPrevious below fires on the press and does nothing on
+  // page 0, so the release is free to mean Save.
+  if (canSaveVocab() && mappedInput.wasReleased(MappedInputManager::Button::Left)) {
+    saveVocab();
+    return;
+  }
+
   // Power is outside the logical side-button mapping, so its page-turn
   // assignment never reached this screen (CrossInk 09589918fc). A long hold is
   // the sleep gesture and stays with whoever handles that.
@@ -770,9 +826,14 @@ void DictionaryDefinitionActivity::render(RenderLock&&) {
 
   const auto labels =
       selecting ? mappedInput.mapLabels(tr(STR_CANCEL), tr(STR_LOOKUP), "<", ">")
-                : mappedInput.mapLabels(tr(STR_BACK), canLookUp() ? tr(STR_SELECT) : "", (currentPage > 0 ? "<" : ""),
-                                        (currentPage + 1 < totalPages ? ">" : ""));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+      : canSaveVocab()
+          // Save names an action, not a direction: keep it under
+          // logical Left (directional = false), as Clippings' Delete.
+          ? mappedInput.mapLabels(tr(STR_BACK), canLookUp() ? tr(STR_SELECT) : "", tr(STR_VOCAB_SAVE),
+                                  (currentPage + 1 < totalPages ? ">" : ""), false)
+          : mappedInput.mapLabels(tr(STR_BACK), canLookUp() ? tr(STR_SELECT) : "", (currentPage > 0 ? "<" : ""),
+                                  (currentPage + 1 < totalPages ? ">" : ""));
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, /*allSlots=*/canSaveVocab());
   // drawPopup() inverts for dark mode and pushes the frame itself.
   if (busy) {
     GUI.drawPopup(renderer, tr(STR_DICT_LOOKING_UP));
