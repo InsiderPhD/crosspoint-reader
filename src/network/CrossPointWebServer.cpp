@@ -23,6 +23,7 @@
 #include "CrossPointSettings.h"
 #include "FontInstaller.h"
 #include "ProtectedPaths.h"
+#include "RecentBooksStore.h"
 #include "SdCardFontGlobals.h"
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
@@ -1147,9 +1148,12 @@ void dropLayoutCache(const String& bookPath) {
       LOG_ERR("WEB", "Could not drop %s", full.c_str());
     }
   }
-  // Metadata is rebuilt now, as clearEpubCacheIfNeeded() does after an upload.
+  // Metadata is rebuilt now, as clearEpubCacheIfNeeded() does after an upload. The
+  // recents entry carries its own copy of title/author: refresh it, for a metadata edit.
   esp_task_wdt_reset();
-  epub.load(/*buildIfMissing=*/true, /*skipLoadingCss=*/true);
+  if (epub.load(/*buildIfMissing=*/true, /*skipLoadingCss=*/true)) {
+    RECENT_BOOKS.updateTitleAuthor(bookPath.c_str(), epub.getTitle(), epub.getAuthor());
+  }
   esp_task_wdt_reset();
   LibraryActivity::invalidateIndexCache();
 }

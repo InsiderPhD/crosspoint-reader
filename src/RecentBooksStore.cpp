@@ -80,6 +80,16 @@ void RecentBooksStore::updateBook(const std::string& path, const std::string& ti
   }
 }
 
+void RecentBooksStore::updateTitleAuthor(const std::string& path, const std::string& title, const std::string& author) {
+  ensureLoaded();
+  auto it =
+      std::find_if(recentBooks.begin(), recentBooks.end(), [&](const RecentBook& book) { return book.path == path; });
+  if (it == recentBooks.end() || (it->title == title && it->author == author)) return;
+  it->title = title;
+  it->author = author;
+  saveToFile();
+}
+
 void RecentBooksStore::removeBook(const std::string& path) {
   ensureLoaded();
   auto it =

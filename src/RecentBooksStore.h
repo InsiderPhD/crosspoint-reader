@@ -58,6 +58,9 @@ class RecentBooksStore {
 
   void updateBook(const std::string& path, const std::string& title, const std::string& author,
                   const std::string& coverBmpPath);
+  // Title/author only (the book's metadata was edited); the cover path is kept. No-op when the
+  // book is not in the list or nothing changed.
+  void updateTitleAuthor(const std::string& path, const std::string& title, const std::string& author);
   void updateProgress(const std::string& path, int8_t progressPercent);
   void removeBook(const std::string& path);
   // A book file was renamed or moved: carry its recents entry (progress

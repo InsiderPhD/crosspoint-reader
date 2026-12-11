@@ -1770,6 +1770,32 @@
   </div>
 </div>
 
+<!-- Metadata Modal -->
+<div class="modal-overlay" id="metaModal">
+  <div class="modal">
+    <button class="modal-close" onclick="closeMetaModal()">&times;</button>
+    <h3>🏷️ Edit Metadata</h3>
+    <div class="folder-form">
+      <p class="file-info">Editing <strong id="metaItemName"></strong></p>
+      <p class="file-info" id="metaStatus"></p>
+      <div id="metaFields" style="display:none">
+        <label>Title<input type="text" id="metaTitle" class="folder-input"></label>
+        <label>Author(s) <small>(separate with ;)</small><input type="text" id="metaAuthor" class="folder-input"></label>
+        <label>Series<input type="text" id="metaSeries" class="folder-input"></label>
+        <label>Series number<input type="text" id="metaSeriesIndex" class="folder-input" inputmode="decimal"></label>
+        <label>Tags <small>(separate with ,)</small><input type="text" id="metaTags" class="folder-input"></label>
+        <label>Publisher<input type="text" id="metaPublisher" class="folder-input"></label>
+        <label>Language <small>(e.g. en)</small><input type="text" id="metaLanguage" class="folder-input"></label>
+        <label>Description<textarea id="metaDescription" class="folder-input" rows="4"></textarea></label>
+        <p class="file-info">Saving rewrites the book on the card (the original is kept as .bak). Your reading
+          position is kept.</p>
+        <button class="rename-btn-confirm" id="metaSaveBtn" onclick="confirmSaveMeta()">Save</button>
+      </div>
+      <button class="delete-btn-cancel" onclick="closeMetaModal()">Cancel</button>
+    </div>
+  </div>
+</div>
+
 <!-- Cover Modal -->
 <div class="modal-overlay" id="coverModal">
   <div class="modal">
@@ -1950,6 +1976,7 @@
           if (overlay.id === 'deleteModal') return closeDeleteModal();
           if (overlay.id === 'renameModal') return closeRenameModal();
           if (overlay.id === 'coverModal') return closeCoverModal();
+          if (overlay.id === 'metaModal') return closeMetaModal();
           if (overlay.id === 'moveModal') return closeMoveModal();
           overlay.classList.remove('open');
         }
@@ -2125,6 +2152,7 @@
           fileTableContent += `<button class="move-btn" onclick="openMoveModal('${file.name.replaceAll("'", "\\'")}', '${filePath.replaceAll("'", "\\'")}' )" title="Move file">📂</button>`;
           fileTableContent += `<button class="rename-btn" onclick="openRenameModal('${file.name.replaceAll("'", "\\'")}', '${filePath.replaceAll("'", "\\'")}' )" title="Rename file">✏️</button>`;
           if (file.isEpub) {
+            fileTableContent += `<button class="rename-btn" onclick="openMetaModal('${file.name.replaceAll("'", "\\'")}', '${filePath.replaceAll("'", "\\'")}' )" title="Edit metadata">🏷️</button>`;
             fileTableContent += `<button class="rename-btn" onclick="openCoverModal('${file.name.replaceAll("'", "\\'")}', '${filePath.replaceAll("'", "\\'")}' )" title="Set cover">🖼️</button>`;
           }
           fileTableContent += `<button class="delete-btn" onclick="openDeleteModal('${file.name.replaceAll("'", "\\'")}', '${filePath.replaceAll("'", "\\'")}', false)" title="Delete file">🗑️</button>`;
@@ -6096,6 +6124,176 @@ function retryAllFailedUploads() {
     };
 
     xhr.send(formData);
+  }
+
+  // Metadata functions. The browser downloads the book, edits its OPF package document and
+  // sends the rebuilt EPUB to /api/book/replace with keep=1: the chapter list is untouched, so the
+  // reading position survives, and the reader rebuilds its metadata, library index and recents.
+  const DC_NS = 'http://purl.org/dc/elements/1.1/';
+  const OPF_NS = 'http://www.idpf.org/2007/opf';
+  let metaSession = null;  // { path, name, zip, opfPath, doc }
+
+  function setMetaStatus(text) {
+    document.getElementById('metaStatus').textContent = text;
+  }
+
+  async function openMetaModal(name, path) {
+    document.getElementById('metaItemName').textContent = '📗 ' + name;
+    document.getElementById('metaFields').style.display = 'none';
+    document.getElementById('metaModal').classList.add('open');
+    metaSession = null;
+    setMetaStatus('Reading the book…');
+    try {
+      const blob = await tqFetchBlob('/download?path=' + encodeURIComponent(path),
+        (d, t) => setMetaStatus('Reading the book… ' + (t ? Math.round(d * 100 / t) + '%' : tqFormatBytes(d))));
+      const zip = await JSZip.loadAsync(blob);
+      const container = new DOMParser().parseFromString(await zip.file('META-INF/container.xml').async('string'),
+        'application/xml');
+      const rootfile = container.getElementsByTagNameNS('*', 'rootfile')[0];
+      const opfPath = rootfile && rootfile.getAttribute('full-path');
+      if (!opfPath || !zip.file(opfPath)) throw new Error('no package document (OPF) found');
+      const doc = new DOMParser().parseFromString(await zip.file(opfPath).async('string'), 'application/xml');
+      if (doc.getElementsByTagName('parsererror').length) throw new Error('the OPF is not valid XML');
+      metaSession = { path, name, zip, opfPath, doc };
+      fillMetaForm(doc);
+      setMetaStatus('');
+      document.getElementById('metaFields').style.display = 'block';
+    } catch (e) {
+      setMetaStatus('Could not read the book: ' + e.message);
+    }
+  }
+
+  function closeMetaModal() {
+    document.getElementById('metaModal').classList.remove('open');
+    metaSession = null;
+  }
+
+  function metaElement(doc) {
+    return doc.getElementsByTagNameNS(OPF_NS, 'metadata')[0] || doc.getElementsByTagName('metadata')[0];
+  }
+
+  function dcAll(doc, local) {
+    return Array.from(metaElement(doc).getElementsByTagNameNS(DC_NS, local));
+  }
+
+  function calibreMeta(doc, name) {
+    return Array.from(metaElement(doc).getElementsByTagNameNS('*', 'meta')).find(m => m.getAttribute('name') === name);
+  }
+
+  function fillMetaForm(doc) {
+    const text = local => dcAll(doc, local).map(e => e.textContent.trim()).filter(Boolean);
+    document.getElementById('metaTitle').value = text('title')[0] || '';
+    document.getElementById('metaAuthor').value = text('creator').join('; ');
+    document.getElementById('metaTags').value = text('subject').join(', ');
+    document.getElementById('metaPublisher').value = text('publisher')[0] || '';
+    document.getElementById('metaLanguage').value = text('language')[0] || '';
+    document.getElementById('metaDescription').value = text('description')[0] || '';
+    const series = calibreMeta(doc, 'calibre:series');
+    const index = calibreMeta(doc, 'calibre:series_index');
+    document.getElementById('metaSeries').value = series ? series.getAttribute('content') || '' : '';
+    document.getElementById('metaSeriesIndex').value = index ? index.getAttribute('content') || '' : '';
+  }
+
+  // Replace every <dc:local> with one element per value, keeping the first one's attributes
+  // (opf:role, id refinements) and its place in the document.
+  function setDcValues(doc, local, values) {
+    const metadata = metaElement(doc);
+    const existing = dcAll(doc, local);
+    const prefix = metadata.lookupPrefix(DC_NS) || doc.documentElement.lookupPrefix(DC_NS) || 'dc';
+    const template = existing[0];
+    existing.forEach((e, i) => { if (i > 0) e.remove(); });
+    const anchor = template ? template.nextSibling : null;
+    values.forEach((value, i) => {
+      let el;
+      if (i === 0 && template) {
+        el = template;
+      } else {
+        el = doc.createElementNS(DC_NS, prefix + ':' + local);
+        if (template) {
+          for (const a of Array.from(template.attributes)) {
+            if (a.name !== 'id') el.setAttributeNS(a.namespaceURI, a.name, a.value);
+          }
+        }
+        metadata.insertBefore(el, anchor);
+      }
+      el.textContent = value;
+    });
+    if (values.length === 0 && template) template.remove();
+  }
+
+  function setCalibreMeta(doc, name, value) {
+    const metadata = metaElement(doc);
+    let el = calibreMeta(doc, name);
+    if (!value) {
+      if (el) el.remove();
+      return;
+    }
+    if (!el) {
+      el = doc.createElementNS(metadata.namespaceURI || OPF_NS, 'meta');
+      el.setAttribute('name', name);
+      metadata.appendChild(el);
+    }
+    el.setAttribute('content', value);
+  }
+
+  async function confirmSaveMeta() {
+    if (!metaSession) return;
+    const { path, name, zip, opfPath, doc } = metaSession;
+    const val = id => document.getElementById(id).value.trim();
+    const list = (id, sep) => val(id).split(sep).map(v => v.trim()).filter(Boolean);
+    if (!val('metaTitle')) {
+      alert('A book needs a title.');
+      return;
+    }
+    const seriesIndex = val('metaSeriesIndex');
+    if (seriesIndex && isNaN(parseFloat(seriesIndex))) {
+      alert('Series number must be a number.');
+      return;
+    }
+
+    setDcValues(doc, 'title', [val('metaTitle')]);
+    setDcValues(doc, 'creator', list('metaAuthor', ';'));
+    setDcValues(doc, 'subject', list('metaTags', ','));
+    setDcValues(doc, 'publisher', val('metaPublisher') ? [val('metaPublisher')] : []);
+    setDcValues(doc, 'language', val('metaLanguage') ? [val('metaLanguage')] : []);
+    setDcValues(doc, 'description', val('metaDescription') ? [val('metaDescription')] : []);
+    setCalibreMeta(doc, 'calibre:series', val('metaSeries'));
+    setCalibreMeta(doc, 'calibre:series_index', val('metaSeries') ? seriesIndex : '');
+
+    const btn = document.getElementById('metaSaveBtn');
+    btn.disabled = true;
+    try {
+      setMetaStatus('Rebuilding the book…');
+      let xml = new XMLSerializer().serializeToString(doc);
+      if (!xml.startsWith('<?xml')) xml = '<?xml version="1.0" encoding="UTF-8"?>\n' + xml;
+      // Rebuild the archive with the mimetype entry first and uncompressed (EPUB OCF).
+      const out = new JSZip();
+      if (zip.file('mimetype')) {
+        out.file('mimetype', await zip.file('mimetype').async('arraybuffer'), { compression: 'STORE' });
+      }
+      for (const [entryPath, entry] of Object.entries(zip.files)) {
+        if (entry.dir || entryPath === 'mimetype') continue;
+        const data = entryPath === opfPath ? xml : await entry.async('arraybuffer');
+        out.file(entryPath, data, { compression: 'DEFLATE', compressionOptions: { level: 6 }, createFolders: false });
+      }
+      const blob = await out.generateAsync({ type: 'blob', mimeType: 'application/epub+zip' });
+
+      const formData = new FormData();
+      formData.append('file', blob, name);
+      const put = await tqUpload('/api/book/replace?path=' + encodeURIComponent(path) + '&keep=1', formData,
+        (d, t) => setMetaStatus('Saving… ' + (t ? Math.round(d * 100 / t) + '%' : tqFormatBytes(d))));
+      if (put.status < 200 || put.status >= 300) {
+        let message = 'the reader answered ' + put.status;
+        try { message = JSON.parse(put.text).error || message; } catch (e) { /* not JSON */ }
+        throw new Error(message);
+      }
+      closeMetaModal();
+      window.location.reload();
+    } catch (e) {
+      setMetaStatus('Save failed: ' + e.message);
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   // Cover functions. The browser does the image work: it scales the picture to fit 600x1000
