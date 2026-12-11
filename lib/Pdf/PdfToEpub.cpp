@@ -25,7 +25,6 @@ constexpr size_t MAX_TITLE = 200;
 constexpr size_t MAX_BLOCK_BYTES = 6144;
 constexpr const char* TOC_FILE = "toc.bin";
 constexpr const char* HEADS_FILE = "heads.bin";
-constexpr const char* PAGEMAP_FILE = "pagemap.bin";
 
 void appendXmlEscaped(std::string& out, const std::string& s) {
   for (const char c : s) {
@@ -134,6 +133,45 @@ std::string headerKey(const std::string& plain) {
   return k;
 }
 
+// One outline entry with a known page, placed during the reflow: the block it lands on gets
+// id="o<anchor>" (on the block itself: the reader records no ids on inline <span>s, and an
+// empty <div> before a block with its own id loses its anchor to that id).
+struct OutlineTarget {
+  uint32_t page;     // 0-based
+  float top;         // destination's top in user space (NAN: unknown)
+  uint32_t keyHash;  // FNV-1a of the title's first keyLen key characters
+  uint16_t entry;    // ordinal in toc.bin
+  uint16_t chapter;  // chapter file it landed in (0: not placed)
+  uint16_t anchor;   // entry whose id the block carries (several entries can share a block)
+  uint8_t keyLen;
+  uint8_t level;
+};
+constexpr size_t TITLE_KEY_CHARS = 16;
+constexpr uint16_t NO_ANCHOR = 0xFFFF;
+
+// Matching key: lowercase ASCII letters and digits plus non-ASCII bytes, at most `maxLen` of
+// them; XML entities (&amp;) and everything else are skipped, so an outline title and the
+// escaped line text it heads give the same key. Returns the key length.
+size_t titleKey(const std::string& s, size_t maxLen, uint32_t& hash) {
+  hash = 2166136261u;
+  size_t n = 0;
+  for (size_t i = 0; i < s.size() && n < maxLen; i++) {
+    char c = s[i];
+    if (c == '&') {
+      size_t j = i + 1;
+      while (j < s.size() && j < i + 10 && (isalnum(static_cast<unsigned char>(s[j])) || s[j] == '#')) j++;
+      if (j < s.size() && s[j] == ';' && j > i + 1) i = j;
+      continue;
+    }
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || static_cast<uint8_t>(c) >= 0x80) {
+      hash = (hash ^ static_cast<uint8_t>(c)) * 16777619u;
+      n++;
+    }
+  }
+  return n;
+}
+
 // ---------------------------------------------------------------- outlines
 
 class OutlineReader {
@@ -142,7 +180,7 @@ class OutlineReader {
 
   // Writes toc.bin records (level u8, page u32, length u16, UTF-8 title) and collects the pages of
   // top-level entries (chapter breaks). Returns the number of entries written.
-  uint32_t read(const Obj& catalog, WritableFile& out, std::vector<uint32_t>& topPages) {
+  uint32_t read(const Obj& catalog, WritableFile& out, std::vector<OutlineTarget>& targets) {
     if (doc.pageCount() > MAX_INDEXED_PAGES) return 0;
     Obj oh;
     const Obj* o = catalog.get("Outlines");
@@ -178,15 +216,25 @@ class OutlineReader {
       const Obj* titleObj = item.get("Title");
       Obj th;
       const std::string title = cleanTitle(titleObj ? textStringToUtf8(doc.deref(*titleObj, th).text()) : "");
-      const int32_t page = pageOfItem(item);
+      float top = NAN;
+      const int32_t page = pageOfItem(item, top);
       if (!title.empty() && count < MAX_OUTLINE_ITEMS) {
         uint8_t rec[7];
         rec[0] = static_cast<uint8_t>(level);
         put32(rec + 1, page >= 0 ? static_cast<uint32_t>(page) : 0xFFFFFFFFu);
         put16(rec + 5, static_cast<uint16_t>(title.size()));
         if (!out.write(rec, sizeof(rec)) || !out.write(title.data(), title.size())) break;
+        if (page >= 0) {
+          OutlineTarget t{};
+          t.page = static_cast<uint32_t>(page);
+          t.top = top;
+          t.keyLen = static_cast<uint8_t>(titleKey(title, TITLE_KEY_CHARS, t.keyHash));
+          t.entry = static_cast<uint16_t>(count);
+          t.anchor = NO_ANCHOR;
+          t.level = static_cast<uint8_t>(level);
+          targets.push_back(t);
+        }
         count++;
-        if (level == 0 && page > 0 && topPages.size() < 512) topPages.push_back(static_cast<uint32_t>(page));
       }
       const Obj* next = item.get("Next");
       const uint32_t nextNum = next && next->isRef() ? static_cast<uint32_t>(next->i) : 0;
@@ -199,8 +247,6 @@ class OutlineReader {
         cur = nextNum;
       }
     }
-    std::sort(topPages.begin(), topPages.end());
-    topPages.erase(std::unique(topPages.begin(), topPages.end()), topPages.end());
     return count;
   }
 
@@ -223,35 +269,54 @@ class OutlineReader {
     return -1;
   }
 
-  int32_t pageOfItem(const Obj& item) {
-    if (const Obj* d = item.get("Dest")) return pageOfDest(*d, 0);
+  int32_t pageOfItem(const Obj& item, float& top) {
+    if (const Obj* d = item.get("Dest")) return pageOfDest(*d, 0, top);
     Obj ah;
     const Obj* a = item.get("A");
     const Obj& action = a ? doc.deref(*a, ah) : Obj::null();
     const Obj* s = action.get("S");
     if (s && s->isName("GoTo")) {
-      if (const Obj* d = action.get("D")) return pageOfDest(*d, 0);
+      if (const Obj* d = action.get("D")) return pageOfDest(*d, 0, top);
     }
     return -1;
   }
 
-  int32_t pageOfDest(const Obj& destIn, int depth) {
+  // Top edge a destination array names, in user space: [page /XYZ left top zoom],
+  // [page /FitH top], [page /FitBH top], [page /FitR left bottom right top]. copyResolved()
+  // reduces a named destination to [page top].
+  static float destTop(const Obj& dest) {
+    const Obj& kind = dest.at(1);
+    size_t k = 0;
+    if (kind.isNumber()) {
+      k = 1;
+    } else if (kind.isName("XYZ")) {
+      k = 3;
+    } else if (kind.isName("FitH") || kind.isName("FitBH")) {
+      k = 2;
+    } else if (kind.isName("FitR")) {
+      k = 5;
+    }
+    return k && k < dest.size() && dest.at(k).isNumber() ? dest.at(k).number() : NAN;
+  }
+
+  int32_t pageOfDest(const Obj& destIn, int depth, float& top) {
     if (depth > 3) return -1;
     Obj h;
     const Obj& dest = doc.deref(destIn, h);
     if (dest.isArray()) {
+      top = dest.size() > 1 ? destTop(dest) : NAN;
       const Obj& p = dest.at(0);
       if (p.isRef()) return pageOfRef(static_cast<uint32_t>(p.i));
       if (p.type == ObjType::Int && p.i >= 0 && static_cast<uint32_t>(p.i) < doc.pageCount()) return p.i;
       return -1;
     }
     if (dest.isDict()) {
-      if (const Obj* d = dest.get("D")) return pageOfDest(*d, depth + 1);
+      if (const Obj* d = dest.get("D")) return pageOfDest(*d, depth + 1, top);
       return -1;
     }
     if (dest.isName() || dest.isString()) {
       Obj found;
-      if (lookupNamed(dest.text(), dest.isName(), found)) return pageOfDest(found, depth + 1);
+      if (lookupNamed(dest.text(), dest.isName(), found)) return pageOfDest(found, depth + 1, top);
     }
     return -1;
   }
@@ -293,7 +358,7 @@ class OutlineReader {
     return false;
   }
 
-  // Destinations are arrays (or dicts with /D); copy what pageOfDest needs: the first element.
+  // Destinations are arrays (or dicts with /D); copy what pageOfDest needs: [page top].
   bool copyResolved(const Obj& v, Obj& found) {
     Obj h;
     const Obj& r = doc.deref(v, h);
@@ -305,6 +370,8 @@ class OutlineReader {
     if (!found.payload) return false;
     const Obj& p = arr->at(0);
     found.payload->items.push_back(p.isRef() ? Obj::makeRef(p.i, p.gen) : Obj::makeInt(p.integer(-1)));
+    const float top = arr->size() > 1 ? destTop(*arr) : NAN;
+    if (!std::isnan(top)) found.payload->items.push_back(Obj::makeReal(top));
     return true;
   }
 
@@ -399,16 +466,22 @@ void edgeLines(const std::vector<TextLine>& lines, const PageStats& st, int edge
 
 class Reflow {
  public:
-  Reflow(ZipWriter& zip, WritableFile& pageMap, WritableFile* heads, const std::string& bookTitle)
-      : zip(zip), pageMap(pageMap), heads(heads), bookTitle(bookTitle) {
+  // targets: the outline entries with a page, sorted by (page, entry); empty without an
+  // outline. splitAtTop: start a chapter file at each top-level entry.
+  Reflow(ZipWriter& zip, WritableFile* heads, const std::string& bookTitle, std::vector<OutlineTarget>& targets,
+         bool splitAtTop)
+      : zip(zip), heads(heads), bookTitle(bookTitle), targets(targets), splitAtTop(splitAtTop) {
     pending.reserve(8);
     block.reserve(1024);
+    waiting.reserve(8);
+    placed.reserve(8);
   }
 
-  void beginPage(uint32_t pageNumber, bool chapterBreak) {
+  void beginPage(uint32_t pageNumber) {
+    pageIndex = pageNumber - 1;
     if (!chapterOpen) {
       openChapter();
-    } else if ((chapterBreak && chapterBytes > 0) || chapterBytes > CHAPTER_BYTES) {
+    } else if (chapterBytes > CHAPTER_BYTES) {
       flushBlock();
       closeChapter();
       openChapter();
@@ -445,7 +518,9 @@ class Reflow {
   }
 
   void addLines(std::vector<TextLine>& lines) {
-    if (lines.empty()) return;
+    // Outline entries for this page (and any earlier page that was skipped) wait for a line.
+    while (nextTarget < targets.size() && targets[nextTarget].page <= pageIndex) waiting.push_back(nextTarget++);
+    if (lines.empty()) return;  // they move on to the next page with text
     const PageStats st = statsOf(lines);
     const float body = st.body, left = st.left, right = st.right, spacing = st.spacing;
     // Drop page numbers and running headers/footers: the top- and bottom-most lines, when they
@@ -470,10 +545,20 @@ class Reflow {
       lastKeys[e][0] = std::move(key);
     }
 
+    placeTargets(lines, keep);
+
     const TextLine* prev = nullptr;
+    size_t nextPlaced = 0;
     for (size_t i = 0; i < lines.size(); i++) {
       if (!keep[i]) continue;
       TextLine& line = lines[i];
+      // An outline entry heads this line: it opens a block of its own (and maybe a chapter).
+      const size_t placedFrom = nextPlaced;
+      while (nextPlaced < placed.size() && placed[nextPlaced].line == i) nextPlaced++;
+      if (nextPlaced > placedFrom) {
+        startTargetBlock(placedFrom, nextPlaced);
+        prev = nullptr;
+      }
       Kind kind = Kind::Para;
       if (line.size >= body * 1.2f && line.chars <= 160) kind = line.size >= body * 1.6f ? Kind::H1 : Kind::H2;
       bool brk;
@@ -497,8 +582,10 @@ class Reflow {
       // A paragraph past MAX_BLOCK_BYTES (usually a flattened table) is split, so the block
       // buffer never grows beyond ~8 KB.
       if (!brk && kind == Kind::Para && block.size() + line.html.size() > MAX_BLOCK_BYTES) brk = true;
+      if (nextPlaced > placedFrom) brk = true;
       if (brk) {
         flushBlock();
+        if (nextPlaced > placedFrom) blockAnchor = targets[placed[placedFrom].target].entry;
         blockKind = kind;
         emitAnchors(block);
         block += line.html;
@@ -530,11 +617,70 @@ class Reflow {
   }
 
   uint32_t chapters() const { return chapterCount; }
+  // Outline entries never placed (their page and every later one had no text) stay at 0.
   uint32_t zipBytes() const { return zip.bytesWritten(); }
   bool hasText() const { return anyText; }
 
  private:
   enum class Kind : uint8_t { None, Para, H1, H2 };
+  struct Placed {
+    size_t line;    // index into the page's lines
+    size_t target;  // index into targets
+  };
+
+  // Pick the line each waiting outline entry heads: the first line at or below the
+  // destination's top whose text starts with the entry's title; failing that the first line at
+  // or below the top; failing that the page's first line. Entries carried over from a page
+  // without text take the first line. Lines are in reading order, so placements never go back.
+  void placeTargets(const std::vector<TextLine>& lines, const std::vector<uint8_t>& keep) {
+    placed.clear();
+    if (waiting.empty()) return;
+    size_t first = lines.size();
+    for (size_t i = 0; i < lines.size(); i++) {
+      if (keep[i]) {
+        first = i;
+        break;
+      }
+    }
+    if (first == lines.size()) return;  // nothing kept: wait for the next page
+    size_t minLine = first;
+    for (const size_t w : waiting) {
+      const OutlineTarget& t = targets[w];
+      size_t found = lines.size();
+      if (t.page == pageIndex) {
+        const auto below = [&](const TextLine& l) { return std::isnan(t.top) || l.y <= t.top + 1.0f; };
+        for (size_t i = minLine; t.keyLen && i < lines.size() && found == lines.size(); i++) {
+          if (!keep[i] || !below(lines[i])) continue;
+          uint32_t h;
+          if (titleKey(stripTags(lines[i].html), t.keyLen, h) == t.keyLen && h == t.keyHash) found = i;
+        }
+        for (size_t i = minLine; !std::isnan(t.top) && i < lines.size() && found == lines.size(); i++) {
+          if (keep[i] && below(lines[i])) found = i;
+        }
+      }
+      if (found == lines.size()) found = minLine;
+      placed.push_back({found, w});
+      minLine = found;
+    }
+    waiting.clear();
+  }
+
+  // Close the current block for placed[from, to), which all head the same line; a top-level
+  // entry starts a new chapter file when the outline drives the chapters.
+  void startTargetBlock(size_t from, size_t to) {
+    flushBlock();
+    bool topLevel = false;
+    for (size_t k = from; k < to; k++) topLevel = topLevel || targets[placed[k].target].level == 0;
+    if (splitAtTop && topLevel && chapterBytes > 0) {
+      closeChapter();
+      openChapter();
+    }
+    const uint16_t anchor = targets[placed[from].target].entry;
+    for (size_t k = from; k < to; k++) {
+      targets[placed[k].target].chapter = static_cast<uint16_t>(chapterCount);
+      targets[placed[k].target].anchor = anchor;
+    }
+  }
 
   void openChapter() {
     chapterCount++;
@@ -564,9 +710,6 @@ class Reflow {
       snprintf(a, sizeof(a), asDiv ? "<div id=\"p%lu\"></div>" : "<span id=\"p%lu\"></span>",
                static_cast<unsigned long>(p));
       dst += a;
-      uint8_t rec[2];
-      put16(rec, static_cast<uint16_t>(chapterCount));
-      pageMap.write(rec, 2);
     }
     pending.clear();
   }
@@ -597,15 +740,24 @@ class Reflow {
     }
     // Written in pieces: copying a long paragraph into one string would double its footprint.
     const uint32_t before = zipBytes();
+    char idAttr[24] = "";
+    if (blockAnchor != NO_ANCHOR) snprintf(idAttr, sizeof(idAttr), " id=\"o%u\"", static_cast<unsigned>(blockAnchor));
+    blockAnchor = NO_ANCHOR;
     if (blockKind == Kind::Para) {
-      zip.write("<p>");
+      zip.write("<p");
+      zip.write(idAttr);
+      zip.write(">");
       zip.write(block);
       zip.write("</p>\n");
     } else {
       const char* tag = blockKind == Kind::H1 ? "h1" : "h2";
       headingCount++;
-      char open[40];
-      snprintf(open, sizeof(open), "<%s id=\"h%lu\">", tag, static_cast<unsigned long>(headingCount));
+      char open[48];
+      if (idAttr[0]) {
+        snprintf(open, sizeof(open), "<%s%s>", tag, idAttr);
+      } else {
+        snprintf(open, sizeof(open), "<%s id=\"h%lu\">", tag, static_cast<unsigned long>(headingCount));
+      }
       zip.write(open);
       zip.write(block);
       snprintf(open, sizeof(open), "</%s>\n", tag);
@@ -629,10 +781,16 @@ class Reflow {
   }
 
   ZipWriter& zip;
-  WritableFile& pageMap;
   WritableFile* heads;
   const std::string& bookTitle;
   std::vector<uint32_t> pending;
+  std::vector<OutlineTarget>& targets;
+  const bool splitAtTop;
+  size_t nextTarget = 0;
+  uint32_t pageIndex = 0;
+  std::vector<size_t> waiting;  // targets not yet placed on a line
+  std::vector<Placed> placed;   // this page's placements, in line order
+  uint16_t blockAnchor = NO_ANCHOR;
   std::string block;
   Kind blockKind = Kind::None;
   float blockSize = 0;
@@ -693,7 +851,8 @@ std::string chapterHref(uint32_t chapter) {
   return name;
 }
 
-void writeNcx(ZipWriter& zip, ScratchDir& scratch, const std::string& title, uint32_t chapters, const char* uid) {
+void writeNcx(ZipWriter& zip, ScratchDir& scratch, const std::string& title, uint32_t chapters, const char* uid,
+              const std::vector<OutlineTarget>& targets) {
   zip.begin("OEBPS/toc.ncx");
   std::string head =
       "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -705,11 +864,13 @@ void writeNcx(ZipWriter& zip, ScratchDir& scratch, const std::string& title, uin
   zip.write(head);
 
   NcxWriter ncx(zip);
-  auto pageMap = scratch.open(PAGEMAP_FILE);
-  // 1. The PDF's own outline.
+  // 1. The PDF's own outline. targets is sorted by entry here; each placed entry points at the
+  // block that carries its id. Entries without a page, or never placed, are left out.
   if (auto toc = scratch.open(TOC_FILE)) {
     const uint32_t size = toc->size();
     uint32_t pos = 0;
+    uint16_t entry = 0;
+    size_t t = 0;
     uint8_t rec[7];
     std::string text;
     while (pos + sizeof(rec) <= size && toc->readAt(pos, rec, sizeof(rec)) == sizeof(rec)) {
@@ -717,14 +878,14 @@ void writeNcx(ZipWriter& zip, ScratchDir& scratch, const std::string& title, uin
       text.resize(len);
       if (toc->readAt(pos + sizeof(rec), &text[0], len) != len) break;
       pos += sizeof(rec) + len;
-      const uint32_t page = get32(rec + 1);
-      uint8_t ch[2];
-      if (page == 0xFFFFFFFFu || !pageMap || pageMap->readAt(page * 2, ch, 2) != 2) continue;
+      const uint16_t thisEntry = entry++;
+      while (t < targets.size() && targets[t].entry < thisEntry) t++;
+      if (t == targets.size() || targets[t].entry != thisEntry || targets[t].chapter == 0) continue;
       std::string label;
       appendXmlEscaped(label, text);
       char frag[24];
-      snprintf(frag, sizeof(frag), "#p%lu", static_cast<unsigned long>(page + 1));
-      ncx.entry(rec[0], label, chapterHref(get16(ch)) + frag);
+      snprintf(frag, sizeof(frag), "#o%u", static_cast<unsigned>(targets[t].anchor));
+      ncx.entry(rec[0], label, chapterHref(targets[t].chapter) + frag);
     }
   }
   // 2. Headings found in the text (already escaped).
@@ -831,7 +992,9 @@ ConvertResult convertPdfToEpub(RandomAccessFile& pdf, WritableFile& epub, Scratc
   if (title.empty() && options.fallbackTitle) title = cleanTitle(options.fallbackTitle);
   if (title.empty()) title = "Untitled";
 
-  std::vector<uint32_t> topPages;
+  // Outline entries with a page (20 B each, at most MAX_OUTLINE_ITEMS; a typical book has a
+  // few dozen). Held for the whole conversion: the reflow places them, the NCX reads them.
+  std::vector<OutlineTarget> targets;
   uint32_t outlineEntries = 0;
   {
     Obj catalog;
@@ -842,13 +1005,24 @@ ConvertResult convertPdfToEpub(RandomAccessFile& pdf, WritableFile& epub, Scratc
       auto toc = scratch.create(TOC_FILE);
       if (toc) {
         OutlineReader outline(*doc);
-        outlineEntries = outline.read(catalog, *toc, topPages);
+        targets.reserve(64);
+        outlineEntries = outline.read(catalog, *toc, targets);
         toc->close();
       }
     }
   }
+  // Reflow order: by page, then outline order.
+  std::stable_sort(targets.begin(), targets.end(),
+                   [](const OutlineTarget& a, const OutlineTarget& b) { return a.page < b.page; });
   // Chapters break at top-level outline entries only when there are a few of them.
-  if (topPages.size() < 2 || topPages.size() > result.pages / 2 + 1) topPages.clear();
+  uint32_t topCount = 0;  // distinct pages (> 0) with a top-level entry
+  uint32_t lastTopPage = 0;
+  for (const auto& t : targets) {
+    if (t.level != 0 || t.page == 0 || t.page == lastTopPage) continue;
+    topCount++;
+    lastTopPage = t.page;
+  }
+  const bool splitAtTop = topCount >= 2 && topCount <= result.pages / 2 + 1;
 
   // Identifier: CRC of the file's size and first 4 KB.
   char uid[32];
@@ -883,16 +1057,15 @@ ConvertResult convertPdfToEpub(RandomAccessFile& pdf, WritableFile& epub, Scratc
       "</rootfiles></container>\n");
   zip.end();
 
-  auto pageMap = scratch.create(PAGEMAP_FILE);
   std::unique_ptr<WritableFile> heads;
   if (outlineEntries == 0) heads = scratch.create(HEADS_FILE);
   auto extractor = makeUniqueNoThrow<TextExtractor>(*doc);
-  if (!pageMap || !extractor) {
-    result.status = !extractor ? Status::OutOfMemory : Status::Io;
+  if (!extractor) {
+    result.status = Status::OutOfMemory;
     return result;
   }
   {
-    auto reflowHolder = makeUniqueNoThrow<Reflow>(zip, *pageMap, heads.get(), title);
+    auto reflowHolder = makeUniqueNoThrow<Reflow>(zip, heads.get(), title, targets, splitAtTop);
     if (!reflowHolder) {
       result.status = Status::OutOfMemory;
       return result;
@@ -912,7 +1085,7 @@ ConvertResult convertPdfToEpub(RandomAccessFile& pdf, WritableFile& epub, Scratc
         result.status = Status::Cancelled;
         return result;
       }
-      reflow.beginPage(p + 1, std::binary_search(topPages.begin(), topPages.end(), p));
+      reflow.beginPage(p + 1);
       extractor->extractPage(p, lines);
       if (!lines.empty()) result.textPages++;
       reflow.addLines(lines);
@@ -929,13 +1102,14 @@ ConvertResult convertPdfToEpub(RandomAccessFile& pdf, WritableFile& epub, Scratc
     }
   }
   extractor.reset();
-  if (!pageMap->close() || (heads && !heads->close())) {
+  if (heads && !heads->close()) {
     result.status = Status::Io;
     return result;
   }
-  pageMap.reset();
   heads.reset();
-  writeNcx(zip, scratch, title, result.chapters, uid);
+  std::sort(targets.begin(), targets.end(),
+            [](const OutlineTarget& a, const OutlineTarget& b) { return a.entry < b.entry; });
+  writeNcx(zip, scratch, title, result.chapters, uid, targets);
   writeOpf(zip, title, author, lang, result.chapters, uid);
   if (!zip.finish() || !zip.ok()) {
     result.status = Status::Io;

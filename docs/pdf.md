@@ -61,7 +61,10 @@ for section builds) and repaint the progress screen between pages.
   or on pages sampled before conversion starts.
 - Lines drawn twice at a small offset (fake bold) are kept once.
 - `/Outlines` (with named destinations, `/Dests` and the `/Names` tree) → table of contents, with chapter
-  files split at top-level entries; without an outline, headings found in the text; failing that, one
+  files split at top-level entries. Each entry is anchored on the block it heads (`id="oN"` on the
+  `<h1>`/`<h2>`/`<p>` itself, never an inline `<span>`, which the reader does not record): the first line
+  at or below the destination's top whose text starts with the entry's title, else the first line below
+  that top, else the page's first line. Without an outline, headings found in the text; failing that, one
   entry per chapter file. Chapter files are also split past ~60 KB of XHTML. `/Info` title and author and
   the catalog's `/Lang` → OPF metadata.
 - A damaged cross-reference table is rebuilt by scanning the file for `N G obj`.
