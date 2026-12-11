@@ -3206,6 +3206,57 @@ void EpubReaderActivity::drawClippingHighlights() const {
   }
 }
 
+void EpubReaderActivity::computeReadingGuides(const Page& page, const int orientedMarginTop,
+                                              const int orientedMarginRight, const int orientedMarginBottom,
+                                              const int orientedMarginLeft) {
+  guideLineCount = 0;
+  guideLeft = static_cast<int16_t>(orientedMarginLeft);
+  guideRight = static_cast<int16_t>(renderer.getScreenWidth() - orientedMarginRight);
+  guideTop = static_cast<int16_t>(orientedMarginTop);
+  guideBottom = static_cast<int16_t>(renderer.getScreenHeight() - orientedMarginBottom);
+  if (SETTINGS.readingGuideLines != CrossPointSettings::GUIDE_LINES_UNDER) return;
+
+  // One rule per text line, just under its baseline (PageLine::yPos is the line top;
+  // TextBlock::render puts the baseline at top + ascender of the block's effective font).
+  constexpr int CLEARANCE_PX = 3;
+  const int readerFontId = SETTINGS.getReaderFontId();
+  for (const auto& element : page.elements) {
+    if (guideLineCount >= MAX_GUIDE_LINES) break;
+    if (element->getTag() != TAG_PageLine) continue;
+    const auto& block = static_cast<const PageLine&>(*element).getBlock();
+    if (!block) continue;
+    const int fontOverride = block->getBlockStyle().fontOverride;
+    const int fontId = fontOverride != 0 ? fontOverride : readerFontId;
+    const int y = orientedMarginTop + element->yPos + renderer.getFontAscenderSize(fontId) + CLEARANCE_PX;
+    if (y < guideTop || y >= guideBottom) continue;
+    guideLineY[guideLineCount++] = static_cast<int16_t>(y);
+  }
+}
+
+void EpubReaderActivity::drawReadingGuides() const {
+  // Every other pixel: visible enough to lead the eye, light enough not to compete with the text.
+  switch (SETTINGS.readingGuideLines) {
+    case CrossPointSettings::GUIDE_LINES_UNDER:
+      for (int i = 0; i < guideLineCount; ++i) {
+        for (int x = guideLeft; x < guideRight; x += 2) renderer.drawPixel(x, guideLineY[i], true);
+      }
+      return;
+    case CrossPointSettings::GUIDE_LINES_COLUMNS: {
+      const int width = guideRight - guideLeft;
+      if (width < 3) return;
+      const int x1 = guideLeft + width / 3;
+      const int x2 = guideLeft + (width * 2) / 3;
+      for (int y = guideTop; y < guideBottom; y += 2) {
+        renderer.drawPixel(x1, y, true);
+        renderer.drawPixel(x2, y, true);
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
 void EpubReaderActivity::maskClippingHighlightsInGrayPlane() const {
   // Plane bit 0 = "no gray here"; fillRect(true) clears it. Highlighted words therefore stay
   // crisp BW instead of having AA computed for black-on-white laid over the highlight.
@@ -4340,6 +4391,7 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
       page.renderFootnotes(renderer, SETTINGS.getReaderFontId(), orientedMarginLeft, viewportBottom, viewportWidth,
                            SETTINGS.readerTextLayout());
     drawClippingHighlights();
+    drawReadingGuides();
     renderStatusBar();
     renderer.setRenderMode(GfxRenderer::BW);
   };
@@ -4536,6 +4588,7 @@ bool EpubReaderActivity::presentGray16PlanesPage(Page& page, const int orientedM
       page.renderFootnotes(renderer, SETTINGS.getReaderFontId(), orientedMarginLeft, viewportBottom, viewportWidth,
                            SETTINGS.readerTextLayout());
     drawClippingHighlights();
+    drawReadingGuides();
     renderStatusBar();
     renderer.setRenderMode(GfxRenderer::BW);
     if (passPlane) renderer.invertScreen();
@@ -4669,6 +4722,7 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
   }
   // After the prewarm so the advance-width lookups hit the warmed glyph cache.
   computeClippingHighlights(page, orientedMarginLeft, orientedMarginTop);
+  computeReadingGuides(page, orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
   const uint32_t heapAfter = esp_get_free_heap_size();
   fcm->logStats("prewarm");
   const auto tPrewarm = millis();
@@ -4788,6 +4842,7 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
     page.renderFootnotes(renderer, SETTINGS.getReaderFontId(), orientedMarginLeft, viewportBottom, viewportWidth,
                          SETTINGS.readerTextLayout());
   drawClippingHighlights();
+  drawReadingGuides();
   renderStatusBar();
   fcm->logStats("bw_render");
   const auto tBwRender = millis();
@@ -4855,6 +4910,7 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
         page.renderFootnotes(renderer, SETTINGS.getReaderFontId(), orientedMarginLeft, viewportBottom, viewportWidth,
                              SETTINGS.readerTextLayout());
       drawClippingHighlights();
+      drawReadingGuides();
       renderStatusBar();
       renderer.displayBuffer(HalDisplay::FAST_REFRESH);
     } else {

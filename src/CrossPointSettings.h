@@ -896,6 +896,11 @@ class CrossPointSettings {
   uint8_t footnoteDisplay = FOOTNOTE_ON_PAGE;
   // Bionic Reading: bold the first ~43% of each word's letters to guide the eye (0 = off, 1 = on)
   uint8_t bionicReading = 0;
+  // Reading guide lines (READING_GUIDE_LINES): a dotted overlay that leads the eye along
+  // (under each text line) or across (two column rules at thirds) the page. Drawing only --
+  // the section cache and pagination are identical either way, so changing it never reflows.
+  enum READING_GUIDE_LINES : uint8_t { GUIDE_LINES_OFF = 0, GUIDE_LINES_UNDER = 1, GUIDE_LINES_COLUMNS = 2 };
+  uint8_t readingGuideLines = GUIDE_LINES_OFF;
   // Reader button-hint bar mode (BUTTON_HINTS_MODE): Off / Short-press / Long-press labels.
   // Reserves layout space, so changing it reflows the current chapter. Reader-only.
   uint8_t showButtonHints = BUTTON_HINTS_OFF;

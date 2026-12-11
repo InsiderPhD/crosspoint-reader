@@ -315,6 +315,9 @@ inline void appendReaderBehaviourSettings(SettingSink& v) {
                                 StrId::STR_CAT_READER));
   v.push_back(SettingInfo::Toggle(StrId::STR_BIONIC_READING, &CrossPointSettings::bionicReading, "bionicReading",
                                   StrId::STR_CAT_READER));
+  v.push_back(SettingInfo::Enum(StrId::STR_READING_GUIDE_LINES, &CrossPointSettings::readingGuideLines,
+                                {StrId::STR_STATE_OFF, StrId::STR_GUIDE_LINES_UNDER, StrId::STR_GUIDE_LINES_COLUMNS},
+                                "readingGuideLines", StrId::STR_CAT_READER));
   v.push_back(SettingInfo::Enum(StrId::STR_SHOW_BUTTON_HINTS, &CrossPointSettings::showButtonHints,
                                 {StrId::STR_NONE_OPT, StrId::STR_SHORT_PRESS, StrId::STR_LONG_PRESS,
                                  StrId::STR_HINTS_FRONT_SHORT, StrId::STR_HINTS_FRONT_LONG},

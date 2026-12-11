@@ -268,6 +268,13 @@ class EpubReaderActivity final : public Activity {
   static constexpr int MAX_CLIP_HIGHLIGHT_RECTS = 48;
   std::array<ClipHighlightRect, MAX_CLIP_HIGHLIGHT_RECTS> clipHighlightRects{};
   int clipHighlightRectCount = 0;
+  // Reading guide lines (SETTINGS.readingGuideLines) for the current page, in screen
+  // coordinates. Rebuilt with the clipping highlights and redrawn in every pass that draws
+  // them; a fixed member array (128 B) so the render path never allocates.
+  static constexpr int MAX_GUIDE_LINES = 64;
+  std::array<int16_t, MAX_GUIDE_LINES> guideLineY{};
+  int guideLineCount = 0;
+  int16_t guideLeft = 0, guideRight = 0, guideTop = 0, guideBottom = 0;
   // A clipping's word span on the current page. byVisibleOrdinal: from/to count every
   // non-blank word on the page (an offset re-anchor); otherwise they count the words
   // startClipSelection numbers (non-blank and positive advance), the saved indices.
@@ -284,6 +291,10 @@ class EpubReaderActivity final : public Activity {
   int anchorClippingsByOffset(const Page& page, uint16_t pageNum, ClipWordRange* out, int capacity) const;
   // BW framebuffer pass: a light grey background behind each highlight rect.
   void drawClippingHighlights() const;
+  void computeReadingGuides(const Page& page, int orientedMarginTop, int orientedMarginRight, int orientedMarginBottom,
+                            int orientedMarginLeft);
+  // Dotted guide rules; only sets pixels black, so like the highlights it goes on top of the text.
+  void drawReadingGuides() const;
   // Grayscale-plane pass: drops AA inside highlights so the BW highlight shows through intact.
   void maskClippingHighlightsInGrayPlane() const;
   void renderStatusBar() const;
