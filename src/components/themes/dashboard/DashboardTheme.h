@@ -20,6 +20,10 @@ constexpr ThemeMetrics values = [] {
   v.homeCoverHeight = 400;
   v.homeCoverTileHeight = 600;  // reserved strip; drawRecentBookCover sizes itself within it
   v.homeRecentBooksCount = 1;   // one book, with its stats
+  v.homeLibraryCover = false;   // own cover layout draws no Library slot; keep it in the menu
+  // Home shows only Select/Up/Down there, which the icon menu already says, so
+  // the menu drops to the bottom of the screen and the page gets the strip.
+  v.homeHideButtonHints = true;
   return v;
 }();
 

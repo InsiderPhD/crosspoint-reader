@@ -52,6 +52,8 @@ class XtcReaderActivity final : public Activity {
   void saveProgress() const;
   void loadProgress();
   bool executeReaderAction(CrossPointSettings::READER_ACTION action);
+  // See EpubReaderActivity::dispatchingSwipe.
+  uint8_t dispatchingSwipe = CrossPointSettings::READER_SWIPE_COUNT;
 
  public:
   explicit XtcReaderActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::unique_ptr<Xtc> xtc)
@@ -64,5 +66,6 @@ class XtcReaderActivity final : public Activity {
   bool isReaderActivity() const override { return true; }
   // Dispatches tap zones and home-key actions itself (X4 Pro).
   bool consumesTouchInput() const override { return true; }
+  bool dispatchesReaderSwipes() const override { return true; }
   ScreenshotInfo getScreenshotInfo() const override;
 };

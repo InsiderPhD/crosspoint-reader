@@ -14,14 +14,15 @@
 #include "util/TouchListNav.h"
 
 namespace {
-constexpr int SUMMARY_CARD_HEIGHT = 70;
+constexpr int SUMMARY_CARD_HEIGHT = uiFontScaled(70);
+constexpr int SUB_HEADER_HEIGHT = uiFontScaled(34);
 constexpr int SUMMARY_GAP = 8;
 
 std::string getBookTitle(const ReadingBookStats& book) { return book.title.empty() ? book.path : book.title; }
 
 void drawMetricCard(GfxRenderer& renderer, const Rect& rect, const char* label, const std::string& value) {
   AppMetricCard::Options options;
-  options.labelY = 40;
+  options.labelY = uiFontScaled(40);
   AppMetricCard::draw(renderer, rect, label, value, options);
 }
 }  // namespace
@@ -118,7 +119,7 @@ void ReadingDayDetailActivity::loop() {
 Rect ReadingDayDetailActivity::listRect() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
-  const int listContentTop = contentTop + SUMMARY_CARD_HEIGHT + metrics.verticalSpacing + 34 + 10;
+  const int listContentTop = contentTop + SUMMARY_CARD_HEIGHT + metrics.verticalSpacing + SUB_HEADER_HEIGHT + 10;
   const int listHeight =
       renderer.getScreenHeight() - listContentTop - metrics.buttonHintsHeight - metrics.verticalSpacing;
   return Rect{0, listContentTop, renderer.getScreenWidth(), listHeight};
@@ -148,7 +149,7 @@ void ReadingDayDetailActivity::render(RenderLock&&) {
                                        ? getBookTitle(*entries.front().book)
                                        : std::string(tr(STR_NOT_SET));
   const int listTop = contentTop + SUMMARY_CARD_HEIGHT + metrics.verticalSpacing;
-  GUI.drawSubHeader(renderer, Rect{0, listTop, pageWidth, 34}, topBookLabel, topBookTitle.c_str());
+  GUI.drawSubHeader(renderer, Rect{0, listTop, pageWidth, SUB_HEADER_HEIGHT}, topBookLabel, topBookTitle.c_str());
 
   const Rect contentRect = listRect();
   if (entries.empty()) {

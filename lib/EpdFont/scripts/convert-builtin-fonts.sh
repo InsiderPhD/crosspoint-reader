@@ -47,7 +47,8 @@ for size in ${BOOKERLY_FONT_SIZES[@]}; do
   done
 done
 
-UI_FONT_SIZES=(10 12)
+# 14 is only linked into builds with -DCROSSPOINT_UI_FONT_LARGE=1 (src/main.cpp).
+UI_FONT_SIZES=(10 12 14)
 UI_FONT_STYLES=("Regular" "Bold")
 
 for size in ${UI_FONT_SIZES[@]}; do

@@ -18,25 +18,37 @@
 #include "components/icons/arrow24.h"
 #include "components/icons/book.h"
 #include "components/icons/book24.h"
+#include "components/icons/booka32.h"
 #include "components/icons/bookfusion24.h"
 #include "components/icons/bookfusion32.h"
+#include "components/icons/calendar32.h"
 #include "components/icons/check24.h"
 #include "components/icons/check32.h"
 #include "components/icons/clippings.h"
+#include "components/icons/clock32.h"
+#include "components/icons/cog.h"
 #include "components/icons/cover.h"
 #include "components/icons/file24.h"
 #include "components/icons/files24.h"
 #include "components/icons/folder.h"
 #include "components/icons/folder24.h"
 #include "components/icons/hotspot.h"
+#include "components/icons/hourglass32.h"
 #include "components/icons/image24.h"
 #include "components/icons/library.h"
+#include "components/icons/monitor32.h"
+#include "components/icons/moon32.h"
+#include "components/icons/orbit32.h"
+#include "components/icons/pointer32.h"
+#include "components/icons/radar32.h"
 #include "components/icons/recent.h"
+#include "components/icons/refresh32.h"
 #include "components/icons/search24.h"
 #include "components/icons/settings2.h"
 #include "components/icons/star24.h"
 #include "components/icons/stats.h"
 #include "components/icons/text24.h"
+#include "components/icons/timeline32.h"
 #include "components/icons/transfer.h"
 #include "components/icons/wifi.h"
 #include "fontIds.h"
@@ -136,6 +148,30 @@ const uint8_t* iconForName(UIIcon icon, int size) {
         return StatsIcon;
       case UIIcon::Clippings:
         return ClippingsIcon;
+      case UIIcon::Cog:
+        return CogIcon;
+      case UIIcon::Moon:
+        return Moon32Icon;
+      case UIIcon::Refresh:
+        return Refresh32Icon;
+      case UIIcon::Pointer:
+        return Pointer32Icon;
+      case UIIcon::Monitor:
+        return Monitor32Icon;
+      case UIIcon::Clock:
+        return Clock32Icon;
+      case UIIcon::Radar:
+        return Radar32Icon;
+      case UIIcon::Timeline:
+        return Timeline32Icon;
+      case UIIcon::Calendar:
+        return Calendar32Icon;
+      case UIIcon::Orbit:
+        return Orbit32Icon;
+      case UIIcon::Hourglass:
+        return Hourglass32Icon;
+      case UIIcon::BookA:
+        return BookA32Icon;
       default:
         return nullptr;
     }
@@ -206,9 +242,16 @@ void LyraTheme::drawHeader(const GfxRenderer& renderer, Rect rect, const char* t
   if (subtitle) {
     auto truncatedSubtitle = renderer.truncatedText(SMALL_FONT_ID, subtitle, maxSubtitleWidth, EpdFontFamily::REGULAR);
     int truncatedSubtitleWidth = renderer.getTextWidth(SMALL_FONT_ID, truncatedSubtitle.c_str());
-    renderer.drawText(SMALL_FONT_ID,
-                      rect.x + rect.width - LyraMetrics::values.contentSidePadding - truncatedSubtitleWidth,
-                      rect.y + 50, truncatedSubtitle.c_str(), true);
+    int subtitleRightInset = LyraMetrics::values.contentSidePadding;
+#if FREEINK_CAP_TOUCH
+    // On the touch boards the Power-hint tab (drawPowerButtonHint) hangs off the
+    // right edge across this line; keep the subtitle clear of it.
+    if (powerButtonHintLabel != nullptr && powerButtonHintLabel[0] != '\0' && !gpio.deviceIsX3()) {
+      subtitleRightInset = LyraMetrics::values.sideButtonHintsWidth + 6;
+    }
+#endif
+    renderer.drawText(SMALL_FONT_ID, rect.x + rect.width - subtitleRightInset - truncatedSubtitleWidth, rect.y + 50,
+                      truncatedSubtitle.c_str(), true);
   }
 }
 
@@ -284,8 +327,21 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
                          const std::function<std::string(int index)>& rowSubtitle,
                          const std::function<UIIcon(int index)>& rowIcon,
                          const std::function<std::string(int index)>& rowValue, bool highlightValue,
-                         const std::function<bool(int index)>& rowDimmed, const char* pageIndicatorOverride) const {
-  const ListGeometry geo = listGeometry(rect, selectedIndex, rowSubtitle != nullptr);
+                         const std::function<bool(int index)>& rowDimmed, const char* pageIndicatorOverride,
+                         bool largeText) const {
+  // A large-font build has already put every list a size up.
+  const bool large = largeText && rowSubtitle == nullptr && !CROSSPOINT_UI_FONT_LARGE;
+  const ListGeometry geo = listGeometry(rect, selectedIndex, rowSubtitle != nullptr, largeText);
+  // Title and value font: 12pt on a large-text list, where both are centred
+  // in the taller row instead of sitting at the 10pt offsets.
+  const int rowFont = large ? UI_12_FONT_ID : UI_10_FONT_ID;
+  // Stock rows put the title 7px down and the subtitle 30px down. Large-font
+  // builds and large-text lists centre the text block in the row instead.
+  const bool centred = large || CROSSPOINT_UI_FONT_LARGE;
+  const int titleLineH = renderer.getLineHeight(rowFont);
+  const int textBlockH = titleLineH + (rowSubtitle != nullptr ? renderer.getLineHeight(SMALL_FONT_ID) : 0);
+  const int textOffsetY = centred ? (geo.rowHeight - textBlockH) / 2 : 7;
+  const int subtitleOffsetY = centred ? textOffsetY + titleLineH : LIST_SUBTITLE_OFFSET_Y;
   const int rowHeight = geo.rowHeight;
   const int pageItems = geo.pageItems;
 
@@ -332,6 +388,7 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
   // Draw all items
   const int pageStartIndex = geo.pageStart;
   int iconY = (rowSubtitle != nullptr) ? 16 : 10;
+  if (centred && rowIcon != nullptr) iconY = (rowHeight - iconSize) / 2;
   for (int i = pageStartIndex; i < itemCount && i < pageStartIndex + pageItems; i++) {
     const int itemY = rect.y + (i % pageItems) * rowHeight;
     int rowTextWidth = textWidth;
@@ -341,22 +398,22 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
     std::string valueText = "";
     if (rowValue != nullptr) {
       valueText = rowValue(i);
-      valueText = renderer.truncatedText(UI_10_FONT_ID, valueText.c_str(), maxListValueWidth);
+      valueText = renderer.truncatedText(rowFont, valueText.c_str(), maxListValueWidth);
       if (!valueText.empty()) {
-        valueWidth = renderer.getTextWidth(UI_10_FONT_ID, valueText.c_str()) + hPaddingInSelection;
+        valueWidth = renderer.getTextWidth(rowFont, valueText.c_str()) + hPaddingInSelection;
         rowTextWidth -= valueWidth;
       }
     }
 
     auto itemName = rowTitle(i);
-    auto item = renderer.truncatedText(UI_10_FONT_ID, itemName.c_str(), rowTextWidth);
-    renderer.drawText(UI_10_FONT_ID, textX, itemY + 7, item.c_str(), true);
+    auto item = renderer.truncatedText(rowFont, itemName.c_str(), rowTextWidth);
+    renderer.drawText(rowFont, textX, itemY + textOffsetY, item.c_str(), true);
 
     // Apply checkerboard dither to create gray text effect for dimmed items
     if (rowDimmed && rowDimmed(i) && i != selectedIndex) {
-      const int titleWidth = renderer.getTextWidth(UI_10_FONT_ID, item.c_str());
-      const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
-      for (int py = itemY + 7; py < itemY + 7 + lineH; py++)
+      const int titleWidth = renderer.getTextWidth(rowFont, item.c_str());
+      const int lineH = renderer.getLineHeight(rowFont);
+      for (int py = itemY + textOffsetY; py < itemY + textOffsetY + lineH; py++)
         for (int px = textX; px < textX + titleWidth; px++)
           if ((px + py) % 2 == 0) renderer.drawPixel(px, py, false);
     }
@@ -374,20 +431,20 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
       // Draw subtitle
       std::string subtitleText = rowSubtitle(i);
       auto subtitle = renderer.truncatedText(SMALL_FONT_ID, subtitleText.c_str(), rowTextWidth);
-      renderer.drawText(SMALL_FONT_ID, textX, itemY + 30, subtitle.c_str(), true);
+      renderer.drawText(SMALL_FONT_ID, textX, itemY + subtitleOffsetY, subtitle.c_str(), true);
     }
 
     // Draw value
     if (!valueText.empty()) {
-      const int valueY = itemY + (rowHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+      const int valueY = itemY + (rowHeight - renderer.getLineHeight(rowFont)) / 2;
       if (i == selectedIndex && highlightValue) {
         renderer.fillRoundedRect(
             rect.x + contentWidth - LyraMetrics::values.contentSidePadding - hPaddingInSelection - valueWidth, itemY,
             valueWidth + hPaddingInSelection, rowHeight, cornerRadius, Color::Black);
       }
 
-      renderer.drawText(UI_10_FONT_ID, rect.x + contentWidth - LyraMetrics::values.contentSidePadding - valueWidth,
-                        valueY, valueText.c_str(), !(i == selectedIndex && highlightValue));
+      renderer.drawText(rowFont, rect.x + contentWidth - LyraMetrics::values.contentSidePadding - valueWidth, valueY,
+                        valueText.c_str(), !(i == selectedIndex && highlightValue));
     }
   }
 }
@@ -407,7 +464,7 @@ void LyraTheme::drawButtonHints(GfxRenderer& renderer, const char* btn1, const c
 #if FREEINK_CAP_TOUCH
   // No front buttons to label on the X4 Pro; in Full Touch the same four labels
   // become tap targets instead (rounded, to match Lyra's boxes).
-  ActionBar::draw(renderer, UITheme::getInstance().getMetrics().buttonHintsHeight, SMALL_FONT_ID, /*rounded=*/true,
+  ActionBar::draw(renderer, UITheme::getInstance().getMetrics().buttonHintsHeight, UI_10_FONT_ID, /*rounded=*/true,
                   btn1, btn2, allSlots ? btn3 : "", allSlots ? btn4 : "");
   return;
 #endif
@@ -484,23 +541,29 @@ void LyraTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
     // X4 layout: Both buttons stacked on right side
     const char* labels[] = {topBtn, bottomBtn};
     const int x = screenWidth - buttonWidth;
+#if FREEINK_DEVICE_EEGO_A4
+    // EEGO A4: same edge, but the keys are high and apart -- boxes at y=76 and
+    // y=221, tuned on a unit against the hint grid.
+    constexpr int boxYs[] = {76, 260 - buttonHeight / 2};
+    constexpr int textYs[] = {boxYs[0], boxYs[1]};
+#else
+    constexpr int boxYs[] = {topHintButtonY, topHintButtonY + buttonHeight + 5};
+    constexpr int textYs[] = {topHintButtonY + 5, topHintButtonY + buttonHeight + 5};
+#endif
 
     if (topBtn != nullptr && topBtn[0] != '\0') {
-      renderer.fillRoundedRect(x, topHintButtonY, buttonWidth, buttonHeight, cornerRadius, Color::White);
-      renderer.drawRoundedRect(x, topHintButtonY, buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false,
-                               true);
+      renderer.fillRoundedRect(x, boxYs[0], buttonWidth, buttonHeight, cornerRadius, Color::White);
+      renderer.drawRoundedRect(x, boxYs[0], buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false, true);
     }
 
     if (bottomBtn != nullptr && bottomBtn[0] != '\0') {
-      renderer.fillRoundedRect(x, topHintButtonY + buttonHeight + 5, buttonWidth, buttonHeight, cornerRadius,
-                               Color::White);
-      renderer.drawRoundedRect(x, topHintButtonY + buttonHeight + 5, buttonWidth, buttonHeight, 1, cornerRadius, true,
-                               false, true, false, true);
+      renderer.fillRoundedRect(x, boxYs[1], buttonWidth, buttonHeight, cornerRadius, Color::White);
+      renderer.drawRoundedRect(x, boxYs[1], buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false, true);
     }
 
     for (int i = 0; i < 2; i++) {
       if (labels[i] != nullptr && labels[i][0] != '\0') {
-        const int y = topHintButtonY + (i * buttonHeight) + 5;
+        const int y = textYs[i];
         const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, labels[i]);
         const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
         const int textX = x + (buttonWidth - textHeight) / 2;  // center the rotated text in the box width
@@ -523,13 +586,18 @@ void LyraTheme::drawPowerButtonHint(GfxRenderer& renderer, const char* label) co
   const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, label);
   const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
 
-  if (gpio.deviceIsX3()) {
+  if (gpio.powerKeyOnTopEdge()) {
     // X3's Power button is on the top edge: a horizontal box there with a normal (right-side-up)
     // label. Same physical spot as the inverted version, but drawn normally so the text isn't
     // flipped (mirrored coordinates land it on the same top-edge corner).
+    // EEGO A4: also on the top edge, left-aligned at x=380 rather than in the corner.
     const int boxW = textWidth + 16;
     const int boxH = 40;  // match the 40px thickness of the other hint boxes
+#if FREEINK_DEVICE_EEGO_A4
+    const int bx = std::min(380, screenWidth - 4 - boxW);  // left edge at x=380, kept on screen
+#else
     const int bx = screenWidth - 4 - boxW;
+#endif
     const int by = 4;
     // Top-edge tab: square top corners (flush to the bezel), rounded bottom corners (into the screen).
     renderer.drawRoundedRect(bx, by, boxW, boxH, 1, cornerRadius, false, false, true, true, true);

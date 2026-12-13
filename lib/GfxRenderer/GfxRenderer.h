@@ -164,7 +164,10 @@ class GfxRenderer {
 
   static constexpr int VIEWABLE_MARGIN_TOP = 9;
   static constexpr int VIEWABLE_MARGIN_RIGHT = 3;
-  static constexpr int VIEWABLE_MARGIN_BOTTOM = 3;
+  static constexpr int VIEWABLE_MARGIN_BOTTOM = 3;  // classic value; boards with a deeper bezel report more below
+  // The portrait bottom inset for this board (VIEWABLE_MARGIN_BOTTOM unless
+  // the bezel hides more of the bottom edge, as on the EEGO A4).
+  int getViewableMarginBottom() const;
   static constexpr int VIEWABLE_MARGIN_LEFT = 3;
 
   // Setup
@@ -259,6 +262,11 @@ class GfxRenderer {
   void invertScreen() const;
   void clearScreen(uint8_t color = 0xFF) const;
   void getOrientedViewableTRBL(int* outTop, int* outRight, int* outBottom, int* outLeft) const;
+  // How far from the left/right screen edges chrome on the top line and on the
+  // bottom line must stay to clear the panel's rounded corners (0 on flat
+  // panels). Landscape puts one corner of each kind on both lines, so both get
+  // the larger clearance.
+  void getOrientedCornerClearance(int* outTop, int* outBottom) const;
 
   // Tiled grayscale strip target. While active, drawPixel() and clearScreen()
   // operate on `scratch` (panelWidthBytes * stripRows bytes, holding physical

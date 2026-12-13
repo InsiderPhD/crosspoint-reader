@@ -27,7 +27,10 @@ Rect EpubReaderChapterSelectionActivity::listAreaRect() const {
   const bool isPortraitInverted = renderer.getOrientation() == GfxRenderer::Orientation::PortraitInverted;
   const int hintGutterHeight = isPortraitInverted ? 50 : 0;
   const int startY = 60 + hintGutterHeight;
-  return Rect{0, startY, renderer.getScreenWidth(), renderer.getScreenHeight() - startY - ROW_H};
+  // Whichever is taller: the classic one-row hint strip, or what this board's
+  // hints really occupy (the touch action bar is taller than a row).
+  const int bottomReserve = std::max(ROW_H, UITheme::getHintReserve(renderer, 30, 50).bottom);
+  return Rect{0, startY, renderer.getScreenWidth(), renderer.getScreenHeight() - startY - bottomReserve};
 }
 
 int EpubReaderChapterSelectionActivity::getPageItems() const {
@@ -80,18 +83,20 @@ void EpubReaderChapterSelectionActivity::loop() {
   // tapped item is the current page start plus the row.
   if (CrossPointSettings::FULL_TOUCH_UI) {
     int lx, ly;
-    if (mappedInput.wasTapPoint(lx, ly)) {
+    const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+    if (contact != TouchListNav::Contact::None) {
       const int top = listTopY();
       const int row = (ly - top) / ROW_H;
       if (ly >= top && row >= 0 && row < pageItems) {
         const int pageStartIndex = selectorIndex / pageItems * pageItems;
         const int itemIndex = pageStartIndex + row;
         if (itemIndex < totalItems) {
-          const bool activate = TouchListNav::tapActivates(itemIndex, selectorIndex);
+          const bool activate = TouchListNav::tapActivates(mappedInput, contact, itemIndex, selectorIndex);
+          const bool moved = itemIndex != selectorIndex;
           selectorIndex = itemIndex;
           if (activate) {
             activateSelectedChapter();
-          } else {
+          } else if (moved) {
             requestUpdate();
           }
           return;
@@ -171,7 +176,7 @@ void EpubReaderChapterSelectionActivity::render(RenderLock&&) {
   for (int i = 0; i < pageItems; i++) {
     int itemIndex = pageStartIndex + i;
     if (itemIndex >= totalItems) break;
-    const int displayY = listTop + 2 + i * ROW_H;
+    const int displayY = listTop + (ROW_H - renderer.getLineHeight(UI_10_FONT_ID)) / 2 + i * ROW_H;
     const bool isSelected = (itemIndex == selectorIndex);
 
     auto item = epub->getTocItem(itemIndex);

@@ -39,14 +39,52 @@ bool g_hooksInstalled = false;
 // to the heap when the arena is full, so the floor is safety, not a cap.
 constexpr size_t FB_MIN_ALLOC = 128;
 
+// --- Caller scratch (TlsFramebufferBorrow::acquireScratch) ---
+//
+// An arena allocation this large can only be wolfSSL's input record buffer
+// grown for a full-size TLS record (16384 bytes of plaintext plus framing).
+// The patched ShrinkInputBuffer keeps it until the connection is freed, so
+// while one is live the session needs no further large block.
+constexpr size_t FULL_RECORD_BYTES = 16384;
+// What that buffer needs, contiguous, when it has NOT been grown yet (the
+// peer may still switch from small records to full ones mid-stream). Same
+// figure as SecureClient's kFullRecordCapacity.
+constexpr size_t FULL_RECORD_RESERVE = 16384 + 256 + 64;
+// Left free beside the scratch for the session's small allocations.
+constexpr size_t SCRATCH_MARGIN = 2048;
+// Scratch sizes are whole SD sectors.
+constexpr size_t SCRATCH_GRANULE = 512;
+
+void* g_fullRecordBlock = nullptr;  // the live full-size record buffer, if any
+uint8_t* g_scratch = nullptr;       // the one caller scratch block, if lent
+TlsFramebufferBorrow::ScratchReclaim g_scratchReclaim = nullptr;
+void* g_scratchCtx = nullptr;
+TaskHandle_t g_scratchOwner = nullptr;
+
 bool inArena(const void* p) {
   return p != nullptr && g_fbStart != nullptr && static_cast<const uint8_t*>(p) >= g_fbStart &&
          static_cast<const uint8_t*>(p) < g_fbEnd;
 }
 
+// The arena could not fit a TLS allocation: ask the scratch's owner for its
+// block back. One shot — the callback is dropped before it runs. Only on the
+// owner's own task: the callback writes to the owner's file, which another
+// task must not do behind its back. Returns whether the block came back.
+bool surrenderScratch() {
+  if (g_scratch == nullptr || g_scratchReclaim == nullptr) return false;
+  if (xTaskGetCurrentTaskHandle() != g_scratchOwner) return false;
+  const auto reclaim = g_scratchReclaim;
+  g_scratchReclaim = nullptr;
+  reclaim(g_scratchCtx);
+  return g_scratch == nullptr;
+}
+
 void* tlsMalloc(size_t size) {
   if (g_fbHeap != nullptr && size >= FB_MIN_ALLOC) {
-    if (void* p = multi_heap_malloc(g_fbHeap, size)) {
+    void* p = multi_heap_malloc(g_fbHeap, size);
+    if (p == nullptr && surrenderScratch()) p = multi_heap_malloc(g_fbHeap, size);
+    if (p != nullptr) {
+      if (size >= FULL_RECORD_BYTES) g_fullRecordBlock = p;
       return p;
     }
     // Arena couldn't fit it — fall through to the normal heap rather than fail.
@@ -56,6 +94,7 @@ void* tlsMalloc(size_t size) {
 
 void tlsFree(void* p) {
   if (inArena(p)) {
+    if (p == g_fullRecordBlock) g_fullRecordBlock = nullptr;
     multi_heap_free(g_fbHeap, p);
     return;
   }
@@ -64,7 +103,13 @@ void tlsFree(void* p) {
 
 void* tlsRealloc(void* p, size_t size) {
   if (inArena(p)) {
-    if (void* grown = multi_heap_realloc(g_fbHeap, p, size)) {
+    void* grown = multi_heap_realloc(g_fbHeap, p, size);
+    if (grown == nullptr && size > 0 && surrenderScratch()) grown = multi_heap_realloc(g_fbHeap, p, size);
+    if (grown != nullptr || size == 0) {
+      // Moved, resized in place, or freed (size 0): p is no longer the block
+      // it was either way.
+      if (p == g_fullRecordBlock) g_fullRecordBlock = nullptr;
+      if (grown != nullptr && size >= FULL_RECORD_BYTES) g_fullRecordBlock = grown;
       return grown;
     }
     // Arena full — migrate the block to the normal heap.
@@ -72,6 +117,7 @@ void* tlsRealloc(void* p, size_t size) {
     void* moved = malloc(size);
     if (moved != nullptr) {
       memcpy(moved, p, oldSize < size ? oldSize : size);
+      if (p == g_fullRecordBlock) g_fullRecordBlock = nullptr;
       multi_heap_free(g_fbHeap, p);
     }
     return moved;
@@ -190,6 +236,16 @@ TlsFramebufferBorrow::~TlsFramebufferBorrow() {
 #endif
 #if CROSSPOINT_FB_SCRATCH_BORROW
   if (installed_) {
+    if (g_scratch != nullptr) {
+      // The owner should have released it before the borrow ended; its block
+      // is about to become pixels. Forget it so a late release is a no-op.
+      LOG_ERR("BFB", "arena scratch still held at the end of the borrow");
+    }
+    g_scratch = nullptr;
+    g_scratchReclaim = nullptr;
+    g_scratchCtx = nullptr;
+    g_scratchOwner = nullptr;
+    g_fullRecordBlock = nullptr;
     g_fbHeap = nullptr;
     g_fbStart = nullptr;
     g_fbEnd = nullptr;
@@ -201,4 +257,64 @@ TlsFramebufferBorrow::~TlsFramebufferBorrow() {
   // With the borrow compiled out (PSRAM boards) installed_ was never set, the
   // framebuffer still holds the caller's status frame, and only the connection
   // close above applies.
+}
+
+uint8_t* TlsFramebufferBorrow::acquireScratch(const size_t minBytes, const size_t maxBytes, size_t& outBytes,
+                                              const ScratchReclaim reclaim, void* ctx) {
+  outBytes = 0;
+#if CROSSPOINT_FB_SCRATCH_BORROW
+  if (g_fbHeap == nullptr || g_scratch != nullptr || reclaim == nullptr) return nullptr;
+
+  // Until the session's record buffer has reached full size it may still have
+  // to: hold that much aside while the scratch is sized, so a contiguous run
+  // for it is still free afterwards. Freed again below; nothing is written to
+  // it. No room for the reserve means no room to lend.
+  void* reserve = nullptr;
+  if (g_fullRecordBlock == nullptr) {
+    reserve = multi_heap_malloc(g_fbHeap, FULL_RECORD_RESERVE);
+    if (reserve == nullptr) return nullptr;
+  }
+
+  multi_heap_info_t info{};
+  multi_heap_get_info(g_fbHeap, &info);
+  size_t want = info.largest_free_block > SCRATCH_MARGIN ? info.largest_free_block - SCRATCH_MARGIN : 0;
+  if (want > maxBytes) want = maxBytes;
+  want -= want % SCRATCH_GRANULE;
+  void* block = (want > 0 && want >= minBytes) ? multi_heap_malloc(g_fbHeap, want) : nullptr;
+  if (reserve != nullptr) multi_heap_free(g_fbHeap, reserve);
+  if (block == nullptr) {
+    LOG_DBG("BFB", "no arena scratch: largest free block %u", (unsigned)info.largest_free_block);
+    return nullptr;
+  }
+
+  g_scratch = static_cast<uint8_t*>(block);
+  g_scratchReclaim = reclaim;
+  g_scratchCtx = ctx;
+  g_scratchOwner = xTaskGetCurrentTaskHandle();
+  outBytes = want;
+  LOG_DBG("BFB", "arena scratch lent: %u bytes (record buffer %s)", (unsigned)want,
+          reserve != nullptr ? "reserved" : "already full size");
+  return g_scratch;
+#else
+  (void)minBytes;
+  (void)maxBytes;
+  (void)reclaim;
+  (void)ctx;
+  return nullptr;
+#endif
+}
+
+void TlsFramebufferBorrow::releaseScratch(uint8_t* block) {
+#if CROSSPOINT_FB_SCRATCH_BORROW
+  // Not the live scratch (never lent, already released, or its borrow ended):
+  // nothing to free.
+  if (block == nullptr || block != g_scratch) return;
+  multi_heap_free(g_fbHeap, block);
+  g_scratch = nullptr;
+  g_scratchReclaim = nullptr;
+  g_scratchCtx = nullptr;
+  g_scratchOwner = nullptr;
+#else
+  (void)block;
+#endif
 }

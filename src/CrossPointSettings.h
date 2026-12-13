@@ -441,6 +441,12 @@ class CrossPointSettings {
     // Opens the pictures on the page full screen, with zoom and pan (EpubImageViewerActivity).
     // The button boards' way in; touch boards can also tap the picture. EPUB only.
     READER_ACTION_VIEW_IMAGES = 32,
+    // Straight-from-the-page shortcuts to reader menu rows, so a button,
+    // tap zone or swipe can skip the menu. EPUB only; no-ops in XTC.
+    READER_ACTION_BOOKMARK_LIST = 33,
+    READER_ACTION_CLIPPING_LIST = 34,
+    READER_ACTION_GO_TO_PERCENT = 35,
+    READER_ACTION_FONT_LAYOUT = 36,
     READER_ACTION_COUNT
   };
 
@@ -582,9 +588,9 @@ class CrossPointSettings {
   // centred, chapter page count and book percentage on the right.
   uint8_t statusBarBatteryPos = SB_POS_LEFT;
   uint8_t statusBarBookTitlePos = SB_POS_HIDE;
-  uint8_t statusBarChapterTitlePos = SB_POS_MIDDLE;
+  uint8_t statusBarChapterTitlePos = SB_POS_HIDE;
   uint8_t statusBarBookPercentPos = SB_POS_RIGHT;
-  uint8_t statusBarChapterPagePos = SB_POS_RIGHT;
+  uint8_t statusBarChapterPagePos = SB_POS_HIDE;
   uint8_t statusBarBookTimeLeftPos = SB_POS_HIDE;
   uint8_t statusBarChapterTimeLeftPos = SB_POS_HIDE;
   uint8_t statusBarClockPos = SB_POS_HIDE;
@@ -643,6 +649,15 @@ class CrossPointSettings {
 
   // Every reader-menu row visible, including bits no row has claimed yet.
   static constexpr uint32_t READER_MENU_VISIBLE_ALL = 0xFFFFFFFFu;
+  // Fresh-install default: every row except Footnotes (1), Button Hints (3),
+  // Frontlight Brightness (5), Frontlight Warmth (6), Show Page QR (19), Nearby
+  // Position Sync (20), Book Settings (26) and Go to Page (27). Bit numbers are
+  // ReaderMenuVisibility::kRows' (static_assert there). Unclaimed bits stay set
+  // so a row added later still shows without a migration. Upgraded files keep
+  // whatever mask they carry; Show All still sets READER_MENU_VISIBLE_ALL.
+  static constexpr uint32_t READER_MENU_VISIBLE_DEFAULT =
+      READER_MENU_VISIBLE_ALL &
+      ~((1u << 1) | (1u << 3) | (1u << 5) | (1u << 6) | (1u << 19) | (1u << 20) | (1u << 26) | (1u << 27));
   // Info lines under the reader menu's title and chapter (readerMenuInfo bits).
   enum READER_MENU_INFO : uint8_t {
     READER_MENU_INFO_PROGRESS = 1u << 0,   // chapter pages and book %
@@ -819,7 +834,7 @@ class CrossPointSettings {
   // Sunlight fading compensation
   uint8_t fadingFix = 0;
   // Use book's embedded CSS styles for EPUB rendering (1 = enabled, 0 = disabled)
-  uint8_t embeddedStyle = 1;
+  uint8_t embeddedStyle = 0;
   // Show hidden files/directories (starting with '.') in the file browser (0 = hidden, 1 = show)
   uint8_t showHiddenFiles = 0;
   // Move a book to /Read or /Completed when a reading session finishes it (FINISHED_BOOK_FOLDER)
@@ -916,7 +931,7 @@ class CrossPointSettings {
   // owned by ReaderMenuVisibility::kRows and are PERSISTED -- never renumber
   // them. Defaulting every bit (not just the assigned ones) means a row added in
   // a later firmware shows up without a migration.
-  uint32_t readerMenuVisible = READER_MENU_VISIBLE_ALL;
+  uint32_t readerMenuVisible = READER_MENU_VISIBLE_DEFAULT;
   // Which info lines the reader menu shows (READER_MENU_INFO bits). Managed by
   // ReaderMenuSettingsActivity alongside the row visibility.
   uint8_t readerMenuInfo = READER_MENU_INFO_DEFAULT;
@@ -985,7 +1000,7 @@ class CrossPointSettings {
   // out of a book (its Home row) and to everything else.
   static constexpr uint8_t DEFAULT_READER_SHORT_PRESS_POWER = READER_ACTION_OPEN_MENU;
 #else
-  static constexpr uint8_t DEFAULT_READER_SHORT_PRESS_POWER = READER_ACTION_PAGE_FORWARD;
+  static constexpr uint8_t DEFAULT_READER_SHORT_PRESS_POWER = READER_ACTION_SYNC;
 #endif
   uint8_t readerShortPressPower = DEFAULT_READER_SHORT_PRESS_POWER;
   // X4 Pro touch: screen tap zones (thirds of the screen) and the capacitive
@@ -1005,15 +1020,54 @@ class CrossPointSettings {
   uint8_t readerHoldMiddle = READER_ACTION_CREATE_CLIPPING;
   uint8_t readerHoldRight = READER_ACTION_CREATE_CLIPPING;
   // READER_HOLD_MODE: whether the three slots above apply at all.
-  uint8_t readerHoldMode = READER_HOLD_SHORTCUT;
+  uint8_t readerHoldMode = READER_HOLD_LOOKUP_HIGHLIGHT;
   // Which axis the tap/hold zones above are cut along (TAP_ZONE_LAYOUT).
   uint8_t readerTapZoneLayout = TAP_ZONES_SIDES;
-  uint8_t readerShortPressHome = READER_ACTION_GO_HOME;
+  uint8_t readerShortPressHome = READER_ACTION_BOOKMARK;
   uint8_t readerLongPressHome = READER_ACTION_OPEN_MENU;
   // A second home-key tap within MappedInputManager::HOME_DOUBLE_TAP_MS. While
   // this is anything but None the reader holds a single tap back for that
   // window, so None also makes the single tap fire without the wait.
   uint8_t readerDoubleTapHome = READER_ACTION_OPEN_MENU;
+
+  // ── Touch swipes (X4 Pro / Picco) ────────────────────────────────────────
+  // Optional bindings that take a swipe away from its usual meaning. NONE
+  // means "not separately assigned": the swipe keeps doing what it always did
+  // (horizontal = the Swipe Right / Back slot, vertical = the side keys' twin).
+  // An edge swipe is a swipe that STARTS in the band along that edge and moves
+  // away from it; when its slot is NONE it falls through to the plain
+  // directional slot, then to the usual meaning. Resolved in
+  // MappedInputManager::processTouchInput, dispatched by the EPUB/XTC readers.
+  //
+  // The indices are PERSISTED (settings.json keys) -- never renumber them.
+  enum READER_SWIPE : uint8_t {
+    READER_SWIPE_LEFT = 0,
+    READER_SWIPE_RIGHT = 1,
+    READER_SWIPE_UP = 2,
+    READER_SWIPE_DOWN = 3,
+    READER_SWIPE_EDGE_LEFT = 4,    // from the left edge, moving right
+    READER_SWIPE_EDGE_RIGHT = 5,   // from the right edge, moving left
+    READER_SWIPE_EDGE_TOP = 6,     // from the top edge, moving down
+    READER_SWIPE_EDGE_BOTTOM = 7,  // from the bottom edge, moving up
+    READER_SWIPE_COUNT
+  };
+  // Default: only the top-edge pull is bound, to the control center (the
+  // light panel), which then drops down from the top.
+  static constexpr uint8_t defaultReaderSwipeAction(const uint8_t swipe) {
+    return swipe == READER_SWIPE_EDGE_TOP ? READER_ACTION_LIGHT_PANEL : READER_ACTION_NONE;
+  }
+  uint8_t readerSwipeAction[READER_SWIPE_COUNT] = {
+      READER_ACTION_NONE, READER_ACTION_NONE, READER_ACTION_NONE,        READER_ACTION_NONE,
+      READER_ACTION_NONE, READER_ACTION_NONE, READER_ACTION_LIGHT_PANEL, READER_ACTION_NONE};
+  // The action a swipe slot runs on THIS board: NONE for an empty slot and for
+  // an action the board has no hardware for, so an unusable binding (the
+  // default top-edge panel on a board without a light) never swallows the
+  // swipe's usual meaning.
+  uint8_t effectiveReaderSwipeAction(const uint8_t swipe) const {
+    if (swipe >= READER_SWIPE_COUNT) return READER_ACTION_NONE;
+    const uint8_t action = readerSwipeAction[swipe];
+    return isUnavailableReaderAction(action) ? static_cast<uint8_t>(READER_ACTION_NONE) : action;
+  }
 
   // ── Custom combos (chords) ───────────────────────────────────────────────
   // Two or more inputs held together, bound to one reader action. Each slot is

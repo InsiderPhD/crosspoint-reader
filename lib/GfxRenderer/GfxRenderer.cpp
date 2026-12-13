@@ -2626,31 +2626,53 @@ void GfxRenderer::finishGray16Cleanup() const { display.finishGray16Cleanup(); }
 
 bool GfxRenderer::prewarmPowerOn() const { return display.prewarmPowerOn(); }
 
+int GfxRenderer::getViewableMarginBottom() const { return display.getBottomBezelInset(); }
+
 void GfxRenderer::getOrientedViewableTRBL(int* outTop, int* outRight, int* outBottom, int* outLeft) const {
+  const int marginBottom = getViewableMarginBottom();
   switch (orientation) {
     case Portrait:
       *outTop = VIEWABLE_MARGIN_TOP;
       *outRight = VIEWABLE_MARGIN_RIGHT;
-      *outBottom = VIEWABLE_MARGIN_BOTTOM;
+      *outBottom = marginBottom;
       *outLeft = VIEWABLE_MARGIN_LEFT;
       break;
     case LandscapeClockwise:
       *outTop = VIEWABLE_MARGIN_LEFT;
       *outRight = VIEWABLE_MARGIN_TOP;
       *outBottom = VIEWABLE_MARGIN_RIGHT;
-      *outLeft = VIEWABLE_MARGIN_BOTTOM;
+      *outLeft = marginBottom;
       break;
     case PortraitInverted:
-      *outTop = VIEWABLE_MARGIN_BOTTOM;
+      *outTop = marginBottom;
       *outRight = VIEWABLE_MARGIN_LEFT;
       *outBottom = VIEWABLE_MARGIN_TOP;
       *outLeft = VIEWABLE_MARGIN_RIGHT;
       break;
     case LandscapeCounterClockwise:
       *outTop = VIEWABLE_MARGIN_RIGHT;
-      *outRight = VIEWABLE_MARGIN_BOTTOM;
+      *outRight = marginBottom;
       *outBottom = VIEWABLE_MARGIN_LEFT;
       *outLeft = VIEWABLE_MARGIN_TOP;
+      break;
+  }
+}
+
+void GfxRenderer::getOrientedCornerClearance(int* outTop, int* outBottom) const {
+  const int top = display.getCornerClearanceTop();
+  const int bottom = display.getCornerClearanceBottom();
+  switch (orientation) {
+    case Portrait:
+      *outTop = top;
+      *outBottom = bottom;
+      break;
+    case PortraitInverted:
+      *outTop = bottom;
+      *outBottom = top;
+      break;
+    case LandscapeClockwise:
+    case LandscapeCounterClockwise:
+      *outTop = *outBottom = std::max(top, bottom);
       break;
   }
 }

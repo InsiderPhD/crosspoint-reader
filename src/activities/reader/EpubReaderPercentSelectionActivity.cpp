@@ -30,6 +30,7 @@ constexpr int kKnobOverhang = 4;
 
 void EpubReaderPercentSelectionActivity::onEnter() {
   Activity::onEnter();
+  heldGuard.arm(mappedInput);
   // Set up rendering task and mark first frame dirty.
   requestUpdate();
 }
@@ -48,6 +49,7 @@ void EpubReaderPercentSelectionActivity::adjustPercent(const int delta) {
 }
 
 void EpubReaderPercentSelectionActivity::loop() {
+  if (heldGuard.consume(mappedInput)) return;
   // Back cancels, confirm selects, arrows adjust the percent.
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     ActivityResult result;

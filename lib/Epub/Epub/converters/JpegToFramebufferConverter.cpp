@@ -158,6 +158,12 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
   int dstXStart = (int)((int64_t)blockX * fineScaleFPX >> FP_SHIFT);
   int dstXEnd = (srcXEnd >= ctx->scaledSrcWidth) ? ctx->dstWidth : (int)((int64_t)srcXEnd * fineScaleFPX >> FP_SHIFT);
 
+  // Blocks arrive in raster order, so once one starts below the screen nothing after it is
+  // visible either: stop the decode (returning 0 ends JPEGDEC's MCU loop without an error).
+  // A zoomed picture viewer decode is mostly off-screen, so this skips the entropy decode and
+  // IDCT of every MCU row under the view. Not while caching: the .pxc needs every row.
+  if (!caching && dstYStart >= ctx->screenHeight - cfgY) return 0;
+
   // Pre-clamp destination ranges to screen bounds (eliminates per-pixel screen checks)
   int clampYMax = ctx->dstHeight;
   if (ctx->screenHeight - cfgY < clampYMax) clampYMax = ctx->screenHeight - cfgY;

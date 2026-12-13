@@ -8,8 +8,9 @@
 // Full Touch (X4 Pro) tap dispatch for the standard drawList screens.
 // Two-tap model: a tap on an unselected row only moves the cursor there; a
 // second tap on the now-selected row activates it. With Yolo Selection on
-// (SETTINGS.yoloSelection) the first tap on any row activates it. Usage in an
-// activity's loop(), before the Confirm handling:
+// (SETTINGS.yoloSelection) the first stationary tap on any row activates it,
+// and a finger resting on a row highlights it before the lift (see Contact).
+// Usage in an activity's loop(), before the Confirm handling:
 //
 //   int tappedIndex;
 //   switch (TouchListNav::tapRow(mappedInput, listRect(), itemCount, selectedIndex,
@@ -34,33 +35,71 @@ namespace TouchListNav {
 
 enum class TapResult { None, SelectionMoved, Activated };
 
+// Which contact a Full Touch surface hit-tests this frame.
+//   Tap   -- a completed tap (wasTapPoint), on lift.
+//   Press -- Yolo Selection only: the finger has rested on the surface for
+//            MappedInputManager::PRESS_FEEDBACK_MS. Never activates; the
+//            surface moves its cursor to the pressed item and repaints, which
+//            is the pressed-state feedback. The lift then reports Tap on the
+//            same item, which is now the selected one.
+enum class Contact { None, Press, Tap };
+
 #if FREEINK_CAP_TOUCH
-// The single two-tap vs one-tap decision for every Full Touch surface, including
-// the hand-rolled hit-tests (popups, Home tiles, Library grid, chapter lists).
-// With Yolo Selection on, any hit activates; otherwise only a tap on the item
-// that is already selected does. Call sites that activate must still move their
-// cursor to tappedIndex first, since the activation acts on the selection.
-inline bool tapActivates(const int tappedIndex, const int selectedIndex) {
-  return SETTINGS.yoloSelection || tappedIndex == selectedIndex;
+
+inline Contact touchContact(const MappedInputManager& mappedInput, int& lx, int& ly) {
+  if (mappedInput.wasTapPoint(lx, ly)) {
+    return Contact::Tap;
+  }
+  if (SETTINGS.yoloSelection && mappedInput.wasPressFeedbackPoint(lx, ly)) {
+    return Contact::Press;
+  }
+  return Contact::None;
 }
 
-// A tap on dead space (header, gaps, below the last row) returns None and is
-// dropped — gestures still work there.
+// The single two-tap vs one-tap decision for every Full Touch surface, including
+// the hand-rolled hit-tests (popups, Home tiles, Library grid, chapter lists).
+// Default: only a tap on the item that is already selected activates.
+// Yolo Selection: any tap activates, but only a stationary one -- a tap that
+// rolled past the tight slop (still a tap, short of a swipe) is most often an
+// aborted scroll, and acting on it opens the wrong thing; it is treated as a
+// first tap instead and only moves the cursor. A Press never activates.
+// Call sites that activate must still move their cursor to tappedIndex first,
+// since the activation acts on the selection, and should repaint only when the
+// cursor actually moved (a Press usually already put it there).
+inline bool tapActivates(const MappedInputManager& mappedInput, const Contact contact, const int tappedIndex,
+                         const int selectedIndex) {
+  if (contact != Contact::Tap) {
+    return false;
+  }
+  if (SETTINGS.yoloSelection) {
+    return mappedInput.wasStationaryTap();
+  }
+  return tappedIndex == selectedIndex;
+}
+
+// A contact on dead space (header, gaps, below the last row) returns None and
+// is dropped — gestures still work there. A Press, or a rolled Yolo tap, on a
+// row returns SelectionMoved (None when the cursor is already on it, so the
+// screen is not repainted for nothing).
 inline TapResult tapRow(const MappedInputManager& mappedInput, const Rect& rect, int itemCount, int selectedIndex,
-                        bool hasSubtitle, int& outIndex) {
+                        bool hasSubtitle, int& outIndex, bool largeText = false) {
   if (!CrossPointSettings::FULL_TOUCH_UI) {
     return TapResult::None;
   }
   int lx, ly;
-  if (!mappedInput.wasTapPoint(lx, ly)) {
+  const Contact contact = touchContact(mappedInput, lx, ly);
+  if (contact == Contact::None) {
     return TapResult::None;
   }
-  const int index = GUI.hitTestList(rect, itemCount, selectedIndex, hasSubtitle, lx, ly);
+  const int index = GUI.hitTestList(rect, itemCount, selectedIndex, hasSubtitle, lx, ly, largeText);
   if (index < 0) {
     return TapResult::None;
   }
   outIndex = index;
-  return tapActivates(index, selectedIndex) ? TapResult::Activated : TapResult::SelectionMoved;
+  if (tapActivates(mappedInput, contact, index, selectedIndex)) {
+    return TapResult::Activated;
+  }
+  return index == selectedIndex ? TapResult::None : TapResult::SelectionMoved;
 }
 
 // Full Touch page paging for any list that actually paginates: a vertical swipe
@@ -140,8 +179,14 @@ inline bool tabSwipeNext(const MappedInputManager& mappedInput) {
 }
 #else
 // Non-touch boards: compiles to a constant so call sites need no #if fence.
-inline bool tapActivates(const int tappedIndex, const int selectedIndex) { return tappedIndex == selectedIndex; }
-inline TapResult tapRow(const MappedInputManager&, const Rect&, int, int, bool, int&) { return TapResult::None; }
+inline Contact touchContact(const MappedInputManager&, int&, int&) { return Contact::None; }
+inline bool tapActivates(const MappedInputManager&, const Contact contact, const int tappedIndex,
+                         const int selectedIndex) {
+  return contact == Contact::Tap && tappedIndex == selectedIndex;
+}
+inline TapResult tapRow(const MappedInputManager&, const Rect&, int, int, bool, int&, bool = false) {
+  return TapResult::None;
+}
 inline bool pageSwipe(const MappedInputManager&, int, int, int&) { return false; }
 inline int pageSwipeDelta(const MappedInputManager&) { return 0; }
 inline bool tabSwipeNext(const MappedInputManager&) { return false; }

@@ -30,8 +30,10 @@ class ReaderControlsActivity final : public Activity {
   // Row 23 is Custom Combos on every board: not an action slot of its own, it
   // opens the chord list. Row 24 is the X4 Pro home key's double tap.
   // Row 25 is the X4 Pro's Hold Action mode (CrossPointSettings::READER_HOLD_MODE),
-  // which decides whether rows 19-21 are listed at all.
-  static constexpr uint8_t kTotalRows = 27;
+  // which decides whether rows 19-21 are listed at all. Row 26 is the Picco's
+  // slide switch. Rows 27-34 are the touch boards' swipe bindings
+  // (CrossPointSettings::readerSwipeAction, row 27 + READER_SWIPE index).
+  static constexpr uint8_t kTotalRows = 35;
 
   // The rows currently listed, as row ids in display order. A member rather
   // than the constant table it is built from because the X4 Pro hides the three
@@ -63,6 +65,7 @@ class ReaderControlsActivity final : public Activity {
   // (Power long press, Home hold). Single source for both reading a row's
   // current action and writing the picked one.
   uint8_t* fieldForRow(uint8_t row) const;
-  // Returns the current action for a row.
+  // Returns the current action for a row: its field, except that the Full Touch
+  // Swipe Right row shows the Back slot while its own is empty.
   CrossPointSettings::READER_ACTION getActionForRow(uint8_t row) const;
 };

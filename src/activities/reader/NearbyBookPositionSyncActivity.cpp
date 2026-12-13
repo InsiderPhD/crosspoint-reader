@@ -303,6 +303,8 @@ void NearbyBookPositionSyncActivity::onEnter() {
   const char* board = "Picco";
 #elif FREEINK_DEVICE_X4CLASSIC
   const char* board = "X4C";
+#elif FREEINK_DEVICE_EEGO_A4
+  const char* board = "EEGO A4";
 #else
   const char* board = gpio.deviceIsX3() ? "X3" : "X4";
 #endif

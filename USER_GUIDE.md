@@ -142,7 +142,7 @@ Once a book is open, the buttons change to reading functions.
 | **Previous Page** | **Left** *or* side **Up**        |
 | **Next Page**     | **Right** *or* side **Down**     |
 
-If **Short Power Button** is set to **Page Turn**, a short Power press also turns the page.
+A short Power press syncs your reading position by default. Set **Short Power Button** to **Page Turn** in **Reader Controls** and it turns the page instead.
 
 ### Chapter Navigation
 
@@ -168,8 +168,8 @@ Defaults:
 | **Tap left** | Previous page |
 | **Tap middle** | Open reader menu |
 | **Tap right** | Next page |
-| **Hold** (any third) | Save Clipping — hold on the passage you want |
-| **Home pad, tap** | Go Home |
+| **Hold** | Look Up & Highlight — tap a word to look it up, drag across words to clip (see **Hold Action** below) |
+| **Home pad, tap** | Add bookmark |
 | **Home pad, double tap** | Open reader menu |
 | **Home pad, hold** | Open reader menu *(fixed — see [Hardware Overview](#controls-on-the-x4-pro-experimental))* |
 
@@ -177,11 +177,11 @@ Defaults:
 
 | Hold Action | A hold does |
 | ----------- | ----------- |
-| **Shortcut** *(default)* | The **hold** action bound to that third of the screen. The three hold rows are only listed in this mode. |
+| **Shortcut** | The **hold** action bound to that third of the screen. The three hold rows are only listed in this mode. |
 | **Dictionary** | Looks up the word under your finger when you lift it. Keep the finger down and slide to another word to look up the whole phrase instead. |
 | **Highlight** | Starts a clipping at the word under your finger. Keep the finger down and slide to the last word, then lift, to save that passage; lift without sliding and the word stays marked, ready for a tap on the last word (see [Bookmarks & Clippings](#8-bookmarks--clippings)). |
 | **Select Text** | Selects the word under your finger; keep the finger down and slide to select more. When you lift, the selection stays with a handle at each end and a small toolbar: **Look Up** (shown only when a dictionary is chosen) and **Clip**. Drag either handle to change the selection, tap **Clip** to save it as a clipping (no dictionary needed) or **Look Up** to look it up. Hold another word to start again there; tap anywhere off the selection, or **Back**, to cancel. The selection stays on the visible page. |
-| **Look Up & Highlight** | A **tap** on a word looks it up straight away. **Touch a word and drag** to the last word you want, then lift, to save a clipping; no hold needed (holding a word and dragging works too, as in **Highlight**). Because a drag that starts on a word is a clipping, swipes only turn pages when they start on blank space, a margin or a picture. Taps there still do what that tap zone is set to, and so does every tap until a dictionary is chosen. The side keys turn pages as usual. |
+| **Look Up & Highlight** *(default)* | A **tap** on a word looks it up straight away. **Touch a word and drag** to the last word you want, then lift, to save a clipping; no hold needed (holding a word and dragging works too, as in **Highlight**). Because a drag that starts on a word is a clipping, swipes only turn pages when they start on blank space, a margin or a picture. Taps there still do what that tap zone is set to, and so does every tap until a dictionary is chosen. The side keys turn pages as usual. |
 
 In **Dictionary**, **Highlight**, **Select Text** and **Look Up & Highlight** a hold on a margin, a picture or the gap between paragraphs does nothing, and the per-zone hold actions are switched off (your choices are kept and come back when you return to **Shortcut**). Dictionary still needs a dictionary to be chosen first. XTC books have no selectable words, so a hold does nothing there in these modes.
 
@@ -426,11 +426,17 @@ Neither action touches `My Clippings.txt`, so copy it off the SD card whenever y
 
 Open from **Home → Statistics**. Tracks sessions across `.epub`, `.txt`, and `.xtc`. Metrics include **Reading Time, Pages Read, Books Finished, Sessions, Average Session, Reading Speed,** and **In Progress**. Books at **≥90%** count as finished.
 
-Statistics are organised into tabs — **Overview** (streaks, daily goal, totals, and a reading profile), **Books**, **Week**, **Month** (a calendar heat-map of reading time per day), **Rhythm**, **Sessions**, **Year**, and **Library**:
+Statistics opens on a list of sections — **Overview** (streaks, daily goal, totals, and a reading profile), **Books**, **Week**, **Month** (a calendar heat-map of reading time per day), **Rhythm**, **Sessions**, **Year** and **Library**. Open one with **Confirm**; **Back** returns to the list.
 
-The **Library** tab shows how many books you finished this month and this year, and your five most-read authors and tags by reading time (with the number of books behind each). Authors and tags come from the Library, so open the Library once after adding books; a book you have read but since deleted from the card is not listed there.
+**Month** and **Year** let you explore your history:
 
-The **Rhythm** tab shows the last 13 weeks as a dot per day (larger and darker for 1, 15 and 30+ minutes, with today ringed), the same weeks as weekly reading-time bars against their average, and how many days you read in each of the last 12 months.
+- **Month** has a cursor on one day; the header shows that day's date and reading time. **Left/Right** move a day, **Up/Down** a week, and holding a button keeps moving. Moving past the start or end of the month turns the calendar. **Confirm** lists the books you read that day.
+- **Year** shows one year's months as bars, with your total, days read and best month. **Left/Right** move between months (on into the next or previous year), **Up/Down** change the year, and the selected month's time and reading days are shown above the chart. **Confirm** opens that month's calendar; **Back** from there returns to Year.
+- The month or year is shown at the top between **‹ ›** arrows. On the X4 Pro, tap an arrow (or swipe up or down) for the next or previous month or year, and tap a day or a bar to select it, then again to open it.
+
+The **Library** section shows how many books you finished this month and this year, and your five most-read authors and tags by reading time (with the number of books behind each). Authors and tags come from the Library, so open the Library once after adding books; a book you have read but since deleted from the card is not listed there.
+
+The **Rhythm** section shows the last 13 weeks as a dot per day (larger and darker for 1, 15 and 30+ minutes, with today ringed), the same weeks as weekly reading-time bars against their average, and how many days you read in each of the last 12 months.
 
 
 <p>
@@ -438,7 +444,7 @@ The **Rhythm** tab shows the last 13 weeks as a dot per day (larger and darker f
 <img src="docs/images/user-guide/stats-month.png" alt="Statistics Month tab showing a calendar heat-map of daily reading time" width="300">
 </p>
 
-### Configuring statistics (Settings → Statistics tab)
+### Configuring statistics (Settings → Statistics)
 
 - **Daily Reading Goal** — 5 / 10 / 15 / 30 / 60 min.
 - **Minimum Session Length** — the shortest activity (1 / 3 / 5 min) that counts as a session.
@@ -660,7 +666,7 @@ Occasionally the toggle will refuse with a memory message. Bluetooth needs one l
 
 ## 12. Settings Reference
 
-Settings are organised into tabs, selected via the top ribbon: **Display**, **Reader**, **Statistics**, **System**, and **Developer** (only when Developer Mode is on). Most of these are also editable from the web settings page (File Transfer → Join Network).
+Settings opens on a list of sections: **Display**, **Sleep**, **Reader**, **Controls**, **Library**, **Network & Sync**, **Statistics**, **Date & Time**, **System**, and **Dev** (only when Developer Mode is on). Open a section to see its settings; Back returns to the list, and Back again leaves Settings. Most of these are also editable from the web settings page (File Transfer → Join Network).
 
 ### Display tab
 
@@ -684,7 +690,7 @@ Settings are organised into tabs, selected via the top ribbon: **Display**, **Re
 - **Line Spacing** — space between lines as a percentage of the font size: 0%, +10%, +20% (default), +30%, +45%, +60% or +75%. Same steps as CrossPoint, so the setting carries over when you swap firmware; the old Tight / Normal / Wide become +10% / +20% / +30%.
 - **Screen Margin** — 5–40 px in 5-px steps.
 - **Paragraph Alignment** — Justify / Left / Center / Right / Book's Style.
-- **Embedded Style** — use the EPUB's own HTML/CSS formatting. Supported: element, class and `#id` selectors and descendant / child chains of them (`div.note p`, `section > p`); headings and CSS `font-size` in other sizes of the reader font (built-in fonts, and SD-card `.cpfont` families with several sizes installed; on the X3/X4 only when memory allows, so with Bluetooth on headings keep the body size); `font-variant: small-caps`; `orphans` / `widows` (a page break never leaves fewer than two lines of a paragraph behind or carries fewer than two over, unless the book asks otherwise); borders and shading; fieldsets as outlined boxes.
+- **Embedded Style** *(off by default)* — use the EPUB's own HTML/CSS formatting. Supported: element, class and `#id` selectors and descendant / child chains of them (`div.note p`, `section > p`); headings and CSS `font-size` in other sizes of the reader font (built-in fonts, and SD-card `.cpfont` families with several sizes installed; on the X3/X4 only when memory allows, so with Bluetooth on headings keep the body size); `font-variant: small-caps`; `orphans` / `widows` (a page break never leaves fewer than two lines of a paragraph behind or carries fewer than two over, unless the book asks otherwise); borders and shading; fieldsets as outlined boxes.
 - **Hyphenation** — dictionary hyphenation at line breaks. Changing it re-lays out text, so cached pages regenerate.
 - **Orientation** — Portrait / Landscape CW / Inverted / Landscape CCW.
 - **Extra Paragraph Spacing** — space between paragraphs vs. first-line indent.
@@ -696,7 +702,7 @@ Settings are organised into tabs, selected via the top ribbon: **Display**, **Re
 - **Show Button Hints** — None / Short Press / Long Press / Front Only Short / Front Only Long.
 - **Clippings in Menu / Bookmarks in Menu / Bluetooth in Menu / Sync in Menu** — hide those groups from the reader menu if you drive them from buttons instead.
 - **Progress Autosync** — silent background progress push: Off / Every Chapter / Every 5% / On Exit. Needs the boot-time network check to have succeeded; the reader menu says so when it hasn't. A Bluetooth remote is torn down for the sync session and restored afterwards.
-- **Font & Layout Preview** *(action)* — live split-screen font/layout editor: the sample page at the top re-renders as you change each option below.
+- **Font & Layout Preview** *(action)* — live split-screen font/layout editor: the sample page at the top re-renders as you change each option below. On the X4 Pro the **Aa** tile in the Control Center opens it too, from a book or from Home, the file browser, the library and Settings.
 
   <img src="docs/images/user-guide/font-layout-preview.png" alt="Font and Layout preview with a live sample page above the list of font and spacing options" width="300">
 
@@ -717,10 +723,10 @@ There are three status bars, each customised on its own page: **Outside Reader**
 |---------|--------------------|-----------------|
 | **Battery** | Left | Hide |
 | **Bookmark** — a marker shown only on pages that carry a bookmark | Left | Hide |
-| **Chapter Title** | Center | Hide |
+| **Chapter Title** | Hide | Hide |
 | **Book Title** | Hide | Hide |
 | **Book Progress %** | Right | Hide |
-| **Chapter Page Count** | Right | Hide |
+| **Chapter Page Count** | Hide | Hide |
 | **Chapter Progress %** — how far through the chapter you are | Hide | Hide |
 | **Book Time Left** | Hide | Hide |
 | **Chapter Time Left** | Hide | Hide |
@@ -775,7 +781,7 @@ See **[Statistics](#9-statistics)** — Daily Reading Goal, Minimum Session Leng
 - **SD Firmware Update** *(action)* — flash a `firmware.bin` from the SD card.
 - **Language** *(action)* — set the UI language.
 - **Battery** *(action)* — the current level, plus a graph of battery level against time awake on battery since the last charge, with the awake time, days elapsed and reader pages turned in that period. The history is sampled each time the device goes to sleep, so it fills in over a few sleeps and costs no battery of its own; time spent plugged in is not counted.
-- **Release Notes** *(action)* — what is new in this release. The same screen appears once by itself the first time you reach Home after an update.
+- **Feature Guide** *(action)* — a short tour of what sets KatiePoint apart (BookFusion and Hardcover sync, reader button remapping, picture zoom and pan, statistics, sleep themes, the Bluetooth page turner) and how to use each. The same screen appears once by itself the first time you reach Home after installing, and again when an update changes the guide.
 - **About** *(action)* — device information: firmware version, board, chip, display, battery, free memory (and the largest free block), SD card size and free space, MAC address, uptime and the reason for the last restart. Press **Confirm** (or tap the first row) to save `support-info.txt` to the SD card root for a bug report. The file holds hardware facts, memory/SD/battery readings, a short list of numeric display settings and three lifetime reading totals (books finished, total reading time, number of sessions); it never contains WiFi names or passwords, account details, tokens, the MAC address, file names or book titles.
 - **Time to Sleep** — auto-sleep after 1 / 5 / 10 / 15 / 30 min of inactivity.
 - **Show Hidden Files** — show dotfiles in the browser.
@@ -788,7 +794,7 @@ The X4 Pro always runs Full Touch (it is not a setting). Every screen draws a ta
 - **Tap an unselected row** — moves the cursor there.
 - **Tap the selected row** — activates it. (Two taps to act, so a mis-tap never fires something destructive.)
 - **Swipe up / down** on a list that actually paginates — jumps a whole page, wrapping like the held side key.
-- **Swipe right** on a tabbed screen (Settings, Statistics) — next tab.
+- **Swipe right** on a tabbed screen (Statistics) — next tab.
 - **Swipe left** — Back. On tabbed screens, Back steps to the *previous tab* first and only closes the screen once you're on the first tab, so "keep swiping left" still gets you out.
 - **Taps on dead space** (headers, gaps, below the last row) do nothing, and gestures still work there.
 

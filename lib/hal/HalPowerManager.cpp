@@ -281,7 +281,11 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
   gpio_deep_sleep_hold_en();
   gpio_hold_en(GPIO_SPIWP);
 #endif
-  pinMode(InputManager::POWER_BUTTON_PIN, INPUT_PULLUP);
+  // The EEGO A4's power key is active-HIGH with a weak external pull-down
+  // (BoardConfig EEGO_A4 input profile): an internal pull-up leaves it mid-rail
+  // and phantom-pressed, and an ANY_LOW wake would fire the moment sleep starts.
+  const bool powerActiveHigh = BoardConfig::ACTIVE.input.powerActiveHigh;
+  pinMode(InputManager::POWER_BUTTON_PIN, powerActiveHigh ? INPUT_PULLDOWN : INPUT_PULLUP);
 
   // Arm the wakeup trigger *after* the button is released (effective on USB power).
   // The RISC-V parts (C3) expose a dedicated GPIO deep-sleep wakeup; the Xtensa S3
@@ -297,9 +301,15 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
   // then back to the sleep screen — invisible by morning. RTC_PERIPH is powered
   // down in sleep, so IDF latches this pull with the pad hold on sleep entry.
   const auto wakePin = static_cast<gpio_num_t>(InputManager::POWER_BUTTON_PIN);
-  rtc_gpio_pulldown_dis(wakePin);
-  rtc_gpio_pullup_en(wakePin);
-  esp_sleep_enable_ext1_wakeup(1ULL << InputManager::POWER_BUTTON_PIN, ESP_EXT1_WAKEUP_ANY_LOW);
+  if (powerActiveHigh) {
+    rtc_gpio_pullup_dis(wakePin);
+    rtc_gpio_pulldown_en(wakePin);
+  } else {
+    rtc_gpio_pulldown_dis(wakePin);
+    rtc_gpio_pullup_en(wakePin);
+  }
+  esp_sleep_enable_ext1_wakeup(1ULL << InputManager::POWER_BUTTON_PIN,
+                               powerActiveHigh ? ESP_EXT1_WAKEUP_ANY_HIGH : ESP_EXT1_WAKEUP_ANY_LOW);
 #else
   esp_deep_sleep_enable_gpio_wakeup(1ULL << InputManager::POWER_BUTTON_PIN, ESP_GPIO_WAKEUP_GPIO_LOW);
 #endif

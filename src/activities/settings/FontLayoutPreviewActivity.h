@@ -8,6 +8,7 @@
 #include "CrossPointSettings.h"
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
+#include "util/HeldButtonGuard.h"
 
 struct Rect;
 
@@ -101,6 +102,9 @@ class FontLayoutPreviewActivity final : public Activity {
   void renderPreview(int x, int y, int w, int h) const;
 
   ButtonNavigator buttonNavigator;
+  // Opened straight from a reader binding (Go to % / Font & Layout): a long
+  // press that ran it is still held, and its release must not act here.
+  HeldButtonGuard heldGuard;
   int selectedIndex = 0;
   bool changed = false;          // whether to persist on exit
   bool fullRefreshNext = false;  // orientation/action changes need a full refresh

@@ -71,6 +71,15 @@ class MappedInputManager {
   // vertical swipes -- the page-turn swipes, injected as the side keys -- are
   // dropped. The Back swipe and the physical side keys are untouched.
   void setPageSwipesIgnored(bool enabled) { pageSwipesIgnored = enabled; }
+  // When true (the EPUB / XTC reading screen, see Activity::dispatchesReaderSwipes),
+  // a swipe whose Reader Controls slot is bound (SETTINGS.readerSwipeAction,
+  // edge slot first, then the plain direction) is NOT injected as a button:
+  // it is reported once through wasReaderSwipe() for the reader to dispatch.
+  // An unbound swipe keeps its usual injection.
+  void setReaderSwipeBindings(bool enabled) { readerSwipeBindings = enabled; }
+  // The bound swipe this frame, as a CrossPointSettings::READER_SWIPE index,
+  // or READER_SWIPE_COUNT for none. Cleared at the start of every update().
+  uint8_t wasReaderSwipe() const { return readerSwipe; }
 
   // Swipe recorded this frame, and only while swipesBackOnly is on (i.e. Full
   // Touch mode outside the reading screens). Nothing was injected for it, so a
@@ -115,6 +124,11 @@ class MappedInputManager {
   // buttons are exactly such points. Suppressing it here fixes all of them at
   // once, which is also the honest layering — the contact is spent.
   bool wasTapPoint(int& lx, int& ly) const;
+  // This frame's completed tap never left the tight stationary slop. A tap may
+  // roll up to the swipe threshold and still report wasTapPoint(); this tells a
+  // deliberate tap from a finger roll (or an aborted drag). Only meaningful in
+  // a frame where wasTapPoint() is true.
+  bool wasStationaryTap() const { return gpio.wasStationaryTouchTap(); }
   // Spend this frame's tap on something outside the current activity (main.cpp's
   // status-bar tap opening the light panel), so the screen does not act on it too.
   void consumeScreenTap() const { tapConsumedByActionBar = true; }
@@ -125,12 +139,29 @@ class MappedInputManager {
   // False for home-pad contacts, which also report as edge screen points.
   bool wasTouchDownPoint(int& lx, int& ly) const;
 
+  // Pressed-state feedback point: fires once per contact, on the frame the
+  // finger has been down and stationary (within tap slop) for
+  // PRESS_FEEDBACK_MS. Touch-down point, same coordinate space as
+  // wasTapPoint(). The delay is the one phones use before drawing a pressed
+  // state: a swipe or back-gesture leaves the slop well inside it, so it never
+  // costs a panel refresh for a highlight nobody asked for, while a deliberate
+  // press gets its feedback before the lift. A tap quicker than the delay
+  // reports nothing here, only wasTapPoint() on lift.
+  bool wasPressFeedbackPoint(int& lx, int& ly) const;
+  static constexpr unsigned long PRESS_FEEDBACK_MS = 100;
+
   // Finger down and stationary past the SDK long-press threshold, in the same
   // coordinate space as wasTapPoint(). Fires once per contact, while the finger
   // is still down — the lift afterwards still reports as a tap, so a consumer
   // that acts on this MUST call suppressTouchContact() or the same key
   // double-dispatches.
   bool wasTouchLongPressPoint(int& lx, int& ly) const;
+
+  // Completed two-finger pinch / spread this frame, on release: the finger
+  // separation's change in percent (< 100 pinched in, > 100 spread) and the
+  // gesture's midpoint in the same coordinate space as wasTapPoint(). A pinch
+  // never also reports as a tap or swipe.
+  bool wasPinchPoint(int& scalePercent, int& lx, int& ly) const;
 
   // Long-press analogue of wasTapZone(): the same event as
   // wasTouchLongPressPoint(), classified into the same left/middle/right
@@ -284,6 +315,10 @@ class MappedInputManager {
   int getPressedFrontButton() const;
   // Resolves a logical button to the physical hardware index (used for BLE virtual injection).
   uint8_t getPhysicalButtonIndex(Button button) const;
+  // True when the reading orientation puts the side keys the other way round
+  // from portrait, so PageBack/PageForward trade physical keys. Side hint
+  // labels follow it so each label stays on the key that fires it.
+  static bool sidePageKeysFollowOrientation();
 
  private:
   HalGPIO& gpio;
@@ -301,6 +336,12 @@ class MappedInputManager {
   bool swipesIgnored = false;
   bool confirmSwipeIgnored = false;
   bool pageSwipesIgnored = false;
+  bool readerSwipeBindings = false;
+  // Written by processTouchInput(); READER_SWIPE_COUNT (8) = none.
+  mutable uint8_t readerSwipe = 8;
+  // The bound READER_SWIPE slot for a swipe between two logical points, or
+  // READER_SWIPE_COUNT when neither its edge slot nor its direction is bound.
+  uint8_t resolveReaderSwipe(int sx, int sy, int ex, int ey, int screenW, int screenH) const;
   // Written by the const processTouchInput(); the injected presses live in gpio
   // so these are the only pieces of per-frame touch state the manager owns.
   mutable Swipe swipe = Swipe::None;
@@ -316,6 +357,12 @@ class MappedInputManager {
   mutable bool ignoredSwipeEnd = false;
   mutable int16_t ignoredSwipeEndX = 0;
   mutable int16_t ignoredSwipeEndY = 0;
+  // See wasPressFeedbackPoint(). The event is cleared at the start of every
+  // update(); the latch lasts the contact so the event fires only once.
+  mutable bool pressFeedbackEvent = false;
+  mutable bool pressFeedbackFired = false;
+  mutable int16_t pressFeedbackX = 0;
+  mutable int16_t pressFeedbackY = 0;
 
   // A touch point mapped into the logical frame, carried with the logical
   // screen size so callers can classify against it without re-deriving it.

@@ -11,10 +11,11 @@
 #include "util/ButtonNavigator.h"
 
 struct Rect;
-struct TabInfo;
 class DictionaryLookup;
 
-// Clippings, in two tabs (Left/Right or a tap on the ribbon switch them):
+// Clippings is a hub, like Settings: the root screen lists two sections, and
+// opening one shows its list. Back from a section returns to the root; Back
+// from the root goes Home.
 //
 // Books: every book with saved clippings, Kindle style: one row per book
 // (title - author, clipping count). Confirm opens that book's clippings
@@ -26,7 +27,7 @@ class DictionaryLookup;
 // Vocabulary: the words saved from the dictionary (VocabStore), newest first,
 // with the book each came from. Confirm looks the word up again and opens its
 // definition; holding Confirm deletes it. The list is one buffer of at most
-// VocabStore::MAX_FILE_BYTES, loaded when the tab is first shown.
+// VocabStore::MAX_FILE_BYTES, loaded when the section is first opened.
 //
 // Reached from Home (Licorice's clipping card).
 class ClippingsActivity final : public Activity {
@@ -38,26 +39,29 @@ class ClippingsActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
-  // The tab ribbon is always hit-testable.
+  // Rows are tapped directly on both levels.
   bool handlesDirectTouch() const override { return true; }
 
  private:
-  enum Tab : uint8_t { TAB_BOOKS = 0, TAB_VOCAB = 1, TAB_COUNT };
+  // Root rows, in display order; the value is also the open section's id.
+  enum Section : int { SECTION_BOOKS = 0, SECTION_VOCAB = 1, SECTION_COUNT };
+  static constexpr int ROOT = -1;
 
   std::vector<ClippedBookEntry> books;
   VocabStore::VocabList vocab;
   bool vocabLoaded = false;
-  // Created on the first lookup from the Vocabulary tab and kept for the
+  // Created on the first lookup from the Vocabulary section and kept for the
   // visit, so a second word costs a lookup rather than another open.
   std::unique_ptr<DictionaryLookup> lookup;
 
   ButtonNavigator buttonNavigator;
-  Tab tab = TAB_BOOKS;
-  int selectedIndex = 0;
+  int openSection = ROOT;     // ROOT = the section list is showing
+  int rootSelectedIndex = 0;  // row focus on the section list
+  int selectedIndex = 0;      // row focus inside the open section
   // Swallow the Back release that closed a sub-screen, so it does not also
   // close this screen.
   bool waitForBackRelease = false;
-  // Hold-Confirm delete latch (Vocabulary tab): set when the hold fired, so the
+  // Hold-Confirm delete latch (Vocabulary section): set when the hold fired, so the
   // release does not also open the next word.
   bool deleteHoldTriggered = false;
   // "Looking up..." over the list before a lookup blocks on the SD card.
@@ -68,7 +72,9 @@ class ClippingsActivity final : public Activity {
   unsigned long messageTime = 0;
 
   int itemCount() const;
-  void switchTab(Tab next);
+  void openSectionAt(int section);
+  void closeSection();
+  void loopRoot();
   void loadBooks();
   void loadVocab();
   void activateSelected();
@@ -76,9 +82,8 @@ class ClippingsActivity final : public Activity {
   void openSelectedWord();
   bool deleteSelectedWord();
   void showMessage(StrId which);
-  // Newest first: row i of the tab is entry size-1-i of the file.
+  // Newest first: row i of the list is entry size-1-i of the file.
   size_t vocabIndexForRow(int row) const { return vocab.size() - 1 - static_cast<size_t>(row); }
-  void buildTabs(std::vector<TabInfo>& tabs) const;
-  Rect tabBarRect() const;
+  // Shared by both levels: the root list and a section's list fill the same body.
   Rect listRect() const;
 };

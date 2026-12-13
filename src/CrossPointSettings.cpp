@@ -345,6 +345,11 @@ void CrossPointSettings::sanitizeReaderActions(CrossPointSettings& settings) {
       action = READER_ACTION_NONE;
     }
   }
+  for (uint8_t& action : settings.readerSwipeAction) {
+    if (action >= READER_ACTION_COUNT || isRetiredReaderAction(action)) {
+      action = READER_ACTION_NONE;
+    }
+  }
 }
 
 void CrossPointSettings::sanitizeFrontlightSchedules(CrossPointSettings& settings) {
@@ -980,12 +985,25 @@ bool CrossPointSettings::hasReaderEscape() const {
   // Full Touch: the front slots are the action bar and the horizontal swipe,
   // taps only (their long-press rows are hidden). The home-key tap is also the
   // Picco's bottom-edge swipe up (MappedInputManager::processTouchInput).
-  if (anyEscape({readerShortPressBack, readerShortPressConfirm, readerShortPressLeft, readerShortPressRight,
-                 readerTapLeft, readerTapMiddle, readerTapRight, readerShortPressHome})) {
+  if (anyEscape({readerShortPressLeft, readerShortPressRight, readerTapLeft, readerTapMiddle, readerTapRight,
+                 readerShortPressHome})) {
+    return true;
+  }
+  // No front buttons, and Reader Controls lists neither Back nor Confirm here.
+  // The Back slot is run only by a horizontal swipe with no binding of its own
+  // (it is injected as Back), so it counts only while both directions are
+  // unbound. Nothing reaches the Confirm slot on the reading screen, so it
+  // never counts: hidden and unreachable, it would satisfy this check forever.
+  if (isReaderEscapeAction(readerShortPressBack) &&
+      effectiveReaderSwipeAction(READER_SWIPE_LEFT) == READER_ACTION_NONE &&
+      effectiveReaderSwipeAction(READER_SWIPE_RIGHT) == READER_ACTION_NONE) {
     return true;
   }
   if (readerHoldMode == READER_HOLD_SHORTCUT && anyEscape({readerHoldLeft, readerHoldMiddle, readerHoldRight})) {
     return true;
+  }
+  for (uint8_t swipe = 0; swipe < READER_SWIPE_COUNT; swipe++) {
+    if (isReaderEscapeAction(effectiveReaderSwipeAction(swipe))) return true;
   }
   if (BoardConfig::hasHomeKey()) {
     // The home-key hold is hard-wired to the book menu (effectiveReaderLongPressHome).

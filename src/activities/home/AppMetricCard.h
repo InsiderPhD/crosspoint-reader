@@ -19,7 +19,7 @@ struct Options {
   int contentInset = 24;
   int valueLargeY = 14;
   int valueSmallY = 18;
-  int labelY = 42;
+  int labelY = uiFontScaled(42);
   int labelMaxLines = 2;
   bool shrinkValue = true;
   bool showCheck = false;

@@ -29,6 +29,11 @@ class HardcoverBookActivity final : public Activity {
   void render(RenderLock&&) override;
   bool preventAutoSleep() override { return state == WORKING; }
   bool skipLoopDelay() override { return state == WORKING; }
+  // Full Touch: the MENU rows are hit-tested by tapRow() in loop(). Without
+  // this the main loop also injected Confirm for the same tap, so a first tap
+  // on a row both moved the cursor and ran whatever Confirm then saw selected.
+  // RESULT keeps tap-anywhere-is-Confirm (it only dismisses).
+  bool handlesDirectTouch() const override { return state == MENU; }
 
  private:
   enum State { CONNECTING, WORKING, MENU, PICKING, RESULT };

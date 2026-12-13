@@ -44,4 +44,5 @@ class StatusBarSettingsActivity final : public Activity {
   Rect listRect() const;
   int topPreviewY() const;
   int bottomPreviewLabelY() const;
+  int bottomPreviewPadding() const;
 };

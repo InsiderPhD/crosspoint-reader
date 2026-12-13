@@ -2,6 +2,7 @@
 
 #include <GfxRenderer.h>
 #include <HalStorage.h>
+#include <I18n.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -15,12 +16,12 @@
 #include "components/UITheme.h"
 #include "components/icons/book.h"
 #include "components/icons/bookfusion24.h"
+#include "components/icons/clippings.h"
 #include "components/icons/cover.h"
 #include "components/icons/folder.h"
 #include "components/icons/library.h"
 #include "components/icons/recent.h"
 #include "components/icons/settings2.h"
-#include "components/icons/clippings.h"
 #include "components/icons/stats.h"
 #include "components/icons/transfer.h"
 #include "fontIds.h"
@@ -130,7 +131,16 @@ struct MenuLayout {
 MenuLayout computeMenuLayout(const GfxRenderer& renderer, const ThemeMetrics& m, int buttonCount) {
   const int tileH = kMenuIconPad + kMenuIconSize + kMenuIconPad;
   const int labelLineHeight = renderer.getLineHeight(kMenuLabelFontId);
-  const int rowY = renderer.getScreenHeight() - m.buttonHintsHeight - kMenuBottomGap - tileH;
+  // A theme that hides the home hint bar (Dashboard) takes its strip, stopping
+  // short of the panel's bottom bezel margin instead.
+  int bottomReserve = m.buttonHintsHeight;
+  if (m.homeHideButtonHints) {
+    int top = 0;
+    int right = 0;
+    int left = 0;
+    renderer.getOrientedViewableTRBL(&top, &right, &bottomReserve, &left);
+  }
+  const int rowY = renderer.getScreenHeight() - bottomReserve - kMenuBottomGap - tileH;
   return MenuLayout{tileH, renderer.getScreenWidth() / std::max(1, buttonCount), labelLineHeight, rowY,
                     rowY - kMenuLabelTopGap - labelLineHeight};
 }
@@ -228,6 +238,48 @@ void drawPerspectiveOutline(const GfxRenderer& renderer, int x, int y, int width
 }
 
 // Solid stand-in for a book with no usable artwork, in the same trapezoid.
+// The Library stand-in's side view: a light-gray trapezoid with the usual
+// outline, so it reads as a cover rather than the black no-artwork block.
+void fillPerspectiveLibrary(const GfxRenderer& renderer, int x, int y, int width, int leftHeight, int rightHeight) {
+  const int maxHeight = std::max(leftHeight, rightHeight);
+  renderer.fillRect(x, y, width, maxHeight, false);
+  for (int dx = 0; dx < width; ++dx) {
+    const int columnHeight = (width <= 1) ? leftHeight : (leftHeight + ((rightHeight - leftHeight) * dx) / (width - 1));
+    renderer.fillRectDither(x + dx, y + (maxHeight - columnHeight) / 2, 1, columnHeight, Color::LightGray);
+  }
+  drawPerspectiveOutline(renderer, x, y, width, leftHeight, rightHeight);
+  const int iconY = ((y + (maxHeight - kMenuIconSize) / 2) / 8) * 8;  // drawIcon wants a byte-aligned y
+  renderer.drawIcon(LibraryIcon, x + (width - kMenuIconSize) / 2, iconY, kMenuIconSize, kMenuIconSize);
+}
+
+// The Library stand-in at the centre: a light-gray cover with an inset frame
+// and a white label plate carrying the Library icon and name.
+void drawLibraryCenterCover(const GfxRenderer& renderer, const Rect& box) {
+  constexpr int kFrameInset = 14;
+  constexpr int kPlateW = 200;
+  constexpr int kPlateH = 96;
+  renderer.fillRect(box.x - kCenterRingW, box.y - kCenterRingW, box.width + 2 * kCenterRingW,
+                    box.height + 2 * kCenterRingW, false);
+  renderer.fillRoundedRect(box.x, box.y, box.width, box.height, kCornerRadius, Color::LightGray);
+  renderer.drawRoundedRect(box.x + kFrameInset, box.y + kFrameInset, box.width - 2 * kFrameInset,
+                           box.height - 2 * kFrameInset, 2, kCornerRadius, true);
+
+  const int plateW = std::min(kPlateW, box.width - 4 * kFrameInset);
+  const int plateX = box.x + (box.width - plateW) / 2;
+  const int plateY = box.y + (box.height - kPlateH) / 2;
+  renderer.fillRoundedRect(plateX, plateY, plateW, kPlateH, kCornerRadius, Color::White);
+  renderer.drawRoundedRect(plateX, plateY, plateW, kPlateH, 1, kCornerRadius, true);
+
+  const int lineH = renderer.getLineHeight(kTitleFontId);
+  const int contentH = kMenuIconSize + 6 + lineH;
+  const int iconY = ((plateY + (kPlateH - contentH) / 2) / 8) * 8;  // drawIcon wants a byte-aligned y
+  renderer.drawIcon(LibraryIcon, box.x + (box.width - kMenuIconSize) / 2, iconY, kMenuIconSize, kMenuIconSize);
+  const char* label = tr(STR_LIBRARY);
+  const int labelW = renderer.getTextWidth(kTitleFontId, label, EpdFontFamily::BOLD);
+  renderer.drawText(kTitleFontId, box.x + (box.width - labelW) / 2, iconY + kMenuIconSize + 6, label, true,
+                    EpdFontFamily::BOLD);
+}
+
 void fillPerspectiveSilhouette(const GfxRenderer& renderer, int x, int y, int width, int leftHeight, int rightHeight) {
   const int maxHeight = std::max(leftHeight, rightHeight);
   renderer.fillRect(x, y, width, maxHeight, false);
@@ -243,12 +295,18 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
                                             const std::vector<RecentBook>& recentBooks, const int selectorIndex,
                                             bool& coverRendered, bool& coverBufferStored, bool& bufferRestored,
                                             std::function<bool()> storeCoverBuffer) const {
-  if (recentBooks.empty()) {
+  // With homeLibraryCover the strip ends in a Library stand-in at index
+  // recentBooks.size() (HomeActivity::getCoverSlotsUsed counts it), so the
+  // carousel still has something to show with no books read yet.
+  const bool libraryCover = themeMetrics().homeLibraryCover;
+  if (recentBooks.empty() && !libraryCover) {
     drawEmptyRecents(renderer, rect);
     return;
   }
 
-  const int bookCount = static_cast<int>(recentBooks.size());
+  const int realBookCount = static_cast<int>(recentBooks.size());
+  const int bookCount = realBookCount + (libraryCover ? 1 : 0);
+  const auto isLibrarySlot = [realBookCount](int idx) { return idx >= realBookCount; };
   // Navigating the icon row leaves the carousel where it was.
   const bool inCarouselRow = selectorIndex < bookCount;
   int centerIdx = inCarouselRow ? selectorIndex : (lastCenterIdx >= 0 ? lastCenterIdx : 0);
@@ -268,6 +326,10 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
   // placeholder when the book has no readable thumbnail.
   auto drawCenterCover = [&](int bookIdx) -> Rect {
     Rect drawn = center;
+    if (isLibrarySlot(bookIdx)) {
+      drawLibraryCenterCover(renderer, drawn);
+      return drawn;
+    }
     const RecentBook& book = recentBooks[bookIdx];
 
     if (!book.coverBmpPath.empty()) {
@@ -305,6 +367,10 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
   // Side covers keep their nominal trapezoid: the horizontal squeeze is the
   // perspective effect, so they are not letterboxed the way the centre is.
   auto drawSideCover = [&](int bookIdx, int x, int width, int leftHeight, int rightHeight) {
+    if (isLibrarySlot(bookIdx)) {
+      fillPerspectiveLibrary(renderer, x, sides.tileY, width, leftHeight, rightHeight);
+      return;
+    }
     const RecentBook& book = recentBooks[bookIdx];
 
     if (!book.coverBmpPath.empty()) {
@@ -352,8 +418,10 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
     // as covers of different widths rotate through.
     const int titleMaxWidth =
         std::min(renderer.getScreenWidth() - 2 * themeMetrics().contentSidePadding, kCenterBoxW + 2 * kNearCoverInset);
-    const auto titleLines = renderer.wrappedText(kTitleFontId, recentBooks[centerIdx].title.c_str(), titleMaxWidth,
-                                                 kTitleLines, EpdFontFamily::BOLD);
+    const bool centerIsLibrary = isLibrarySlot(centerIdx);
+    const char* titleText = centerIsLibrary ? tr(STR_LIBRARY) : recentBooks[centerIdx].title.c_str();
+    const auto titleLines =
+        renderer.wrappedText(kTitleFontId, titleText, titleMaxWidth, kTitleLines, EpdFontFamily::BOLD);
     const int titleLineHeight = renderer.getLineHeight(kTitleFontId);
     const int titleCenterX = center.x + center.width / 2;
     int titleY = rect.y + kTitleTopClearance +
@@ -377,7 +445,7 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
     // Footer for the centred book: progress bar, then a single row carrying the
     // BookFusion badge on the left, the position dots centred, and the read
     // percentage on the right.
-    const int8_t progress = recentBooks[centerIdx].progressPercent;
+    const int8_t progress = centerIsLibrary ? -1 : recentBooks[centerIdx].progressPercent;
     const int barX = center.x;
     const int barWidth = center.width;
 
@@ -392,7 +460,7 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
     // Marks the centred book as coming from BookFusion. Sits in the footer
     // rather than overlaying the artwork, so it never covers part of the cover
     // the way the corner badge on the other Lyra themes does.
-    if (BookFusionBookIdStore::hasBookId(recentBooks[centerIdx].path.c_str())) {
+    if (!centerIsLibrary && BookFusionBookIdStore::hasBookId(recentBooks[centerIdx].path.c_str())) {
       // drawImageTransparent truncates the display-y by an integer divide by 8,
       // so a non-aligned y shifts the icon against anything drawn beside it.
       const int iconY = ((badgeRowY + (badgeRowH - kBookFusionIconSize) / 2) / 8) * 8;

@@ -411,6 +411,10 @@ class EpubReaderActivity final : public Activity {
   // Returns true if the action was terminal (i.e. the activity is exiting and the
   // caller should return immediately).
   bool executeReaderAction(CrossPointSettings::READER_ACTION action);
+  // The READER_SWIPE slot whose action executeReaderAction() is running, or
+  // READER_SWIPE_COUNT when it was not a swipe. Lets the light panel drop in
+  // from the edge the finger came from.
+  uint8_t dispatchingSwipe = CrossPointSettings::READER_SWIPE_COUNT;
 
   // Clipping/highlight capture. startClipSelection builds the current page's word geometry and
   // opens the selection overlay; on confirm it persists the clipping and exports it. handleClippingJump
@@ -510,5 +514,7 @@ class EpubReaderActivity final : public Activity {
   bool preventAutoSleep() override { return sectionBuildActive.load(std::memory_order_relaxed); }
   // Dispatches tap zones and home-key actions itself (X4 Pro).
   bool consumesTouchInput() const override { return true; }
+  // Runs Reader Controls' swipe and edge-swipe bindings (X4 Pro / Picco).
+  bool dispatchesReaderSwipes() const override { return true; }
   ScreenshotInfo getScreenshotInfo() const override;
 };

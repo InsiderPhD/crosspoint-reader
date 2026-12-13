@@ -5,19 +5,18 @@
 #include <cstddef>
 #include <cstdint>
 
-// What's New: the user-facing highlights of this release, compiled into flash
-// (the table is constexpr data; the text is ordinary tr() strings).
+// Feature Guide: a short tour of what sets KatiePoint apart (BookFusion and
+// Hardcover sync, reader button remapping, picture zoom, statistics, sleep
+// themes, the Bluetooth page turner) and how to use each. Compiled into flash (the table
+// is const data; the text is ordinary tr() strings).
 //
-// Bump RELEASE_NOTES_REVISION whenever the notes change for a release. Anyone
-// whose APP_STATE.kpReleaseNotesSeen (state.json "kpReleaseNotesSeen") is
-// lower sees the screen once after the update; Settings > System > Release
-// Notes reopens it any time.
+// Bump RELEASE_NOTES_REVISION whenever the guide changes. Anyone whose
+// APP_STATE.kpReleaseNotesSeen (state.json "kpReleaseNotesSeen", name kept so
+// the stored value carries over) is lower sees the screen once; Settings >
+// System > Feature Guide reopens it any time.
 namespace ReleaseNotes {
 
-constexpr uint16_t RELEASE_NOTES_REVISION = 4;
-// Shown in the header. Not CROSSPOINT_VERSION, so an rc or patch build keeps
-// the label of the release the notes describe.
-constexpr char RELEASE_NOTES_VERSION[] = "2.0.2";
+constexpr uint16_t RELEASE_NOTES_REVISION = 5;
 
 struct Item {
   StrId title;

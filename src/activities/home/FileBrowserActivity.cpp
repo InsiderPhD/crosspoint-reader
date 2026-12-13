@@ -354,7 +354,20 @@ void FileBrowserActivity::loop() {
     // awaitingBookOptionsRelease, which eats input until the release passes.
     if (CrossPointSettings::FULL_TOUCH_UI && bookOptionsLayoutValid) {
       int lx, ly;
-      if (mappedInput.wasTapPoint(lx, ly)) {
+      const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+      if (contact == TouchListNav::Contact::Press) {
+        // Yolo Selection pressed-state feedback: highlight the option under the
+        // resting finger. No Confirm is injected for a press; the lift decides.
+        const bool insidePopup = lx >= bookOptionsPopupX && lx < bookOptionsPopupX + bookOptionsPopupW &&
+                                 ly >= bookOptionsPopupY && ly < bookOptionsPopupY + bookOptionsPopupH;
+        const int row = (ly - bookOptionsOptionsTop) / bookOptionsRowH;
+        if (insidePopup && ly >= bookOptionsOptionsTop && row >= 0 && row < optionCount && row != bookOptionsIndex) {
+          bookOptionsIndex = row;
+          requestUpdate();
+        }
+        return;
+      }
+      if (contact == TouchListNav::Contact::Tap) {
         const bool insidePopup = lx >= bookOptionsPopupX && lx < bookOptionsPopupX + bookOptionsPopupW &&
                                  ly >= bookOptionsPopupY && ly < bookOptionsPopupY + bookOptionsPopupH;
         if (!insidePopup) {
@@ -367,12 +380,13 @@ void FileBrowserActivity::loop() {
         }
         const int row = (ly - bookOptionsOptionsTop) / bookOptionsRowH;
         const bool onRow = ly >= bookOptionsOptionsTop && row >= 0 && row < optionCount;
-        if (onRow && SETTINGS.yoloSelection) {
-          // Yolo Selection: highlight the tapped option and fall through, so
-          // the injected Confirm release below activates it on this one tap.
+        if (onRow && TouchListNav::tapActivates(mappedInput, contact, row, bookOptionsIndex)) {
+          // Highlight the tapped option (already there unless Yolo Selection)
+          // and fall through, so the injected Confirm release below activates it.
           bookOptionsIndex = row;
-        } else if (onRow && row != bookOptionsIndex) {
-          // First tap on an unselected option: move the highlight only.
+        } else if (onRow) {
+          // First tap on an unselected option (or a rolled Yolo tap): move the
+          // highlight only.
           bookOptionsIndex = row;
           awaitingBookOptionsRelease = true;
           requestUpdate();
@@ -529,17 +543,19 @@ void FileBrowserActivity::loop() {
       // Long-press on dead space: no action, contact NOT suppressed — the
       // lift still counts as a tap.
     }
-    if (mappedInput.wasTapPoint(lx, ly)) {
+    const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+    if (contact != TouchListNav::Contact::None) {
       const int index =
           GUI.hitTestList(listRect(), static_cast<int>(files.size()), static_cast<int>(selectorIndex), false, lx, ly);
       if (index >= 0) {
         // First tap moves the cursor; a second tap on the selected row opens it
         // (or the first tap opens it, with Yolo Selection on).
-        const bool activate = TouchListNav::tapActivates(index, static_cast<int>(selectorIndex));
+        const bool activate = TouchListNav::tapActivates(mappedInput, contact, index, static_cast<int>(selectorIndex));
+        const bool moved = index != static_cast<int>(selectorIndex);
         selectorIndex = static_cast<size_t>(index);
         if (activate) {
           activateSelectedEntry();
-        } else {
+        } else if (moved) {
           requestUpdate();
         }
         return;

@@ -107,6 +107,17 @@ class HalGPIO {
 #endif
   }
 
+  // True when the Power key sits on the portrait TOP edge (X3: top-right corner;
+  // EEGO A4: around x=300, read off the grid on a unit) rather than on a side edge.
+  // Drives button-hint placement and the reader's hint reserve, not input mapping.
+  inline bool powerKeyOnTopEdge() const {
+#if FREEINK_DEVICE_EEGO_A4
+    return true;
+#else
+    return deviceIsX3();
+#endif
+  }
+
   // Start button GPIO and setup SPI for screen and SD card. deferTouch leaves the
   // touch controller to beginTouch(), for a caller that wants its fixed power-on
   // waits to overlap the first frame rather than precede it.
@@ -202,6 +213,10 @@ class HalGPIO {
   // A completed tap: finger down and back up inside the tap slop.
   bool wasTouchTap(float& nx, float& ny) const;
 
+  // This frame's completed tap never left the tight stationary slop (a finger
+  // roll that is still a tap reports false). False when no tap completed.
+  bool wasStationaryTouchTap() const;
+
   // Press edge: true on the frame a contact begins, with its touch-down point.
   // The same contact still reports wasTouchTap() on lift if it stays in slop.
   bool wasTouchPressedAt(float& nx, float& ny) const;
@@ -212,6 +227,11 @@ class HalGPIO {
 
   // Finger currently down and stationary past the long-press threshold.
   bool wasTouchLongPress(float& nx, float& ny) const;
+
+  // A completed two-finger pinch or spread, reported on release. `scale` is the
+  // end finger separation over the start one (< 1 pinched in, > 1 spread); the
+  // centre is the gesture's midpoint. False on boards without multi-touch.
+  bool wasPinch(float& scale, float& nxCenter, float& nyCenter) const;
 
   // Home pad: tap fires on release of a short press; long-press fires while the
   // finger is still down and suppresses the tap.
@@ -232,6 +252,10 @@ class HalGPIO {
   // Live contact position while a finger is down (no tap-slop gate). Used for
   // gesture calibration and any future drag consumer.
   bool isTouchHeldAt(float& nx, float& ny) const;
+
+  // Finger down and still inside the stationary tap slop: writes the
+  // touch-down point and how long it has been held. False once it has moved.
+  bool isTouchTapCandidate(float& nx, float& ny, unsigned long& heldMs) const;
 
   // Any touch contact this frame, home-pad contacts included. Needed by the
   // sleep timer: a touch-only session produces no button press or release, so

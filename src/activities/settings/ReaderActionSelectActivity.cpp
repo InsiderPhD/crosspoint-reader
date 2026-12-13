@@ -74,6 +74,14 @@ const char* actionDescription(const uint8_t action) {
       return tr(STR_RA_DESC_DELETE_CLIPPINGS);
     case A::READER_ACTION_VIEW_IMAGES:
       return tr(STR_RA_DESC_VIEW_IMAGES);
+    case A::READER_ACTION_BOOKMARK_LIST:
+      return tr(STR_RA_DESC_BOOKMARK_LIST);
+    case A::READER_ACTION_CLIPPING_LIST:
+      return tr(STR_RA_DESC_CLIPPING_LIST);
+    case A::READER_ACTION_GO_TO_PERCENT:
+      return tr(STR_RA_DESC_GO_TO_PERCENT);
+    case A::READER_ACTION_FONT_LAYOUT:
+      return tr(STR_RA_DESC_FONT_LAYOUT);
     default:
       return tr(STR_RA_DESC_NONE);
   }

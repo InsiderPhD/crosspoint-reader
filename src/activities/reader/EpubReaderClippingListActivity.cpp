@@ -372,18 +372,20 @@ void EpubReaderClippingListActivity::loop() {
   // already-selected row opens its detail view.
   if (CrossPointSettings::FULL_TOUCH_UI && !detailMode && !clippings.empty()) {
     int lx, ly;
-    if (mappedInput.wasTapPoint(lx, ly)) {
+    const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+    if (contact != TouchListNav::Contact::None) {
       const int pageItems = getPageItems();
       const int top = listTopY();
       const int row = (ly - top) / ROW_HEIGHT;
       if (ly >= top && row >= 0 && row < pageItems) {
         const int itemIndex = (selectedIndex / pageItems) * pageItems + row;
         if (itemIndex < static_cast<int>(clippings.size())) {
-          const bool activate = TouchListNav::tapActivates(itemIndex, selectedIndex);
+          const bool activate = TouchListNav::tapActivates(mappedInput, contact, itemIndex, selectedIndex);
+          const bool moved = itemIndex != selectedIndex;
           selectedIndex = itemIndex;
           if (activate) {
             openSelectedDetail();
-          } else {
+          } else if (moved) {
             requestUpdate();
           }
           return;

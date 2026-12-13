@@ -243,7 +243,8 @@ void EpubReaderMenuActivity::loop() {
   // selected row runs its Confirm action (cycling rows cycle in place).
   if (CrossPointSettings::FULL_TOUCH_UI) {
     int lx, ly;
-    if (mappedInput.wasTapPoint(lx, ly)) {
+    const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+    if (contact != TouchListNav::Contact::None) {
       const int top = menuTopY();
       const int rowsPerPage = visibleMenuRows();
       const int rowInPage = (ly - top) / MENU_ROW_H;
@@ -251,11 +252,12 @@ void EpubReaderMenuActivity::loop() {
       // (the same window render() draws, so paint and touch cannot disagree).
       const int row = selectedIndex / rowsPerPage * rowsPerPage + rowInPage;
       if (ly >= top && rowInPage >= 0 && rowInPage < rowsPerPage && row < static_cast<int>(menuItems.size())) {
-        const bool activate = TouchListNav::tapActivates(row, selectedIndex);
+        const bool activate = TouchListNav::tapActivates(mappedInput, contact, row, selectedIndex);
+        const bool moved = row != selectedIndex;
         selectedIndex = row;
         if (activate) {
           activateSelectedItem();
-        } else {
+        } else if (moved) {
           requestUpdate();
         }
         return;
@@ -288,6 +290,10 @@ int EpubReaderMenuActivity::chapterLineHeight() const {
   return showsChapter() ? renderer.getLineHeight(UI_10_FONT_ID) : 0;
 }
 
+// Top of the screen to the line under the book title: the title sits 15px down
+// and is one 12pt line tall (45px at the stock font size).
+int EpubReaderMenuActivity::titleBlockHeight() const { return 16 + renderer.getLineHeight(UI_12_FONT_ID); }
+
 int EpubReaderMenuActivity::menuTopY() const {
   // Mirrors render()'s vertical flow: title block (45 + whatever the hints
   // reserve above it), chapter line, summary line, status line, 10px gap. Any
@@ -295,7 +301,7 @@ int EpubReaderMenuActivity::menuTopY() const {
   // the wrong row.
   const int contentY = hintReserve().top;
   const int lineStep = renderer.getLineHeight(UI_10_FONT_ID) + 2;
-  const int infoY = 45 + contentY + chapterLineHeight();
+  const int infoY = titleBlockHeight() + contentY + chapterLineHeight();
   return infoY + static_cast<int>(infoLines.size()) * lineStep + 8;
 }
 
@@ -456,12 +462,12 @@ void EpubReaderMenuActivity::render(RenderLock&&) {
   if (showsChapter()) {
     const std::string truncChapter = renderer.truncatedText(UI_10_FONT_ID, chapterTitle.c_str(), contentWidth - 40);
     const int chapterX = contentX + (contentWidth - renderer.getTextWidth(UI_10_FONT_ID, truncChapter.c_str())) / 2;
-    renderer.drawText(UI_10_FONT_ID, chapterX, 45 + contentY, truncChapter.c_str(), true);
+    renderer.drawText(UI_10_FONT_ID, chapterX, titleBlockHeight() + contentY, truncChapter.c_str(), true);
   }
 
   // Info lines (SETTINGS.readerMenuInfo), built in onEnter().
   const int lineStep = renderer.getLineHeight(UI_10_FONT_ID) + 2;
-  int infoY = 45 + contentY + chapterLineHeight();
+  int infoY = titleBlockHeight() + contentY + chapterLineHeight();
   for (const auto& line : infoLines) {
     const std::string trunc = renderer.truncatedText(UI_10_FONT_ID, line.c_str(), contentWidth - 20);
     const int lineX = contentX + (contentWidth - renderer.getTextWidth(UI_10_FONT_ID, trunc.c_str())) / 2;
@@ -475,6 +481,9 @@ void EpubReaderMenuActivity::render(RenderLock&&) {
   // Up/Down wrap (or a Full Touch vertical swipe) walks through the pages.
   const int startY = menuTopY();
   constexpr int lineHeight = MENU_ROW_H;
+  // Rows are centred in the row band.
+  constexpr int rowFont = UI_10_FONT_ID;
+  const int rowTextOffset = (lineHeight - renderer.getLineHeight(rowFont)) / 2;
   const int rowsPerPage = visibleMenuRows();
   const size_t pageStart = static_cast<size_t>(selectedIndex / rowsPerPage * rowsPerPage);
   const size_t pageEnd = menuItems.size() < pageStart + rowsPerPage ? menuItems.size() : pageStart + rowsPerPage;
@@ -492,51 +501,52 @@ void EpubReaderMenuActivity::render(RenderLock&&) {
     const int displayY = startY + static_cast<int>(i - pageStart) * lineHeight;
     const bool isSelected = (static_cast<int>(i) == selectedIndex);
 
+    const int textY = displayY + rowTextOffset;
+
     if (isSelected) {
       // Highlight only the content area so we don't paint over hint gutters.
       renderer.fillRect(contentX, displayY, contentWidth - 1, lineHeight, true);
     }
 
-    renderer.drawText(UI_10_FONT_ID, contentX + 20, displayY, I18N.get(menuItems[i].labelId), !isSelected);
+    renderer.drawText(rowFont, contentX + 20, textY, I18N.get(menuItems[i].labelId), !isSelected);
 
     if (menuItems[i].action == MenuAction::ROTATE_SCREEN) {
       // Render current orientation value on the right edge of the content area.
       const char* value = I18N.get(orientationLabels[pendingOrientation]);
-      const auto width = renderer.getTextWidth(UI_10_FONT_ID, value);
-      renderer.drawText(UI_10_FONT_ID, contentX + contentWidth - 20 - width, displayY, value, !isSelected);
+      const auto width = renderer.getTextWidth(rowFont, value);
+      renderer.drawText(rowFont, contentX + contentWidth - 20 - width, textY, value, !isSelected);
     }
 
     if (menuItems[i].action == MenuAction::BUTTON_HINTS) {
       const char* value = I18N.get(buttonHintsLabels[pendingButtonHints]);
-      const auto width = renderer.getTextWidth(UI_10_FONT_ID, value);
-      renderer.drawText(UI_10_FONT_ID, contentX + contentWidth - 20 - width, displayY, value, !isSelected);
+      const auto width = renderer.getTextWidth(rowFont, value);
+      renderer.drawText(rowFont, contentX + contentWidth - 20 - width, textY, value, !isSelected);
     }
 
     if (menuItems[i].action == MenuAction::DARK_MODE) {
       const char* value = SETTINGS.darkMode ? tr(STR_STATE_ON) : tr(STR_STATE_OFF);
-      const auto width = renderer.getTextWidth(UI_10_FONT_ID, value);
-      renderer.drawText(UI_10_FONT_ID, contentX + contentWidth - 20 - width, displayY, value, !isSelected);
+      const auto width = renderer.getTextWidth(rowFont, value);
+      renderer.drawText(rowFont, contentX + contentWidth - 20 - width, textY, value, !isSelected);
     }
 
     if (menuItems[i].action == MenuAction::BOOK_SETTINGS && BookSettings::hasOverrides()) {
       // Says at a glance that this book is not following the global settings.
       const char* value = tr(STR_CUSTOM);
-      const auto width = renderer.getTextWidth(UI_10_FONT_ID, value);
-      renderer.drawText(UI_10_FONT_ID, contentX + contentWidth - 20 - width, displayY, value, !isSelected);
+      const auto width = renderer.getTextWidth(rowFont, value);
+      renderer.drawText(rowFont, contentX + contentWidth - 20 - width, textY, value, !isSelected);
     }
 
     if (menuItems[i].action == MenuAction::TOGGLE_BLUETOOTH) {
       // Show WHICH remote is active rather than a bare "On".
       std::string value;
       if (BluetoothHIDManager::getInstance().isEnabled()) {
-        value = SETTINGS.bleBondedDeviceName[0]
-                    ? renderer.truncatedText(UI_10_FONT_ID, SETTINGS.bleBondedDeviceName, 160)
-                    : tr(STR_STATE_ON);
+        value = SETTINGS.bleBondedDeviceName[0] ? renderer.truncatedText(rowFont, SETTINGS.bleBondedDeviceName, 160)
+                                                : tr(STR_STATE_ON);
       } else {
         value = tr(STR_STATE_OFF);
       }
-      const auto width = renderer.getTextWidth(UI_10_FONT_ID, value.c_str());
-      renderer.drawText(UI_10_FONT_ID, contentX + contentWidth - 20 - width, displayY, value.c_str(), !isSelected);
+      const auto width = renderer.getTextWidth(rowFont, value.c_str());
+      renderer.drawText(rowFont, contentX + contentWidth - 20 - width, textY, value.c_str(), !isSelected);
     }
 
     if (menuItems[i].action == MenuAction::AUTO_PAGE_TURN) {
@@ -546,14 +556,14 @@ void EpubReaderMenuActivity::render(RenderLock&&) {
       } else {
         snprintf(valueBuf, sizeof(valueBuf), "%s", pageTurnLabels[selectedPageTurnOption]);
       }
-      const auto width = renderer.getTextWidth(UI_10_FONT_ID, valueBuf);
-      renderer.drawText(UI_10_FONT_ID, contentX + contentWidth - 20 - width, displayY, valueBuf, !isSelected);
+      const auto width = renderer.getTextWidth(rowFont, valueBuf);
+      renderer.drawText(rowFont, contentX + contentWidth - 20 - width, textY, valueBuf, !isSelected);
     }
 
     if (menuItems[i].action == MenuAction::AUTOSYNC) {
       const char* value = I18N.get(autosyncLabels[pendingAutosyncMode]);
-      const auto width = renderer.getTextWidth(UI_10_FONT_ID, value);
-      renderer.drawText(UI_10_FONT_ID, contentX + contentWidth - 20 - width, displayY, value, !isSelected);
+      const auto width = renderer.getTextWidth(rowFont, value);
+      renderer.drawText(rowFont, contentX + contentWidth - 20 - width, textY, value, !isSelected);
     }
 
     if (menuItems[i].action == MenuAction::FRONTLIGHT_BRIGHTNESS ||
@@ -566,8 +576,8 @@ void EpubReaderMenuActivity::render(RenderLock&&) {
       } else {
         snprintf(valueBuf, sizeof(valueBuf), "%u%%", pct);
       }
-      const auto width = renderer.getTextWidth(UI_10_FONT_ID, valueBuf);
-      renderer.drawText(UI_10_FONT_ID, contentX + contentWidth - 20 - width, displayY, valueBuf, !isSelected);
+      const auto width = renderer.getTextWidth(rowFont, valueBuf);
+      renderer.drawText(rowFont, contentX + contentWidth - 20 - width, textY, valueBuf, !isSelected);
     }
   }
 

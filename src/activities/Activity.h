@@ -70,6 +70,11 @@ class Activity {
   // injected Back/Confirm would land on this screen (or, once it has
   // finished, on the one beneath it).
   virtual bool ownsSwipes() const { return false; }
+  // Touch boards. True for the reading screens that dispatch Reader Controls'
+  // swipe bindings (MappedInputManager::wasReaderSwipe). The main loop only
+  // diverts bound swipes away from their usual button injection here, so a
+  // reader that does not dispatch them (TXT) keeps every swipe working.
+  virtual bool dispatchesReaderSwipes() const { return false; }
   // X4 Pro only. True for overlays that close themselves on a home-key tap
   // (the light panel): main.cpp then skips its global tap-is-Go-Home, which
   // would otherwise close the book underneath as well.

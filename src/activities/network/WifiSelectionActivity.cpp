@@ -43,6 +43,7 @@ void WifiSelectionActivity::onEnter() {
   autoConnecting = false;
   autoRetryUsed = false;
   autoRetryAfterScan = false;
+  scanRestarts = 0;
 
   // Cache MAC address for display
   uint8_t mac[6];
@@ -99,12 +100,20 @@ void WifiSelectionActivity::startWifiScan() {
   autoConnecting = false;
   state = WifiSelectionState::SCANNING;
   networks.clear();
+  scanRestarts = 0;
   requestUpdate();
+  beginScan();
+}
 
-  // Set WiFi mode to station
+void WifiSelectionActivity::beginScan() {
   HardcoverSync::preempt();
   WiFi.mode(WIFI_STA);
+  // A failed WiFi.begin() leaves the station retrying in the background, and
+  // the driver refuses a scan while it is connecting (WIFI_SCAN_FAILED, an
+  // empty list). Stop the retries before scanning.
+  WiFi.setAutoReconnect(false);
   WiFi.disconnect();
+  WiFi.scanDelete();
   delay(100);
 
   // Start async scan
@@ -120,6 +129,14 @@ void WifiSelectionActivity::processWifiScanResults() {
   }
 
   if (scanResult == WIFI_SCAN_FAILED) {
+    if (scanRestarts < MAX_SCAN_RESTARTS) {
+      scanRestarts++;
+      LOG_INF("WIFI", "Scan refused, restarting (%d/%d)", scanRestarts, MAX_SCAN_RESTARTS);
+      delay(250);  // let the station settle out of its connect attempt
+      beginScan();
+      return;
+    }
+    LOG_ERR("WIFI", "Scan failed after %d restarts", MAX_SCAN_RESTARTS);
     autoRetryAfterScan = false;
     state = WifiSelectionState::NETWORK_LIST;
     requestUpdate();
@@ -255,6 +272,7 @@ void WifiSelectionActivity::attemptConnection() {
   WiFi.mode(WIFI_STA);
   WiFi.disconnect(true, true);  // Abort any in-progress SDK auto-connect and clear NVS-saved SSID
   delay(100);
+  WiFi.setAutoReconnect(true);  // beginScan() turns it off; a live link should recover from drops
 
   // Set hostname so routers show "CrossPoint-Reader-AABBCCDDEEFF" instead of "esp32-XXXXXXXXXXXX"
   String mac = WiFi.macAddress();

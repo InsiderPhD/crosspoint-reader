@@ -22,6 +22,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/TimeUtils.h"
+#include "util/TouchListNav.h"
 
 // Implemented in EpubReaderActivity.cpp. We share the same helpers so the
 // position math stays in lockstep with the popup-style sync path.
@@ -196,6 +197,33 @@ void BookFusionSyncActivity::finishCancelled() {
   finish();
 }
 
+void BookFusionSyncActivity::runSelectedOption() {
+  if (selectedOption == OPT_APPLY_REMOTE && canApplyRemote) {
+    // Apply: mirror the highlights as a Pull would, then hand the resolved
+    // position back to the reader; the result handler jumps to the chapter
+    // and applies the intra-fraction.
+    applyRemoteAfterHighlightSync();
+    return;
+  }
+  {
+    RenderLock lock(*this);
+    state = SYNCING;
+  }
+  if (selectedOption == OPT_HIGHLIGHTS_ONLY) {
+    performHighlightSync();
+  } else {
+    performPush();
+  }
+}
+
+int BookFusionSyncActivity::optionAt(const int lx, const int ly) const {
+  if (lx < optionRowX || lx >= optionRowX + optionRowW) return -1;
+  for (int i = 0; i < OPTION_COUNT; ++i) {
+    if (optionRowH[i] > 0 && ly >= optionRowY[i] && ly < optionRowY[i] + optionRowH[i]) return i;
+  }
+  return -1;
+}
+
 void BookFusionSyncActivity::loop() {
   // Input is handled on release, not press: performSync() blocks the main loop
   // inside onEnter(), so the Confirm press that advanced us into the sync (e.g.
@@ -212,23 +240,30 @@ void BookFusionSyncActivity::loop() {
       const int step = up ? optionCount - 1 : 1;  // Up wraps backwards
       selectedOption = firstOption + (selectedOption - firstOption + step) % optionCount;
       requestUpdate();
-    } else if (mappedInput.wasReleased(Button::Confirm)) {
-      if (selectedOption == OPT_APPLY_REMOTE && canApplyRemote) {
-        // Apply: mirror the highlights as a Pull would, then hand the resolved
-        // position back to the reader; the result handler jumps to the chapter
-        // and applies the intra-fraction.
-        applyRemoteAfterHighlightSync();
-      } else {
-        {
-          RenderLock lock(*this);
-          state = SYNCING;
+      return;
+    }
+#if FREEINK_CAP_TOUCH
+    // Full Touch: tap the direction row itself (see handlesDirectTouch()).
+    if (CrossPointSettings::FULL_TOUCH_UI) {
+      int lx, ly;
+      const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+      const int option = contact != TouchListNav::Contact::None ? optionAt(lx, ly) : -1;
+      if (option >= 0) {
+        const bool activate = TouchListNav::tapActivates(mappedInput, contact, option, selectedOption);
+        const bool moved = option != selectedOption;
+        selectedOption = option;
+        if (activate) {
+          runSelectedOption();
+        } else if (moved) {
+          requestUpdate();
         }
-        if (selectedOption == OPT_HIGHLIGHTS_ONLY) {
-          performHighlightSync();
-        } else {
-          performPush();
-        }
+        return;
       }
+      // Dead space (the progress cards): no action.
+    }
+#endif
+    if (mappedInput.wasReleased(Button::Confirm)) {
+      runSelectedOption();
     } else if (mappedInput.wasReleased(Button::Back)) {
       finishCancelled();
     }
@@ -867,8 +902,13 @@ void BookFusionSyncActivity::render(RenderLock&&) {
     if (state == CHOOSING) {
       // The directions as selectable rows; Up/Down moves, Confirm runs it.
       const int optionHeight = lineH + 10;
+      optionRowX = static_cast<int16_t>(margin);
+      optionRowW = static_cast<int16_t>(textMaxWidth);
+      for (int16_t& h : optionRowH) h = 0;
       const auto drawOption = [&](const int index, const char* label) {
         if (y + optionHeight > yLimit) return;
+        optionRowY[index] = static_cast<int16_t>(y);
+        optionRowH[index] = static_cast<int16_t>(optionHeight);
         const bool selected = selectedOption == index;
         if (selected) {
           renderer.fillRect(margin, y, textMaxWidth, optionHeight, true);

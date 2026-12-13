@@ -9,6 +9,7 @@
 #include <Logging.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <utility>
 
 #include "components/UITheme.h"
@@ -39,122 +40,310 @@ void EpubImageViewerActivity::onEnter() {
   requestUpdate();
 }
 
+int EpubImageViewerActivity::drawnWidthAt(const int pct) const { return fitIndex == index ? fitWidth * pct / 100 : 0; }
+
+int EpubImageViewerActivity::drawnHeightAt(const int pct) const {
+  return fitIndex == index ? fitHeight * pct / 100 : 0;
+}
+
 void EpubImageViewerActivity::showImage(const int newIndex) {
   if (newIndex < 0 || newIndex >= static_cast<int>(imagePaths.size()) || newIndex == index) return;
   index = newIndex;
-  zoomStep = 0;
+  zoomPct = MIN_ZOOM_PCT;
   centerX = centerY = CENTER_SCALE / 2;
+  requestInteractiveUpdate();
+}
+
+void EpubImageViewerActivity::requestInteractiveUpdate() {
+  renderGrayscale = false;
+  grayPending = true;
+  lastChangeMs = millis();
   requestUpdate();
 }
 
-void EpubImageViewerActivity::stepZoom(const int tapX, const int tapY, const bool atTap) {
-  if (atTap && drawnWidth > 0 && drawnHeight > 0) {
-    // Make the tapped point of the picture the new centre, from where it is drawn now.
-    const int screenW = renderer.getScreenWidth();
-    const int screenH = renderer.getScreenHeight();
-    const int32_t left = screenW / 2 - centerX * drawnWidth / CENTER_SCALE;
-    const int32_t top = screenH / 2 - centerY * drawnHeight / CENTER_SCALE;
-    centerX = std::max<int32_t>(0, std::min<int32_t>(CENTER_SCALE, (tapX - left) * CENTER_SCALE / drawnWidth));
-    centerY = std::max<int32_t>(0, std::min<int32_t>(CENTER_SCALE, (tapY - top) * CENTER_SCALE / drawnHeight));
+void EpubImageViewerActivity::setView(int pct, int32_t cx, int32_t cy) {
+  pct = std::max(MIN_ZOOM_PCT, std::min(MAX_ZOOM_PCT, pct));
+  const int w = drawnWidthAt(pct);
+  const int h = drawnHeightAt(pct);
+  if (w > 0 && h > 0) {
+    cx = clampCenter(cx, w, renderer.getScreenWidth());
+    cy = clampCenter(cy, h, renderer.getScreenHeight());
+  } else if (pct == MIN_ZOOM_PCT) {
+    cx = cy = CENTER_SCALE / 2;
   }
-  zoomStep = static_cast<uint8_t>((zoomStep + 1) % ZOOM_STEP_COUNT);
-  if (zoomStep == 0) centerX = centerY = CENTER_SCALE / 2;
-  requestUpdate();
+  if (pct == zoomPct && cx == centerX && cy == centerY) return;  // nothing moves: no slow redraw
+  zoomPct = pct;
+  centerX = cx;
+  centerY = cy;
+  requestInteractiveUpdate();
+}
+
+void EpubImageViewerActivity::zoomAbout(int pct, const int sx, const int sy) {
+  pct = std::max(MIN_ZOOM_PCT, std::min(MAX_ZOOM_PCT, pct));
+  const int oldW = drawnWidthAt(zoomPct);
+  const int oldH = drawnHeightAt(zoomPct);
+  const int newW = drawnWidthAt(pct);
+  const int newH = drawnHeightAt(pct);
+  if (oldW <= 0 || oldH <= 0 || newW <= 0 || newH <= 0) {
+    setView(pct, centerX, centerY);  // not measured yet: zoom about the current centre
+    return;
+  }
+  // The picture point under (sx, sy) now, in picture units, stays under (sx, sy) after.
+  const int32_t offX = sx - renderer.getScreenWidth() / 2;
+  const int32_t offY = sy - renderer.getScreenHeight() / 2;
+  const int32_t picX = centerX + offX * CENTER_SCALE / oldW;
+  const int32_t picY = centerY + offY * CENTER_SCALE / oldH;
+  setView(pct, picX - offX * CENTER_SCALE / newW, picY - offY * CENTER_SCALE / newH);
 }
 
 void EpubImageViewerActivity::panByPixels(const int dx, const int dy) {
-  if (drawnWidth <= 0 || drawnHeight <= 0) return;
-  const int32_t newX = clampCenter(centerX + static_cast<int32_t>(dx) * CENTER_SCALE / drawnWidth, drawnWidth,
-                                   renderer.getScreenWidth());
-  const int32_t newY = clampCenter(centerY + static_cast<int32_t>(dy) * CENTER_SCALE / drawnHeight, drawnHeight,
-                                   renderer.getScreenHeight());
-  if (newX == centerX && newY == centerY) return;  // already at that edge: no slow redraw
-  centerX = newX;
-  centerY = newY;
-  requestUpdate();
+  const int w = drawnWidthAt(zoomPct);
+  const int h = drawnHeightAt(zoomPct);
+  if (w <= 0 || h <= 0) return;
+  setView(zoomPct, centerX + static_cast<int32_t>(dx) * CENTER_SCALE / w,
+          centerY + static_cast<int32_t>(dy) * CENTER_SCALE / h);
 }
 
-void EpubImageViewerActivity::panByScreenFraction(const int dxNum, const int dyNum, const int den) {
-  panByPixels(renderer.getScreenWidth() * dxNum / den, renderer.getScreenHeight() * dyNum / den);
+void EpubImageViewerActivity::panDragTo(const int x, const int y) {
+  const int w = drawnWidthAt(zoomPct);
+  const int h = drawnHeightAt(zoomPct);
+  if (w <= 0 || h <= 0) return;
+  // The picture follows the finger: moving it right shows more of the left.
+  setView(zoomPct, dragOriginCenterX + static_cast<int32_t>(dragStartX - x) * CENTER_SCALE / w,
+          dragOriginCenterY + static_cast<int32_t>(dragStartY - y) * CENTER_SCALE / h);
+}
+
+void EpubImageViewerActivity::arrow(const int dirX, const int dirY) {
+  if (zoomed()) {
+    // A third of the screen per press: enough to move on, enough overlap to keep one's place.
+    panByPixels(dirX * renderer.getScreenWidth() / 3, dirY * renderer.getScreenHeight() / 3);
+    return;
+  }
+  showImage(dirX + dirY < 0 ? index - 1 : index + 1);
+}
+
+Rect EpubImageViewerActivity::controlRect(const Control control) const {
+  int top, right, bottom, left;
+  renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
+  int cornerTop, cornerBottom;
+  renderer.getOrientedCornerClearance(&cornerTop, &cornerBottom);
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  constexpr int pitch = CONTROL_SIZE + CONTROL_GAP;
+  // The bottom row of both groups: the - button and the pad's down chevron.
+  const int bottomRowY = screenH - bottom - CONTROL_MARGIN - CONTROL_SIZE;
+  // Zoom buttons stacked in the bottom-right corner, + above -, as on a map.
+  const int zoomX = screenW - right - std::max(CONTROL_MARGIN, cornerBottom) - CONTROL_SIZE;
+  // Pan pad in the bottom-left corner, laid out as a + (three columns, three rows, no centre).
+  const int padX = left + std::max(CONTROL_MARGIN, cornerBottom);
+  switch (control) {
+    case Control::Close:
+      return Rect(left + std::max(CONTROL_MARGIN, cornerTop), top + CONTROL_MARGIN, CONTROL_SIZE, CONTROL_SIZE);
+    case Control::ZoomIn:
+      return Rect(zoomX, bottomRowY - pitch, CONTROL_SIZE, CONTROL_SIZE);
+    case Control::ZoomOut:
+      return Rect(zoomX, bottomRowY, CONTROL_SIZE, CONTROL_SIZE);
+    case Control::PanUp:
+      return Rect(padX + pitch, bottomRowY - 2 * pitch, CONTROL_SIZE, CONTROL_SIZE);
+    case Control::PanDown:
+      return Rect(padX + pitch, bottomRowY, CONTROL_SIZE, CONTROL_SIZE);
+    case Control::PanLeft:
+      return Rect(padX, bottomRowY - pitch, CONTROL_SIZE, CONTROL_SIZE);
+    case Control::PanRight:
+      return Rect(padX + 2 * pitch, bottomRowY - pitch, CONTROL_SIZE, CONTROL_SIZE);
+    case Control::None:
+      break;
+  }
+  return Rect();
+}
+
+EpubImageViewerActivity::Control EpubImageViewerActivity::hitControl(const int x, const int y) const {
+  if (!useOverlayControls()) return Control::None;
+  static constexpr Control CONTROLS[] = {Control::Close,   Control::ZoomIn,  Control::ZoomOut, Control::PanUp,
+                                         Control::PanDown, Control::PanLeft, Control::PanRight};
+  const bool padShown = panPadShown(zoomPct);
+  // Exact hits first: the pad's buttons sit closer together than twice the slop.
+  for (const int slop : {0, CONTROL_TOUCH_SLOP}) {
+    for (const Control control : CONTROLS) {
+      const bool onPad = control == Control::PanUp || control == Control::PanDown || control == Control::PanLeft ||
+                         control == Control::PanRight;
+      if (onPad && !padShown) continue;
+      const Rect r = controlRect(control);
+      if (x >= r.x - slop && x < r.x + r.width + slop && y >= r.y - slop && y < r.y + r.height + slop) {
+        return control;
+      }
+    }
+  }
+  return Control::None;
+}
+
+void EpubImageViewerActivity::handleTouch() {
+#if FREEINK_CAP_TOUCH
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  int tx, ty;
+
+  // Pinch / spread: reported on release, never also as a tap or a swipe.
+  int scalePct;
+  if (mappedInput.wasPinchPoint(scalePct, tx, ty)) {
+    dragging = false;
+    lastTapMs = 0;
+    zoomAbout(zoomPct * scalePct / 100, tx, ty);
+    return;
+  }
+
+  if (mappedInput.wasTouchDownPoint(tx, ty)) {
+    // A press on a control is that control's tap, not the start of a pan.
+    dragging = hitControl(tx, ty) == Control::None;
+    dragStartX = dragLastX = tx;
+    dragStartY = dragLastY = ty;
+    dragOriginCenterX = centerX;
+    dragOriginCenterY = centerY;
+  }
+
+  // Set when a held drag has already moved the view: its lift is then the end of that pan,
+  // even when the finger travelled too little for the SDK to call it a swipe (it reports a tap).
+  const bool dragPanned = dragging && (dragLastX != dragStartX || dragLastY != dragStartY);
+  if (dragging) {
+    int ex, ey;
+    if (mappedInput.wasIgnoredSwipeEnd(ex, ey)) {
+      dragging = false;
+      lastTapMs = 0;
+      if (zoomed()) {
+        panDragTo(ex, ey);
+      } else {
+        // Fit size: the swipe steps between pictures. Finger moving left or up = next, as a page turn.
+        const int dx = ex - dragStartX;
+        const int dy = ey - dragStartY;
+        const bool forward = std::abs(dx) >= std::abs(dy) ? dx < 0 : dy < 0;
+        showImage(forward ? index + 1 : index - 1);
+      }
+      return;
+    }
+    int hx, hy;
+    if (mappedInput.heldTouchPoint(hx, hy)) {
+      if (zoomed() && (std::abs(hx - dragLastX) >= LIVE_PAN_MIN_PX || std::abs(hy - dragLastY) >= LIVE_PAN_MIN_PX)) {
+        dragLastX = hx;
+        dragLastY = hy;
+        panDragTo(hx, hy);
+      }
+    } else {
+      dragging = false;  // lifted (a tap, handled below), or a second finger made it a pinch
+    }
+  }
+
+  if (!mappedInput.wasTapPoint(tx, ty)) return;
+  if (dragPanned) {
+    lastTapMs = 0;
+    return;
+  }
+  switch (hitControl(tx, ty)) {
+    case Control::Close:
+      finish();
+      return;
+    case Control::ZoomIn:
+      lastTapMs = 0;
+      zoomAbout(zoomPct * 2, screenW / 2, screenH / 2);
+      return;
+    case Control::ZoomOut:
+      lastTapMs = 0;
+      zoomAbout(zoomPct / 2, screenW / 2, screenH / 2);
+      return;
+    case Control::PanUp:
+      lastTapMs = 0;
+      arrow(0, -1);
+      return;
+    case Control::PanDown:
+      lastTapMs = 0;
+      arrow(0, 1);
+      return;
+    case Control::PanLeft:
+      lastTapMs = 0;
+      arrow(-1, 0);
+      return;
+    case Control::PanRight:
+      lastTapMs = 0;
+      arrow(1, 0);
+      return;
+    case Control::None:
+      break;
+  }
+  const uint32_t now = millis();
+  if (lastTapMs != 0 && now - lastTapMs <= DOUBLE_TAP_MS && std::abs(tx - lastTapX) <= DOUBLE_TAP_SLOP_PX &&
+      std::abs(ty - lastTapY) <= DOUBLE_TAP_SLOP_PX) {
+    lastTapMs = 0;
+    zoomAbout(zoomPct >= MAX_ZOOM_PCT ? MIN_ZOOM_PCT : zoomPct * 2, tx, ty);
+    return;
+  }
+  // A single tap does nothing by itself: wait for a possible second one.
+  lastTapMs = now != 0 ? now : 1;
+  lastTapX = tx;
+  lastTapY = ty;
+#endif
 }
 
 void EpubImageViewerActivity::loop() {
   Activity::loop();
+
+  if (grayPending && !dragging && millis() - lastChangeMs >= GRAY_SETTLE_MS) {
+    grayPending = false;
+    renderGrayscale = true;
+    requestUpdate();
+  }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     finish();
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    stepZoom(0, 0, /*atTap=*/false);
+    zoomAbout(zoomPct >= MAX_ZOOM_PCT ? MIN_ZOOM_PCT : zoomPct * 2, renderer.getScreenWidth() / 2,
+              renderer.getScreenHeight() / 2);
     return;
   }
 
-  const bool left = mappedInput.wasReleased(MappedInputManager::Button::Left);
-  const bool right = mappedInput.wasReleased(MappedInputManager::Button::Right);
-  bool up = mappedInput.wasReleased(MappedInputManager::Button::Up);
-  bool down = mappedInput.wasReleased(MappedInputManager::Button::Down);
+  handleTouch();
 
-#if FREEINK_CAP_TOUCH
-  // Full Touch records the vertical swipes instead of injecting them as the side keys.
-  switch (mappedInput.wasSwipe()) {
-    case MappedInputManager::Swipe::Up:
-      down = true;  // finger moves up: the next picture, as a page turn would
-      break;
-    case MappedInputManager::Swipe::Down:
-      up = true;
-      break;
-    default:
-      break;
+  if (mappedInput.wasReleased(MappedInputManager::Button::Left)) {
+    arrow(-1, 0);
+  } else if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+    arrow(1, 0);
+  } else if (mappedInput.wasReleased(MappedInputManager::Button::Up)) {
+    arrow(0, -1);
+  } else if (mappedInput.wasReleased(MappedInputManager::Button::Down)) {
+    arrow(0, 1);
   }
-
-  int tx, ty;
-  if (zoomed()) {
-    // Drag to pan: swipes are ours while zoomed (ownsSwipes), so the lift of a moving finger
-    // arrives here as an ignored swipe end rather than a key press.
-    if (mappedInput.wasTouchDownPoint(tx, ty)) {
-      dragging = true;
-      dragStartX = tx;
-      dragStartY = ty;
-    }
-    if (dragging && mappedInput.wasIgnoredSwipeEnd(tx, ty)) {
-      dragging = false;
-      panByPixels(dragStartX - tx, dragStartY - ty);
-      return;
-    }
-  }
-  if (mappedInput.wasTapPoint(tx, ty)) {
-    dragging = false;
-    stepZoom(tx, ty, /*atTap=*/true);
-    return;
-  }
-#endif
-
-  if (zoomed()) {
-    // A third of the screen per press: enough to move on, enough overlap to keep one's place.
-    if (left) panByScreenFraction(-1, 0, 3);
-    if (right) panByScreenFraction(1, 0, 3);
-    if (up) panByScreenFraction(0, -1, 3);
-    if (down) panByScreenFraction(0, 1, 3);
-    return;
-  }
-  if (left || up) showImage(index - 1);
-  if (right || down) showImage(index + 1);
 }
 
-void EpubImageViewerActivity::drawHints() const {
+void EpubImageViewerActivity::drawControls(const int viewIndex, const int viewPct) const {
+  const bool viewZoomed = viewPct > MIN_ZOOM_PCT;
+  if (useOverlayControls()) {
+    GUI.drawOverlayButton(renderer, controlRect(Control::Close), OverlayGlyph::Close);
+    GUI.drawOverlayButton(renderer, controlRect(Control::ZoomIn), OverlayGlyph::Plus);
+    GUI.drawOverlayButton(renderer, controlRect(Control::ZoomOut), OverlayGlyph::Minus);
+    if (panPadShown(viewPct)) {
+      GUI.drawOverlayButton(renderer, controlRect(Control::PanUp), OverlayGlyph::ChevronUp);
+      GUI.drawOverlayButton(renderer, controlRect(Control::PanDown), OverlayGlyph::ChevronDown);
+      GUI.drawOverlayButton(renderer, controlRect(Control::PanLeft), OverlayGlyph::ChevronLeft);
+      GUI.drawOverlayButton(renderer, controlRect(Control::PanRight), OverlayGlyph::ChevronRight);
+    }
+    return;
+  }
   const bool several = imagePaths.size() > 1;
-  const bool hasPrevious = zoomed() || (several && index > 0);
-  const bool hasNext = zoomed() || (several && index + 1 < static_cast<int>(imagePaths.size()));
+  const bool hasPrevious = viewZoomed || (several && viewIndex > 0);
+  const bool hasNext = viewZoomed || (several && viewIndex + 1 < static_cast<int>(imagePaths.size()));
   char zoomLabel[16];
-  const int nextFactor = ZOOM_FACTORS[(zoomStep + 1) % ZOOM_STEP_COUNT];
-  snprintf(zoomLabel, sizeof(zoomLabel), "%dx", nextFactor);
+  const int nextPct = viewPct >= MAX_ZOOM_PCT ? MIN_ZOOM_PCT : std::min(MAX_ZOOM_PCT, viewPct * 2);
+  snprintf(zoomLabel, sizeof(zoomLabel), "%dx", nextPct / 100);
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), zoomLabel, hasPrevious ? "<" : "", hasNext ? ">" : "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
-bool EpubImageViewerActivity::drawPicture() {
-  const std::string& path = imagePaths[index];
+bool EpubImageViewerActivity::drawPicture(const int viewIndex, const bool grayscale) {
+  // One consistent view for every pass of this render, whatever loop() changes meanwhile.
+  const int viewPct = zoomPct;
+  int32_t viewCenterX = centerX;
+  int32_t viewCenterY = centerY;
+  const std::string& path = imagePaths[viewIndex];
   ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(path);
   if (!decoder) {
     LOG_ERR("IMV", "No decoder for %s", path.c_str());
@@ -178,18 +367,24 @@ bool EpubImageViewerActivity::drawPicture() {
     fitH = screenH;
     fitW = std::max(1, static_cast<int>(static_cast<int32_t>(dims.width) * screenH / dims.height));
   }
-  drawnWidth = fitW * ZOOM_FACTORS[zoomStep];
-  drawnHeight = fitH * ZOOM_FACTORS[zoomStep];
-  centerX = clampCenter(centerX, drawnWidth, screenW);
-  centerY = clampCenter(centerY, drawnHeight, screenH);
+  // Publish the fit size for loop()'s pan / zoom maths; the index last, so a reader that sees
+  // it match also sees this picture's size.
+  fitWidth = fitW;
+  fitHeight = fitH;
+  fitIndex = viewIndex;
+  const int drawnWidth = fitW * viewPct / 100;
+  const int drawnHeight = fitH * viewPct / 100;
+  viewCenterX = clampCenter(viewCenterX, drawnWidth, screenW);
+  viewCenterY = clampCenter(viewCenterY, drawnHeight, screenH);
 
-  RenderConfig config{static_cast<int>(screenW / 2 - centerX * drawnWidth / CENTER_SCALE),
-                      static_cast<int>(screenH / 2 - centerY * drawnHeight / CENTER_SCALE), drawnWidth, drawnHeight};
+  RenderConfig config{static_cast<int>(screenW / 2 - viewCenterX * drawnWidth / CENTER_SCALE),
+                      static_cast<int>(screenH / 2 - viewCenterY * drawnHeight / CENTER_SCALE), drawnWidth,
+                      drawnHeight};
   config.useExactDimensions = true;
   // No .pxc: this size is never the page's, and a clipped decode cannot be cached anyway.
   const auto draw = [&]() {
     if (!decoder->decodeToFramebuffer(path, renderer, config)) return false;
-    drawHints();
+    drawControls(viewIndex, viewPct);
     return true;
   };
 
@@ -197,6 +392,12 @@ bool EpubImageViewerActivity::drawPicture() {
   // (re-reading the file costs time; keeping the pixels would cost a second frame of RAM).
   renderer.clearScreen();
   if (!draw()) return false;
+
+  if (!grayscale) {
+    // Interactive view: one decode, fast refresh. The grayscale pass comes once input settles.
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    return true;
+  }
 
   const bool absolute = !gpio.deviceIsX3() && display.getController() == HalDisplay::Controller::UC8279 &&
                         renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
@@ -239,23 +440,30 @@ bool EpubImageViewerActivity::drawPicture() {
 void EpubImageViewerActivity::showError() {
   renderer.clearScreen();
   renderer.drawCenteredText(UI_10_FONT_ID, renderer.getScreenHeight() / 2, tr(STR_FIRMWARE_FILE_OPEN_FAILED));
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  if (useOverlayControls()) {
+    // The X is the only way back on a board without front buttons (the viewer owns swipes).
+    GUI.drawOverlayButton(renderer, controlRect(Control::Close), OverlayGlyph::Close);
+  } else {
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  }
   renderer.displayBuffer(HalDisplay::HALF_REFRESH);
 }
 
 void EpubImageViewerActivity::render(RenderLock&&) {
-  if (imagePaths.empty() || !Storage.exists(imagePaths[index].c_str())) {
-    LOG_ERR("IMV", "Picture missing: %s", imagePaths.empty() ? "(none)" : imagePaths[index].c_str());
+  const int viewIndex = index;
+  if (imagePaths.empty() || !Storage.exists(imagePaths[viewIndex].c_str())) {
+    LOG_ERR("IMV", "Picture missing: %s", imagePaths.empty() ? "(none)" : imagePaths[viewIndex].c_str());
     showError();
     return;
   }
   const uint32_t t0 = millis();
-  if (!drawPicture()) {
-    LOG_ERR("IMV", "Could not show %s", imagePaths[index].c_str());
+  const bool grayscale = renderGrayscale;
+  if (!drawPicture(viewIndex, grayscale)) {
+    LOG_ERR("IMV", "Could not show %s", imagePaths[viewIndex].c_str());
     showError();
     return;
   }
-  LOG_DBG("IMV", "Shown %s at %dx (%dx%d) in %lu ms, free heap %u", imagePaths[index].c_str(), ZOOM_FACTORS[zoomStep],
-          drawnWidth, drawnHeight, static_cast<unsigned long>(millis() - t0), ESP.getFreeHeap());
+  LOG_DBG("IMV", "Shown %s at %d%% (%s) in %lu ms, free heap %u", imagePaths[viewIndex].c_str(), zoomPct,
+          grayscale ? "gray" : "B/W", static_cast<unsigned long>(millis() - t0), ESP.getFreeHeap());
 }

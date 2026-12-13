@@ -22,7 +22,6 @@
 #include "ReadingStatsDetailActivity.h"
 #include "ReadingStatsStore.h"
 #include "SessionDateEditActivity.h"
-#include "activities/reader/EpubReaderClippingListActivity.h"
 #include "activities/settings/HardcoverPushActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "components/ActionBar.h"
@@ -31,6 +30,8 @@
 #include "components/icons/book24.h"
 #include "components/icons/check24.h"
 #include "components/icons/checkbox24.h"
+#include "components/icons/chevronleft24.h"
+#include "components/icons/chevronright24.h"
 #include "components/icons/confetti24.h"
 #include "components/icons/files24.h"
 #include "components/icons/last30days24.h"
@@ -48,7 +49,7 @@
 
 namespace {
 constexpr unsigned long BOOK_LONG_PRESS_MS = 1000;
-constexpr int TOTAL_STATS_PAGES = 10;
+constexpr int TOTAL_STATS_PAGES = 9;
 constexpr int PAGE_OVERVIEW = 0;
 constexpr int PAGE_PROFILE = 1;
 constexpr int PAGE_STARTED_BOOKS = 2;
@@ -58,11 +59,10 @@ constexpr int PAGE_RHYTHM = 5;
 constexpr int PAGE_SESSIONS = 6;
 constexpr int PAGE_YEAR = 7;
 constexpr int PAGE_LIBRARY = 8;
-constexpr int PAGE_CLIPPINGS = 9;
 
-// Tab labels in display order — index matches the PAGE_* enum values above.
-// The tab bar auto-scrolls to keep the selected tab's full label readable.
-constexpr StrId TAB_NAMES[TOTAL_STATS_PAGES] = {
+// Section names in display order (the root list, and each section's header).
+// Index matches the PAGE_* values above.
+constexpr StrId SECTION_NAMES[TOTAL_STATS_PAGES] = {
     StrId::STR_STATS_TAB_OVERVIEW,
     StrId::STR_STATS_TAB_PROFILE,
     StrId::STR_STATS_TAB_BOOKS,
@@ -72,14 +72,24 @@ constexpr StrId TAB_NAMES[TOTAL_STATS_PAGES] = {
     StrId::STR_STATS_TAB_SESSIONS,
     StrId::STR_STATS_TAB_YEAR,
     StrId::STR_LIBRARY,
-    StrId::STR_CLIPPINGS,
 };
 
-// Sessions tab is capped at one screenful like the Books tab.
+// What each section shows, and its icon, for the section list.
+constexpr StrId SECTION_DESCRIPTIONS[TOTAL_STATS_PAGES] = {
+    StrId::STR_STATS_OVERVIEW_DESC, StrId::STR_STATS_PROFILE_DESC, StrId::STR_STATS_BOOKS_DESC,
+    StrId::STR_STATS_WEEK_DESC,     StrId::STR_STATS_MONTH_DESC,   StrId::STR_STATS_RHYTHM_DESC,
+    StrId::STR_STATS_SESSIONS_DESC, StrId::STR_STATS_YEAR_DESC,    StrId::STR_STATS_LIBRARY_DESC,
+};
+constexpr UIIcon SECTION_ICONS[TOTAL_STATS_PAGES] = {
+    UIIcon::Stats,   UIIcon::Radar,     UIIcon::Book,  UIIcon::Timeline, UIIcon::Calendar,
+    UIIcon::Refresh, UIIcon::Hourglass, UIIcon::Orbit, UIIcon::Library,
+};
+
+// Sessions section is capped at one screenful like the Books section.
 constexpr int SESSIONS_PER_PAGE = 4;
 
-// Pixels a scrollable tab moves per Up/Down/Left/Right press (~2 stat rows).
-constexpr int STATS_SCROLL_STEP = 68;
+// Pixels a scrollable section moves per Up/Down/Left/Right press (~2 stat rows).
+constexpr int STATS_SCROLL_STEP = uiFontScaled(68);
 // A swipe moves a screenful rather than the single step a key press gives —
 // that is the gesture's whole point on a long stats page. Deliberately several
 // key-steps rather than the exact viewport height: the viewport is computed
@@ -87,7 +97,7 @@ constexpr int STATS_SCROLL_STEP = 68;
 constexpr int STATS_SCROLL_PAGE = STATS_SCROLL_STEP * 4;
 
 // Collects sessionLog indices for entries that don't yet have a date
-// assigned. The Sessions tab is intentionally a "needs your input" inbox —
+// assigned. The Sessions section is intentionally a "needs your input" inbox —
 // once the user picks a date for a session via the editor, editSessionDate
 // sets dayOrdinal != 0 and the entry drops out of this list. Returned in
 // reverse order so the most recently recorded ones surface at the top.
@@ -103,26 +113,28 @@ std::vector<size_t> collectUndatedSessionIndices() {
   return indices;
 }
 
-constexpr int SUMMARY_ROW_HEIGHT = 34;
+// Row and header heights follow the UI font (uiFontScaled), so a larger UI
+// font gets proportionally taller rows instead of text sitting on the rules.
+constexpr int SUMMARY_ROW_HEIGHT = uiFontScaled(34);
 constexpr int SUMMARY_GAP = 8;
 // Overview's Hardcover block: a sync-status row, then the push button.
 constexpr int HARDCOVER_BUTTON_GAP = 6;
-constexpr int HARDCOVER_BUTTON_HEIGHT = 36;
-constexpr int LIST_HEADER_HEIGHT = 34;
+constexpr int HARDCOVER_BUTTON_HEIGHT = uiFontScaled(36);
+constexpr int LIST_HEADER_HEIGHT = uiFontScaled(34);
 constexpr int LIST_HEADER_BOTTOM_GAP = 12;
 constexpr int BOOK_ROW_HEIGHT = 82;
 constexpr int BOOK_ROW_GAP = 10;
 constexpr int BOOKS_PER_PAGE = 4;
 constexpr int CHART_HEIGHT = 170;
-constexpr int CHART_HEADER_HEIGHT = 34;
+constexpr int CHART_HEADER_HEIGHT = uiFontScaled(34);
 constexpr int CHART_TOP_GAP = 8;
 constexpr int SECTION_GAP = 10;
-// Sessions tab: shared between render() and listRect() (the inbox list sits
+// Sessions section: shared between render() and listRect() (the inbox list sits
 // below the three bucket cards).
-constexpr int BUCKET_CARD_HEIGHT = 60;
-constexpr int MONTH_HEADER_HEIGHT = 34;
+constexpr int BUCKET_CARD_HEIGHT = uiFontScaled(66);  // value line + label line + padding
+constexpr int MONTH_HEADER_HEIGHT = uiFontScaled(34);
 constexpr int HEATMAP_GRID_GAP = 6;
-constexpr int LEGEND_HEIGHT = 30;
+constexpr int LEGEND_HEIGHT = uiFontScaled(30);
 constexpr int LEGEND_SWATCH_SIZE = 16;
 
 constexpr int SELECTION_SIDE_WIDTH = 8;
@@ -141,6 +153,7 @@ struct HeatmapCell {
   unsigned day = 0;
   bool inViewedMonth = false;
   bool isReferenceDay = false;
+  bool isSelected = false;
 };
 
 struct MonthSummary {
@@ -193,8 +206,9 @@ std::string getBookSubtitle(const ReadingBookStats& book) {
 void drawMetricRow(GfxRenderer& renderer, const Rect& rect, const uint8_t* icon, const char* label,
                    const std::string& value) {
   constexpr int iconSize = 24;
-  constexpr int iconPad = 5;
-  constexpr int textY = 6;
+  // Icon and text are centred in the row above its rule, whatever the font.
+  const int iconPad = (rect.height - 1 - iconSize) / 2;
+  const int textY = (rect.height - 1 - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
   renderer.drawIcon(icon, rect.x, rect.y + iconPad, iconSize, iconSize);
   renderer.drawText(UI_10_FONT_ID, rect.x + iconSize + 10, rect.y + textY, label);
   const int valueWidth = renderer.getTextWidth(UI_10_FONT_ID, value.c_str(), EpdFontFamily::BOLD);
@@ -206,7 +220,7 @@ void drawMetricRow(GfxRenderer& renderer, const Rect& rect, const uint8_t* icon,
 // A top-authors / top-tags row: the name (with its book count) on the left, cut
 // to whatever the reading time on the right leaves free.
 void drawNamedTotalRow(GfxRenderer& renderer, const Rect& rect, const LibraryReadingStats::NamedTotal& total) {
-  constexpr int textY = 6;
+  const int textY = (rect.height - 1 - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
   constexpr int gap = 12;
   const std::string value =
       ReadingStatsAnalytics::formatDurationHm(static_cast<uint64_t>(total.readingSeconds) * 1000ULL);
@@ -311,7 +325,7 @@ void drawLyraStyleButtonHints(GfxRenderer& renderer, const char* btn1, const cha
   // logical frame matches the frame taps arrive in.
   // Two slots: this screen's btn3/btn4 are Up/Down, which belong to the side
   // keys rather than the bar. See ActionBar.h on when a screen passes four.
-  ActionBar::draw(renderer, UITheme::getInstance().getMetrics().buttonHintsHeight, SMALL_FONT_ID, /*rounded=*/true,
+  ActionBar::draw(renderer, UITheme::getInstance().getMetrics().buttonHintsHeight, UI_10_FONT_ID, /*rounded=*/true,
                   btn1, btn2, "", "");
   return;
 #endif
@@ -446,19 +460,22 @@ int resolveReferenceYear(const std::vector<ReadingDayStats>& readingDays) {
   return year;
 }
 
-std::vector<ChartBar> getAnnualReadingBars(int& year) {
-  std::vector<ChartBar> bars(12);
+// One year of reading, month by month: the Year section's bars plus the
+// per-month day counts its cursor reports. Built per render (12 short labels).
+struct AnnualSummary {
+  std::vector<ChartBar> bars;
+  std::array<uint16_t, 12> daysRead{};
+  uint64_t totalMs = 0;
+  uint32_t totalDaysRead = 0;
+};
+
+AnnualSummary buildAnnualSummary(const int year) {
+  AnnualSummary summary;
+  summary.bars.resize(12);
   for (unsigned month = 1; month <= 12; ++month) {
-    bars[month - 1].bottomLabel = formatMonthLabel(month);
+    summary.bars[month - 1].bottomLabel = formatMonthLabel(month);
   }
-
-  const auto& readingDays = READING_STATS.getReadingDays();
-  year = resolveReferenceYear(readingDays);
-  if (year == 0) {
-    return bars;
-  }
-
-  for (const auto& day : readingDays) {
+  for (const auto& day : READING_STATS.getReadingDays()) {
     int dayYear = 0;
     unsigned dayMonth = 0;
     unsigned dayNumber = 0;
@@ -466,17 +483,32 @@ std::vector<ChartBar> getAnnualReadingBars(int& year) {
     if (dayYear != year || dayMonth == 0 || dayMonth > 12) {
       continue;
     }
-    bars[dayMonth - 1].readingMs += day.readingMs;
+    summary.bars[dayMonth - 1].readingMs += day.readingMs;
+    summary.totalMs += day.readingMs;
+    if (day.readingMs > 0) {
+      summary.daysRead[dayMonth - 1]++;
+      summary.totalDaysRead++;
+    }
   }
-
-  return bars;
+  return summary;
 }
 
-std::string formatAnnualReadingTitle(const int year) {
-  if (year <= 0) {
-    return tr(STR_ANNUAL_READING);
+// The years the Year section can step through: the first year with reading
+// up to this year (or the last year read, while the clock is unset).
+void getReadingYearRange(int& firstYear, int& lastYear) {
+  const auto& readingDays = READING_STATS.getReadingDays();
+  lastYear = resolveReferenceYear(readingDays);
+  firstYear = lastYear;
+  if (readingDays.empty()) {
+    return;
   }
-  return std::string(tr(STR_ANNUAL_READING)) + " (" + std::to_string(year) + ")";
+  int year = 0;
+  unsigned month = 0;
+  unsigned day = 0;
+  civilFromDays(static_cast<int>(readingDays.front().dayOrdinal), year, month, day);
+  firstYear = std::min(firstYear, year);
+  civilFromDays(static_cast<int>(readingDays.back().dayOrdinal), year, month, day);
+  lastYear = std::max(lastYear, year);
 }
 
 uint64_t getCurrentYearReadingMs() {
@@ -499,8 +531,42 @@ uint64_t getCurrentYearReadingMs() {
   return totalMs;
 }
 
+// Horizontal layout of a bar chart's columns. Shared by drawReadingChart and
+// the Year section's tap hit-test so the two can never disagree.
+struct ChartColumns {
+  int left = 0;
+  int barWidth = 0;
+  int barGap = 0;
+};
+
+ChartColumns chartColumns(const Rect& rect, const int barCount) {
+  const int innerLeft = rect.x + 14;
+  const int innerRight = rect.x + rect.width - 14;
+  ChartColumns columns;
+  columns.barGap = barCount <= 7 ? 7 : 4;
+  const int minBarWidth = barCount <= 7 ? 12 : 8;
+  columns.barWidth =
+      std::max(minBarWidth, (innerRight - innerLeft - columns.barGap * (barCount - 1)) / std::max(1, barCount));
+  const int usedWidth = columns.barWidth * barCount + columns.barGap * (barCount - 1);
+  columns.left = rect.x + (rect.width - usedWidth) / 2;
+  return columns;
+}
+
+// The bar column under x (half the gap counts toward each neighbour), or -1.
+int chartBarAt(const Rect& rect, const int barCount, const int x) {
+  if (barCount <= 0) return -1;
+  const ChartColumns columns = chartColumns(rect, barCount);
+  const int pitch = columns.barWidth + columns.barGap;
+  const int offset = x - columns.left + columns.barGap / 2;
+  if (offset < 0) return -1;
+  const int index = offset / pitch;
+  return index < barCount ? index : -1;
+}
+
+// highlightIndex: the bar under a cursor, drawn solid with a bold, underlined
+// label; -1 for none.
 void drawReadingChart(GfxRenderer& renderer, const Rect& rect, const std::vector<ChartBar>& bars,
-                      const bool rotateBottomLabels) {
+                      const bool rotateBottomLabels, const int highlightIndex = -1) {
   if (bars.empty()) {
     return;
   }
@@ -516,11 +582,10 @@ void drawReadingChart(GfxRenderer& renderer, const Rect& rect, const std::vector
   const int chartHeight = std::max(1, baselineY - chartTop);
 
   const int barCount = static_cast<int>(bars.size());
-  const int barGap = barCount <= 7 ? 7 : 4;
-  const int minBarWidth = barCount <= 7 ? 12 : 8;
-  const int barWidth = std::max(minBarWidth, (innerRight - innerLeft - barGap * (barCount - 1)) / barCount);
-  const int usedWidth = barWidth * barCount + barGap * (barCount - 1);
-  const int chartLeft = rect.x + (rect.width - usedWidth) / 2;
+  const ChartColumns columns = chartColumns(rect, barCount);
+  const int barGap = columns.barGap;
+  const int barWidth = columns.barWidth;
+  const int chartLeft = columns.left;
   uint64_t maxValue = 1;
   for (const auto& bar : bars) {
     maxValue = std::max(maxValue, bar.readingMs);
@@ -541,11 +606,16 @@ void drawReadingChart(GfxRenderer& renderer, const Rect& rect, const std::vector
       barHeight = 6;
     }
 
+    const bool highlighted = index == highlightIndex;
     const int barY = baselineY - barHeight;
     if (barHeight > 0) {
-      renderer.fillRectDither(barX + 1, barY + 1, std::max(0, barWidth - 2), std::max(0, barHeight - 2),
-                              Color::LightGray);
-      renderer.drawRect(barX, barY, barWidth, barHeight);
+      if (highlighted) {
+        renderer.fillRect(barX, barY, barWidth, barHeight);
+      } else {
+        renderer.fillRectDither(barX + 1, barY + 1, std::max(0, barWidth - 2), std::max(0, barHeight - 2),
+                                Color::LightGray);
+        renderer.drawRect(barX, barY, barWidth, barHeight);
+      }
     } else {
       renderer.drawLine(barX, baselineY - 1, barX + barWidth, baselineY - 1);
     }
@@ -561,10 +631,14 @@ void drawReadingChart(GfxRenderer& renderer, const Rect& rect, const std::vector
       const int rotatedY = bottomLabelY + (bottomLabelAreaHeight + labelWidth) / 2;
       renderer.drawTextRotated90CW(SMALL_FONT_ID, rotatedX, rotatedY, bars[index].bottomLabel.c_str());
     } else {
-      const int labelWidth =
-          renderer.getTextWidth(SMALL_FONT_ID, bars[index].bottomLabel.c_str(), EpdFontFamily::REGULAR);
+      const EpdFontFamily::Style style = highlighted ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+      const int labelWidth = renderer.getTextWidth(SMALL_FONT_ID, bars[index].bottomLabel.c_str(), style);
       renderer.drawText(SMALL_FONT_ID, barX + (barWidth - labelWidth) / 2, bottomLabelY + 2,
-                        bars[index].bottomLabel.c_str());
+                        bars[index].bottomLabel.c_str(), true, style);
+      if (highlighted) {
+        const int underlineY = bottomLabelY + 2 + renderer.getLineHeight(SMALL_FONT_ID);
+        renderer.drawLine(barX, underlineY, barX + barWidth - 1, underlineY, 2, true);
+      }
     }
   }
 }
@@ -666,12 +740,30 @@ MonthSummary buildMonthSummary(const int year, const unsigned month) {
   return summary;
 }
 
-std::array<HeatmapCell, 42> buildHeatmapCells(const int year, const unsigned month,
-                                              const uint32_t referenceDayOrdinal) {
-  std::array<HeatmapCell, 42> cells{};
+// The Monday-first 6x7 calendar starts on the Monday on or before the 1st.
+uint32_t heatmapGridStart(const int year, const unsigned month) {
   const uint32_t firstDayOrdinal = TimeUtils::getDayOrdinalForDate(year, month, 1);
   const int firstWeekday = static_cast<int>((firstDayOrdinal + 3U) % 7U);  // Monday = 0
-  const uint32_t gridStartOrdinal = firstDayOrdinal - static_cast<uint32_t>(firstWeekday);
+  return firstDayOrdinal - static_cast<uint32_t>(firstWeekday);
+}
+
+constexpr int HEATMAP_CELLS = 42;
+
+// Cell index (0..41) under a point in the calendar grid, or -1.
+int heatmapCellAt(const Rect& grid, const int x, const int y) {
+  const int cellWidth = (grid.width - HEATMAP_GRID_GAP * 6) / 7;
+  const int cellHeight = (grid.height - HEATMAP_GRID_GAP * 5) / 6;
+  if (x < grid.x || y < grid.y || cellWidth <= 0 || cellHeight <= 0) return -1;
+  const int col = (x - grid.x) / (cellWidth + HEATMAP_GRID_GAP);
+  const int row = (y - grid.y) / (cellHeight + HEATMAP_GRID_GAP);
+  if (col >= 7 || row >= 6) return -1;
+  return row * 7 + col;
+}
+
+std::array<HeatmapCell, 42> buildHeatmapCells(const int year, const unsigned month, const uint32_t referenceDayOrdinal,
+                                              const uint32_t selectedDayOrdinal) {
+  std::array<HeatmapCell, 42> cells{};
+  const uint32_t gridStartOrdinal = heatmapGridStart(year, month);
 
   for (size_t index = 0; index < cells.size(); ++index) {
     auto& cell = cells[index];
@@ -683,6 +775,7 @@ std::array<HeatmapCell, 42> buildHeatmapCells(const int year, const unsigned mon
     cell.day = cellDay;
     cell.inViewedMonth = cellYear == year && cellMonth == month;
     cell.isReferenceDay = cell.inViewedMonth && referenceDayOrdinal != 0 && cell.dayOrdinal == referenceDayOrdinal;
+    cell.isSelected = selectedDayOrdinal != 0 && cell.dayOrdinal == selectedDayOrdinal;
   }
 
   size_t readingIndex = 0;
@@ -733,6 +826,11 @@ void drawHeatCell(GfxRenderer& renderer, const Rect& rect, const HeatmapCell& ce
   if (cell.isReferenceDay) {
     renderer.drawRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, level >= 4 ? false : true);
   }
+  // The cursor: a heavy frame drawn out into the gap around the cell, so it
+  // reads on every fill level (the gap is always white).
+  if (cell.isSelected) {
+    renderer.drawRect(rect.x - 3, rect.y - 3, rect.width + 6, rect.height + 6, 3, true);
+  }
 }
 
 void drawLegendSwatch(GfxRenderer& renderer, const Rect& rect, const int level) {
@@ -777,10 +875,44 @@ void drawLegend(GfxRenderer& renderer, const Rect& rect) {
   const int itemWidth = rect.width / LEVEL_COUNT;
   for (int index = 0; index < LEVEL_COUNT; ++index) {
     const int itemX = rect.x + index * itemWidth;
-    const Rect swatch{itemX + 6, rect.y + 3, LEGEND_SWATCH_SIZE, LEGEND_SWATCH_SIZE};
+    const Rect swatch{itemX + 6, rect.y + (rect.height - LEGEND_SWATCH_SIZE) / 2, LEGEND_SWATCH_SIZE,
+                      LEGEND_SWATCH_SIZE};
     drawLegendSwatch(renderer, swatch, LEVELS[index].level);
-    renderer.drawText(SMALL_FONT_ID, itemX + 28, rect.y + 6, LEVELS[index].label);
+    renderer.drawText(SMALL_FONT_ID, itemX + 28, rect.y + (rect.height - renderer.getLineHeight(SMALL_FONT_ID)) / 2,
+                      LEVELS[index].label);
   }
+}
+// The "< label >" row at the top of Month and Year: the period on screen,
+// centred, between chevrons that step to the previous / next one (a chevron is
+// left out where there is nothing to step to). Full Touch taps them
+// (periodStepperDelta).
+constexpr int STEPPER_ICON = 24;
+
+void drawPeriodStepper(const GfxRenderer& renderer, const Rect& rect, const char* label, const bool canPrevious,
+                       const bool canNext) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int iconY = rect.y + (rect.height - STEPPER_ICON) / 2;
+  if (canPrevious) {
+    renderer.drawIcon(ChevronLeft24Icon, rect.x + metrics.contentSidePadding, iconY, STEPPER_ICON, STEPPER_ICON);
+  }
+  if (canNext) {
+    renderer.drawIcon(ChevronRight24Icon, rect.x + rect.width - metrics.contentSidePadding - STEPPER_ICON, iconY,
+                      STEPPER_ICON, STEPPER_ICON);
+  }
+  const int textWidth = renderer.getTextWidth(UI_12_FONT_ID, label, EpdFontFamily::BOLD);
+  const int textY = rect.y + (rect.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2;
+  renderer.drawText(UI_12_FONT_ID, rect.x + (rect.width - textWidth) / 2, textY, label, true, EpdFontFamily::BOLD);
+  renderer.drawLine(rect.x, rect.y + rect.height - 1, rect.x + rect.width - 1, rect.y + rect.height - 1, true);
+}
+
+// A tap in the stepper row: -1 on its left third (previous), +1 on its right
+// third (next), 0 elsewhere. The thirds are much bigger than the chevrons, so
+// they are easy to hit.
+[[maybe_unused]] int periodStepperDelta(const Rect& rect, const int x, const int y) {
+  if (y < rect.y || y >= rect.y + rect.height) return 0;
+  if (x < rect.x + rect.width / 3) return -1;
+  if (x >= rect.x + rect.width - rect.width / 3) return 1;
+  return 0;
 }
 }  // namespace
 
@@ -797,10 +929,12 @@ void ReadingStatsActivity::onEnter() {
     fullRefreshNext = true;  // orientation flips must full-refresh to avoid ghosting
   }
 
-  currentPage = PAGE_OVERVIEW;
+  // Open on the section list.
+  currentPage = ROOT;
+  rootSelectedIndex = 0;
   selectedItemIndex = 0;
+  scrollOffset = 0;
   resolveReferenceMonth(viewedYear, viewedMonth);
-  loadClippedBooks();
 
   waitForConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
   waitForBackRelease = false;
@@ -816,16 +950,38 @@ void ReadingStatsActivity::onExit() {
   Activity::onExit();
 }
 
-void ReadingStatsActivity::changePage(const int delta) {
-  currentPage += delta;
-  while (currentPage < 0) {
-    currentPage += TOTAL_STATS_PAGES;
+void ReadingStatsActivity::openPage(const int page) {
+  if (page < 0 || page >= TOTAL_STATS_PAGES) return;
+  currentPage = page;
+  scrollOffset = 0;  // each section always opens at the top
+  maxScroll = 0;
+  // The row-list sections open with their first row focused, so Confirm acts
+  // on it straight away; the others have nothing to focus.
+  const bool rowList = page == PAGE_STARTED_BOOKS || page == PAGE_SESSIONS;
+  selectedItemIndex = (rowList && currentPageItemCount() > 0) ? 1 : 0;
+  monthOpenedFromYear = false;
+  // Month and Year act on Confirm's release: swallow the release of the press
+  // that opened them.
+  waitForConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+  if (page == PAGE_MONTHLY) {
+    // The calendar opens on this month, cursor on today.
+    resolveReferenceMonth(viewedYear, viewedMonth);
+    resetSelectedDay();
+  } else if (page == PAGE_YEAR) {
+    resolveReferenceMonth(yearViewed, yearSelectedMonth);
+    int firstYear = 0;
+    int lastYear = 0;
+    getReadingYearRange(firstYear, lastYear);
+    if (lastYear != 0) yearViewed = std::clamp(yearViewed, firstYear, lastYear);
   }
-  while (currentPage >= TOTAL_STATS_PAGES) {
-    currentPage -= TOTAL_STATS_PAGES;
-  }
-  // Confirm-on-ribbon advanced the tab; stay on the ribbon so successive
-  // confirms keep cycling tabs (matches SettingsActivity::loop's path).
+  requestUpdate();
+}
+
+void ReadingStatsActivity::closePage() {
+  rootSelectedIndex = currentPage;
+  currentPage = ROOT;
+  scrollOffset = 0;
+  maxScroll = 0;
   selectedItemIndex = 0;
   requestUpdate();
 }
@@ -841,9 +997,217 @@ void ReadingStatsActivity::changeViewedMonth(const int delta) {
     month -= 12;
     year++;
   }
-  viewedYear = year;
-  viewedMonth = static_cast<unsigned>(month);
+  int currentYear = 0;
+  unsigned currentMonth = 0;
+  unsigned currentDay = 1;
+  if (selectedDayOrdinal == 0 ||
+      !TimeUtils::getDateFromDayOrdinal(selectedDayOrdinal, currentYear, currentMonth, currentDay)) {
+    currentDay = 1;
+  }
+  const unsigned day = std::min(currentDay, getDaysInMonth(year, static_cast<unsigned>(month)));
+  setSelectedDay(TimeUtils::getDayOrdinalForDate(year, static_cast<unsigned>(month), day));
+}
+
+void ReadingStatsActivity::setSelectedDay(const uint32_t dayOrdinal) {
+  if (dayOrdinal == 0) return;
+  selectedDayOrdinal = dayOrdinal;
+  int year = 0;
+  unsigned month = 0;
+  unsigned day = 0;
+  if (TimeUtils::getDateFromDayOrdinal(dayOrdinal, year, month, day)) {
+    viewedYear = year;
+    viewedMonth = month;
+  }
   requestUpdate();
+}
+
+void ReadingStatsActivity::moveSelectedDay(const int deltaDays) {
+  if (selectedDayOrdinal == 0) {
+    resetSelectedDay();
+  }
+  const int64_t next = static_cast<int64_t>(selectedDayOrdinal) + deltaDays;
+  setSelectedDay(static_cast<uint32_t>(std::max<int64_t>(1, next)));
+}
+
+// Cursor on today when today is in the viewed month, else on the month's first
+// day with reading, else on the 1st.
+void ReadingStatsActivity::resetSelectedDay() {
+  int year = 0;
+  unsigned month = 0;
+  unsigned day = 0;
+  const uint32_t referenceDayOrdinal = getDisplayReferenceDayOrdinal();
+  if (referenceDayOrdinal != 0 && TimeUtils::getDateFromDayOrdinal(referenceDayOrdinal, year, month, day) &&
+      year == viewedYear && month == viewedMonth) {
+    selectedDayOrdinal = referenceDayOrdinal;
+    return;
+  }
+  const uint32_t monthStart = TimeUtils::getDayOrdinalForDate(viewedYear, viewedMonth, 1);
+  const uint32_t monthEnd =
+      TimeUtils::getDayOrdinalForDate(viewedYear, viewedMonth, getDaysInMonth(viewedYear, viewedMonth));
+  for (const auto& readingDay : READING_STATS.getReadingDays()) {
+    if (readingDay.readingMs > 0 && readingDay.dayOrdinal >= monthStart && readingDay.dayOrdinal <= monthEnd) {
+      selectedDayOrdinal = readingDay.dayOrdinal;
+      return;
+    }
+  }
+  selectedDayOrdinal = monthStart;
+}
+
+// The books read on the selected day (ReadingDayDetailActivity).
+void ReadingStatsActivity::openSelectedDay() {
+  if (selectedDayOrdinal == 0) return;
+  startActivityForResult(std::make_unique<ReadingDayDetailActivity>(renderer, mappedInput, selectedDayOrdinal),
+                         [this](const ActivityResult&) {
+                           guardBackReturn();
+                           requestUpdate();
+                         });
+}
+
+// Month controls:
+//   Left/Right  previous/next day     Up/Down  previous/next week
+//   Confirm     the day's books       hold any arrow to keep moving
+// Walking off either edge of the month turns the calendar with the cursor.
+// Full Touch: tap a day to select it, tap it again to open it (a greyed day
+// from a neighbouring month turns the calendar); swipe up/down for the next or
+// previous month.
+void ReadingStatsActivity::loopMonth() {
+  switch (TouchListNav::pageSwipeDelta(mappedInput)) {
+    case +1:
+      changeViewedMonth(1);
+      return;
+    case -1:
+      changeViewedMonth(-1);
+      return;
+    default:
+      break;
+  }
+#if FREEINK_CAP_TOUCH
+  if (CrossPointSettings::FULL_TOUCH_UI) {
+    int lx, ly;
+    const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+    if (contact != TouchListNav::Contact::None) {
+      // The stepper's chevrons act on a completed tap only (never on a Press).
+      if (const int step = periodStepperDelta(periodStepperRect(), lx, ly); step != 0) {
+        if (contact == TouchListNav::Contact::Tap) changeViewedMonth(step);
+        return;
+      }
+      const int cell = heatmapCellAt(monthGridRect(), lx, ly);
+      if (cell >= 0) {
+        const uint32_t ordinal = heatmapGridStart(viewedYear, viewedMonth) + static_cast<uint32_t>(cell);
+        const bool activate = TouchListNav::tapActivates(mappedInput, contact, static_cast<int>(ordinal),
+                                                         static_cast<int>(selectedDayOrdinal));
+        if (ordinal != selectedDayOrdinal) setSelectedDay(ordinal);
+        if (activate) openSelectedDay();
+      }
+      return;
+    }
+  }
+#endif
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    openSelectedDay();
+    return;
+  }
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this] { moveSelectedDay(-1); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this] { moveSelectedDay(1); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, [this] { moveSelectedDay(-7); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down}, [this] { moveSelectedDay(7); });
+}
+
+// Moves the month cursor, carrying into the neighbouring year while there is
+// reading data there (Dec -> next Jan, Jan -> previous Dec).
+void ReadingStatsActivity::moveYearMonth(const int delta) {
+  int firstYear = 0;
+  int lastYear = 0;
+  getReadingYearRange(firstYear, lastYear);
+  int month = static_cast<int>(yearSelectedMonth) + delta;
+  if (month < 1) {
+    if (yearViewed > firstYear) {
+      yearViewed--;
+      month = 12;
+    } else {
+      month = 1;
+    }
+  } else if (month > 12) {
+    if (yearViewed < lastYear) {
+      yearViewed++;
+      month = 1;
+    } else {
+      month = 12;
+    }
+  }
+  yearSelectedMonth = static_cast<unsigned>(month);
+  requestUpdate();
+}
+
+void ReadingStatsActivity::changeViewedYear(const int delta) {
+  int firstYear = 0;
+  int lastYear = 0;
+  getReadingYearRange(firstYear, lastYear);
+  const int next = std::clamp(yearViewed + delta, firstYear, lastYear);
+  if (next == yearViewed) return;
+  yearViewed = next;
+  requestUpdate();
+}
+
+// Drill from a Year bar into that month's calendar. Back returns to Year.
+void ReadingStatsActivity::openYearMonth() {
+  viewedYear = yearViewed;
+  viewedMonth = yearSelectedMonth;
+  resetSelectedDay();
+  monthOpenedFromYear = true;
+  currentPage = PAGE_MONTHLY;
+  requestUpdate();
+}
+
+// Year controls:
+//   Left/Right  previous/next month   Up/Down  previous/next year
+//   Confirm     open that month's calendar
+// Full Touch: tap a bar to select it, tap it again to open it; swipe up/down
+// for the next or previous year.
+void ReadingStatsActivity::loopYear() {
+  switch (TouchListNav::pageSwipeDelta(mappedInput)) {
+    case +1:
+      changeViewedYear(1);
+      return;
+    case -1:
+      changeViewedYear(-1);
+      return;
+    default:
+      break;
+  }
+#if FREEINK_CAP_TOUCH
+  if (CrossPointSettings::FULL_TOUCH_UI) {
+    int lx, ly;
+    const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+    if (contact != TouchListNav::Contact::None) {
+      if (const int step = periodStepperDelta(periodStepperRect(), lx, ly); step != 0) {
+        if (contact == TouchListNav::Contact::Tap) changeViewedYear(step);
+        return;
+      }
+      const Rect chart = yearChartRect();
+      const int bar = (ly >= chart.y && ly < chart.y + chart.height) ? chartBarAt(chart, 12, lx) : -1;
+      if (bar >= 0) {
+        const int selectedBar = static_cast<int>(yearSelectedMonth) - 1;
+        const bool activate = TouchListNav::tapActivates(mappedInput, contact, bar, selectedBar);
+        yearSelectedMonth = static_cast<unsigned>(bar + 1);
+        if (activate) {
+          openYearMonth();
+        } else if (bar != selectedBar) {
+          requestUpdate();
+        }
+      }
+      return;
+    }
+  }
+#endif
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    openYearMonth();
+    return;
+  }
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this] { moveYearMonth(-1); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this] { moveYearMonth(1); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, [this] { changeViewedYear(-1); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down}, [this] { changeViewedYear(1); });
 }
 
 void ReadingStatsActivity::loop() {
@@ -855,12 +1219,23 @@ void ReadingStatsActivity::loop() {
     return;
   }
 
+  // Back acts on the RELEASE frame, in every mode: Full Touch's injected swipe
+  // and action-bar tap press on one frame and release on the next, so acting on
+  // the press too would make one Back do two things. A section returns to the
+  // list; the list closes Stats.
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    // Closes from any tab, in every mode. Full Touch used to step to the
-    // previous tab here and close only from the first; that made leaving take
-    // as many gestures as there are tabs, and the ribbon is directly tappable
-    // anyway. See the press handler below for why Full Touch acts on release.
-    finish();
+    if (currentPage == ROOT) {
+      finish();
+    } else if (currentPage == PAGE_MONTHLY && monthOpenedFromYear) {
+      // Back up one level of the Year -> Month drill-down, cursor on the month.
+      monthOpenedFromYear = false;
+      yearViewed = viewedYear;
+      yearSelectedMonth = viewedMonth;
+      currentPage = PAGE_YEAR;
+      requestUpdate();
+    } else {
+      closePage();
+    }
     return;
   }
 
@@ -871,22 +1246,57 @@ void ReadingStatsActivity::loop() {
     return;
   }
 
-#if FREEINK_CAP_TOUCH
-  // Full Touch: a tap on a tab selects that category directly; on the Books,
-  // Sessions and Clippings tabs a tap on a row selects it, and a second tap on the
-  // selected row opens it. Both hit-tests need the raw point, so this reads
-  // wasTapPoint directly instead of the TouchListNav helper (mirrors
-  // SettingsActivity).
-  if (CrossPointSettings::FULL_TOUCH_UI) {
-    // Swipe right = next tab, wrapping like Confirm-on-the-ribbon does. The
-    // leftward swipe is Back and walks back out through the tabs (above).
-    if (TouchListNav::tabSwipeNext(mappedInput)) {
-      changePage(1);
-      scrollOffset = 0;  // each tab always opens at the top
+  if (currentPage == ROOT) {
+    // Section list: the same controls as the Settings root.
+    int tappedIndex;
+    switch (TouchListNav::tapRow(mappedInput, rootListRect(), TOTAL_STATS_PAGES, rootSelectedIndex,
+                                 /*hasSubtitle=*/true, tappedIndex)) {
+      case TouchListNav::TapResult::SelectionMoved:
+        rootSelectedIndex = tappedIndex;
+        requestUpdate();
+        return;
+      case TouchListNav::TapResult::Activated:
+        openPage(tappedIndex);
+        return;
+      case TouchListNav::TapResult::None:
+        break;
+    }
+    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      openPage(rootSelectedIndex);
       return;
     }
+    buttonNavigator.onNextRelease([this] {
+      rootSelectedIndex = ButtonNavigator::nextIndex(rootSelectedIndex, TOTAL_STATS_PAGES);
+      requestUpdate();
+    });
+    buttonNavigator.onPreviousRelease([this] {
+      rootSelectedIndex = ButtonNavigator::previousIndex(rootSelectedIndex, TOTAL_STATS_PAGES);
+      requestUpdate();
+    });
+    const int pageItems = GUI.listGeometry(rootListRect(), rootSelectedIndex, /*hasSubtitle=*/true).pageItems;
+    if (TouchListNav::pageSwipe(mappedInput, TOTAL_STATS_PAGES, pageItems, rootSelectedIndex)) {
+      requestUpdate();
+    }
+    return;
+  }
+
+  if (currentPage == PAGE_MONTHLY) {
+    loopMonth();
+    return;
+  }
+  if (currentPage == PAGE_YEAR) {
+    loopYear();
+    return;
+  }
+
+#if FREEINK_CAP_TOUCH
+  // Full Touch: on the Books and Sessions sections a tap on a row
+  // selects it, and a second tap on the selected row opens it. The hit-tests
+  // need the raw point, so this reads wasTapPoint directly instead of the
+  // TouchListNav helper.
+  if (CrossPointSettings::FULL_TOUCH_UI) {
     int lx, ly;
-    // Long tap on a Books-tab row = the hold-Confirm "remove stats entry" for
+    // Long tap on a Books-section row = the hold-Confirm "remove stats entry" for
     // that row. Suppress the contact so the lift doesn't also tap.
     if (currentPage == PAGE_STARTED_BOOKS && mappedInput.wasTouchLongPressPoint(lx, ly)) {
       const int rowIndex = GUI.hitTestList(listRect(), currentPageItemCount(), selectedItemIndex - 1, true, lx, ly);
@@ -897,40 +1307,29 @@ void ReadingStatsActivity::loop() {
         return;
       }
     }
-    if (mappedInput.wasTapPoint(lx, ly)) {
-      std::vector<TabInfo> tabs;
-      buildTabs(tabs);
-      const int tabIndex = GUI.hitTestTabBar(renderer, tabBarRect(), tabs, lx, ly);
-      if (tabIndex >= 0) {
-        currentPage = tabIndex;
-        scrollOffset = 0;       // each tab always opens at the top
-        selectedItemIndex = 0;  // focus moves to the tab bar, as in the button flow
-        requestUpdate();
-        return;
-      }
-      if (currentPage == PAGE_OVERVIEW) {
+    const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+    if (contact != TouchListNav::Contact::None) {
+      if (currentPage == PAGE_OVERVIEW && contact == TouchListNav::Contact::Tap) {
+        // The button scrolls with the page: ignore the part hidden under the header.
         const Rect button = hardcoverButtonRect();
         if (lx >= button.x && lx < button.x + button.width && ly >= button.y && ly < button.y + button.height &&
-            ly >= tabBarRect().y + tabBarRect().height) {
+            ly >= pageContentTop()) {
           openHardcoverPush();
           return;
         }
       }
-      if (currentPage == PAGE_STARTED_BOOKS || currentPage == PAGE_SESSIONS ||
-          (currentPage == PAGE_CLIPPINGS && !clippedBooks.empty())) {
+      if (currentPage == PAGE_STARTED_BOOKS || currentPage == PAGE_SESSIONS) {
         // selectedItemIndex - 1 mirrors what render() passes to drawList, so
-        // the hit-test sees the same visible page (-1 = ribbon focused, no
-        // row highlighted).
+        // the hit-test sees the same visible page.
         const int rowIndex = GUI.hitTestList(listRect(), currentPageItemCount(), selectedItemIndex - 1, true, lx, ly);
         if (rowIndex >= 0) {
-          const bool activate = TouchListNav::tapActivates(rowIndex + 1, selectedItemIndex);
+          const bool activate = TouchListNav::tapActivates(mappedInput, contact, rowIndex + 1, selectedItemIndex);
+          const bool moved = rowIndex + 1 != selectedItemIndex;
           selectedItemIndex = rowIndex + 1;
           if (!activate) {
-            requestUpdate();
+            if (moved) requestUpdate();
           } else if (currentPage == PAGE_STARTED_BOOKS) {
             openSelectedBook();
-          } else if (currentPage == PAGE_CLIPPINGS) {
-            openSelectedClippings();
           } else {
             openSelectedSessionEditor();
           }
@@ -941,23 +1340,14 @@ void ReadingStatsActivity::loop() {
   }
 #endif
 
-  // Mirrors SettingsActivity's controls so the two tabbed screens behave
-  // identically. The "ribbon" is selectedItemIndex == 0 (the tab bar at
-  // the top); positions 1..N are the content rows on the current page.
-  //   Confirm on ribbon         → advance to next tab
+  // Inside a section:
   //   Confirm on item           → page-specific action (open book, edit session)
-  //   Back on item              → return to ribbon
-  //   Back on ribbon            → exit Stats
-  //   short Up/Down/Left/Right  → cycle selection through {ribbon + items}
-  //   long  Up/Down/Left/Right  → cycle to adjacent tab directly
-  // Monthly is the one special case: it has zero content items, so Up/Down
-  // is repurposed to step the viewed month while selectedItemIndex stays 0.
-  bool hasChangedPage = false;
-
+  //   Up/Down/Left/Right        → move through the rows, or scroll the page
+  //   Back                      → back to the section list (handled above)
+  // Month and Year have their own cursors (loopMonth / loopYear above).
   if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
     if (selectedItemIndex == 0) {
-      changePage(1);
-      return;
+      return;  // nothing focused (scrolling pages, Monthly, an empty list)
     }
     if (currentPage == PAGE_OVERVIEW) {
       openHardcoverPush();
@@ -975,54 +1365,15 @@ void ReadingStatsActivity::loop() {
       openSelectedSessionEditor();
       return;
     }
-    if (currentPage == PAGE_CLIPPINGS) {
-      openSelectedClippings();
-      return;
-    }
-    // Pages without per-item actions (Profile/Weekly/Monthly/Year): no-op on
-    // content positions. selectedItemIndex stays at 0 on those pages anyway
-    // because currentPageItemCount() returns 0.
+    // Pages without per-item actions (Profile/Weekly/Rhythm/Library): no-op.
+    // selectedItemIndex stays at 0 on those pages anyway because
+    // currentPageItemCount() returns 0.
     return;
-  }
-
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-#if FREEINK_CAP_TOUCH
-    // Full Touch handles Back on the RELEASE frame (top of loop). Both an
-    // injected swipe and an action-bar tap press on one frame and release on
-    // the next, so this press frame runs first and must do nothing at all —
-    // otherwise one Back would do two things: reset row focus here, then close
-    // on the release. The row→ribbon step is not part of the way out in Full
-    // Touch anyway (taps move the cursor; there is nothing to back out of).
-    if (CrossPointSettings::FULL_TOUCH_UI) {
-      return;
-    }
-#endif
-    if (selectedItemIndex > 0) {
-      selectedItemIndex = 0;
-      requestUpdate();
-    } else {
-      finish();
-    }
-    return;
-  }
-
-  // Monthly's month-stepper hijacks short Up/Down. Doing this before the
-  // generic navigator keeps the controls familiar: pressing Up/Down on the
-  // Monthly heatmap steps months even when nothing is "selected" inside it.
-  if (currentPage == PAGE_MONTHLY && selectedItemIndex == 0) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Up)) {
-      changeViewedMonth(-1);
-      return;
-    }
-    if (mappedInput.wasReleased(MappedInputManager::Button::Down)) {
-      changeViewedMonth(1);
-      return;
-    }
   }
 
   // Overview's one selectable item is the Push to Hardcover button pinned to the
-  // top of its content. It sits between the ribbon and the scrolled content: at
-  // the top of the page Down focuses it, and Down again leaves it and scrolls.
+  // top of its content. At the top of the page Down focuses it, and Down again
+  // leaves it and scrolls.
   if (currentPage == PAGE_OVERVIEW) {
     const bool down = mappedInput.wasReleased(MappedInputManager::Button::Down) ||
                       mappedInput.wasReleased(MappedInputManager::Button::Right);
@@ -1043,9 +1394,8 @@ void ReadingStatsActivity::loop() {
     }
   }
 
-  // Overview and Weekly scroll vertically when their content overflows. Short
-  // Up/Down OR Left/Right step the scroll offset; long-press still cycles tabs
-  // via the navigator below. maxScroll is set during render.
+  // The long sections scroll vertically when their content overflows. Up/Down
+  // OR Left/Right step the scroll offset. maxScroll is set during render.
   const bool scrollablePage = (currentPage == PAGE_OVERVIEW || currentPage == PAGE_PROFILE ||
                                currentPage == PAGE_WEEKLY || currentPage == PAGE_RHYTHM || currentPage == PAGE_LIBRARY);
   if (scrollablePage && selectedItemIndex == 0 && maxScroll > 0) {
@@ -1085,41 +1435,34 @@ void ReadingStatsActivity::loop() {
   }
 
   const int pageItemCount = currentPageItemCount();
-  const int navTotal = pageItemCount + 1;  // +1 for the ribbon
-
-  buttonNavigator.onNextRelease([this, navTotal] {
-    selectedItemIndex = ButtonNavigator::nextIndex(selectedItemIndex, navTotal);
-    requestUpdate();
-  });
-  buttonNavigator.onPreviousRelease([this, navTotal] {
-    selectedItemIndex = ButtonNavigator::previousIndex(selectedItemIndex, navTotal);
-    requestUpdate();
-  });
-
-  buttonNavigator.onNextContinuous([this, &hasChangedPage] {
-    hasChangedPage = true;
-    currentPage = ButtonNavigator::nextIndex(currentPage, TOTAL_STATS_PAGES);
-    requestUpdate();
-  });
-  buttonNavigator.onPreviousContinuous([this, &hasChangedPage] {
-    hasChangedPage = true;
-    currentPage = ButtonNavigator::previousIndex(currentPage, TOTAL_STATS_PAGES);
-    requestUpdate();
-  });
-
-  if (hasChangedPage) {
-    // Reset scroll so each tab always opens at the top.
-    scrollOffset = 0;
-    // Same rule as SettingsActivity: keep the ribbon focus on the ribbon, or
-    // hop to the first content row of the new tab if the user was already in
-    // the list (clamped to the new page's actual count).
-    const int newItemCount = currentPageItemCount();
-    if (selectedItemIndex == 0 || newItemCount == 0) {
-      selectedItemIndex = 0;
-    } else {
-      selectedItemIndex = 1;
-    }
+  if (pageItemCount == 0) {
+    return;
   }
+
+  if (currentPage == PAGE_OVERVIEW) {
+    // Unscrolled Overview: focus toggles between nothing (0) and the button (1).
+    buttonNavigator.onNextRelease([this] {
+      selectedItemIndex = ButtonNavigator::nextIndex(selectedItemIndex, 2);
+      requestUpdate();
+    });
+    buttonNavigator.onPreviousRelease([this] {
+      selectedItemIndex = ButtonNavigator::previousIndex(selectedItemIndex, 2);
+      requestUpdate();
+    });
+    return;
+  }
+
+  // Row-list sections: the cursor cycles through rows 1..N.
+  buttonNavigator.onNextRelease([this, pageItemCount] {
+    const int row = selectedItemIndex > 0 ? selectedItemIndex - 1 : pageItemCount - 1;
+    selectedItemIndex = ButtonNavigator::nextIndex(row, pageItemCount) + 1;
+    requestUpdate();
+  });
+  buttonNavigator.onPreviousRelease([this, pageItemCount] {
+    const int row = selectedItemIndex > 0 ? selectedItemIndex - 1 : 0;
+    selectedItemIndex = ButtonNavigator::previousIndex(row, pageItemCount) + 1;
+    requestUpdate();
+  });
 }
 
 int ReadingStatsActivity::currentPageItemCount() const {
@@ -1134,10 +1477,6 @@ int ReadingStatsActivity::currentPageItemCount() const {
       const int undated = static_cast<int>(collectUndatedSessionIndices().size());
       return std::min(undated, SESSIONS_PER_PAGE);
     }
-    case PAGE_CLIPPINGS:
-      // Unlike Books/Sessions this list pages (drawList handles it), since the point is
-      // finding a quote in any book.
-      return static_cast<int>(clippedBooks.size());
     default:
       return 0;
   }
@@ -1154,14 +1493,14 @@ void ReadingStatsActivity::openHardcoverPush() {
 // content below the sync-status row. Shared by render() and tap hit-testing.
 Rect ReadingStatsActivity::hardcoverButtonRect() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing;
+  const int contentTop = pageContentTop();
   return Rect{metrics.contentSidePadding, contentTop - scrollOffset + SUMMARY_ROW_HEIGHT + HARDCOVER_BUTTON_GAP,
               renderer.getScreenWidth() - metrics.contentSidePadding * 2, HARDCOVER_BUTTON_HEIGHT};
 }
 
 void ReadingStatsActivity::openSelectedBook() {
   const auto books = getUnfinishedBooks();
-  // selectedItemIndex == 0 is the ribbon; content rows start at 1.
+  // Content rows start at 1 (0 = nothing focused).
   const int bookRow = selectedItemIndex - 1;
   if (bookRow < 0 || bookRow >= static_cast<int>(books.size())) {
     return;
@@ -1174,32 +1513,8 @@ void ReadingStatsActivity::openSelectedBook() {
                          });
 }
 
-void ReadingStatsActivity::loadClippedBooks() {
-  clippedBooks.clear();
-  clippedBooks.reserve(16);  // typical library; getAllClippedBooks push_backs one per clipped book
-  ClippingStore::getAllClippedBooks(clippedBooks);
-  std::sort(clippedBooks.begin(), clippedBooks.end(),
-            [](const ClippedBookEntry& a, const ClippedBookEntry& b) { return a.bookTitle < b.bookTitle; });
-}
-
-void ReadingStatsActivity::openSelectedClippings() {
-  const int row = selectedItemIndex - 1;
-  if (row < 0 || row >= static_cast<int>(clippedBooks.size())) return;
-  const auto& book = clippedBooks[static_cast<size_t>(row)];
-  // Open from the list launches the reader (replacing Stats); this handler only runs on Back.
-  startActivityForResult(std::make_unique<EpubReaderClippingListActivity>(renderer, mappedInput, book.bookPath,
-                                                                          book.bookTitle, book.bookAuthor),
-                         [this](const ActivityResult&) {
-                           // Clippings may have been deleted: refresh and keep the cursor valid.
-                           loadClippedBooks();
-                           selectedItemIndex = std::min(selectedItemIndex, static_cast<int>(clippedBooks.size()));
-                           guardBackReturn();
-                           requestUpdate();
-                         });
-}
-
 void ReadingStatsActivity::openSelectedSessionEditor() {
-  // The Sessions tab only shows undated entries. Resolve the display row to a
+  // The Sessions section only shows undated entries. Resolve the display row to a
   // real sessionLog index via the same helper used at render time.
   const auto undated = collectUndatedSessionIndices();
   const int sessionCount = std::min(static_cast<int>(undated.size()), SESSIONS_PER_PAGE);
@@ -1248,25 +1563,60 @@ void ReadingStatsActivity::confirmRemoveSelectedBook() {
 
 void ReadingStatsActivity::guardBackReturn() { waitForBackRelease = true; }
 
-Rect ReadingStatsActivity::tabBarRect() const {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  return Rect{0, metrics.topPadding + metrics.headerHeight, renderer.getScreenWidth(), metrics.tabBarHeight};
+Rect ReadingStatsActivity::periodStepperRect() const {
+  return Rect{0, pageContentTop(), renderer.getScreenWidth(), MONTH_HEADER_HEIGHT};
 }
 
-// List body of the row-list tabs. Only meaningful on Books/Sessions/Clippings;
-// mirrors the exact layout math of those tabs' render branches.
+// Month: the calendar grid, below the month stepper and four summary rows (the
+// selected day, then the month's three) and above the legend. Mirrors the
+// PAGE_MONTHLY render branch.
+Rect ReadingStatsActivity::monthGridRect() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int sidePadding = metrics.contentSidePadding;
+  const int contentBottom = renderer.getScreenHeight() - metrics.buttonHintsHeight - 4;
+  const int summaryTop = pageContentTop() + MONTH_HEADER_HEIGHT + 4;
+  const int gridTop = summaryTop + SUMMARY_ROW_HEIGHT * 4 + SECTION_GAP;
+  const int legendTop = contentBottom - LEGEND_HEIGHT - 4;
+  const int gridHeight = std::max(100, legendTop - gridTop - SECTION_GAP);
+  return Rect{sidePadding, gridTop, renderer.getScreenWidth() - sidePadding * 2, gridHeight};
+}
+
+// Year: the bar chart, below the year stepper, three summary rows and the
+// selected month's sub-header. Mirrors the PAGE_YEAR render branch.
+Rect ReadingStatsActivity::yearChartRect() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int sidePadding = metrics.contentSidePadding;
+  const int contentBottom = renderer.getScreenHeight() - metrics.buttonHintsHeight - 4;
+  const int rowsTop = pageContentTop() + MONTH_HEADER_HEIGHT + 4;
+  const int chartHeaderTop = rowsTop + SUMMARY_ROW_HEIGHT * 3 + SECTION_GAP;
+  const int chartTop = chartHeaderTop + CHART_HEADER_HEIGHT + CHART_TOP_GAP;
+  const int chartHeight = std::max(120, contentBottom - chartTop);
+  return Rect{sidePadding, chartTop, renderer.getScreenWidth() - sidePadding * 2, chartHeight};
+}
+
+// Top of a section's content: directly below the header.
+int ReadingStatsActivity::pageContentTop() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  return metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+}
+
+// The section list. Same geometry as the Settings root.
+Rect ReadingStatsActivity::rootListRect() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int top = pageContentTop();
+  const int height = renderer.getScreenHeight() - (metrics.topPadding + metrics.headerHeight +
+                                                   metrics.buttonHintsHeight + metrics.verticalSpacing * 2);
+  return Rect{0, top, renderer.getScreenWidth(), height};
+}
+
+// List body of the row-list sections. Only meaningful on Books/Sessions;
+// mirrors the exact layout math of those sections' render branches.
 Rect ReadingStatsActivity::listRect() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing;
+  const int contentTop = pageContentTop();
   const int contentBottom = renderer.getScreenHeight() - metrics.buttonHintsHeight - 4;
   int listTop;
   int rowsPerPage;
-  if (currentPage == PAGE_CLIPPINGS) {
-    // Clippings paginates through every clipped book, so its list is not
-    // capped to a row count: it runs to contentBottom.
-    listTop = contentTop + LIST_HEADER_HEIGHT + LIST_HEADER_BOTTOM_GAP;
-    return Rect{0, listTop, renderer.getScreenWidth(), std::max(0, contentBottom - listTop)};
-  }
   if (currentPage == PAGE_SESSIONS) {
     const int bucketCardsTop = contentTop + LIST_HEADER_HEIGHT + 4;
     const int inboxTop = bucketCardsTop + BUCKET_CARD_HEIGHT + SECTION_GAP;
@@ -1278,58 +1628,76 @@ Rect ReadingStatsActivity::listRect() const {
   }
   // The cap is rowsPerPage rows PLUS the page-counter strip drawList takes out
   // of the bottom of whatever rect it is given — without it the strip would
-  // cost one of the four rows these tabs are supposed to show.
+  // cost one of the four rows these sections are supposed to show.
   const int listHeight =
       std::min(std::max(0, contentBottom - listTop), GUI.listRectHeightForRows(rowsPerPage, /*hasSubtitle=*/true));
   return Rect{0, listTop, renderer.getScreenWidth(), listHeight};
 }
 
-void ReadingStatsActivity::buildTabs(std::vector<TabInfo>& tabs) const {
-  const bool hasUndatedSessions = !collectUndatedSessionIndices().empty();
-  tabs.reserve(TOTAL_STATS_PAGES);
-  for (int i = 0; i < TOTAL_STATS_PAGES; ++i) {
-    tabs.push_back({I18N.get(TAB_NAMES[i]), currentPage == i, i == PAGE_SESSIONS && hasUndatedSessions});
-  }
+// The section list. The Sessions row carries the count of sessions waiting
+// for a date, the job the old tab bar's badge did.
+void ReadingStatsActivity::renderRoot() {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
+                 tr(STR_READING_STATS), nullptr);
+
+  const size_t undatedCount = collectUndatedSessionIndices().size();
+  GUI.drawList(
+      renderer, rootListRect(), TOTAL_STATS_PAGES, rootSelectedIndex,
+      [](const int index) { return std::string(I18N.get(SECTION_NAMES[index])); },
+      [](const int index) { return std::string(I18N.get(SECTION_DESCRIPTIONS[index])); },
+      [](const int index) { return SECTION_ICONS[index]; },
+      [undatedCount](const int index) {
+        return (index == PAGE_SESSIONS && undatedCount > 0) ? std::to_string(undatedCount) : std::string();
+      });
+
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  drawLyraStyleButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
 void ReadingStatsActivity::render(RenderLock&&) {
   renderer.clearScreen();
+
+  if (currentPage == ROOT) {
+    renderRoot();
+    // First paint after a forced portrait flip needs a full refresh.
+    const HalDisplay::RefreshMode refreshMode = fullRefreshNext ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH;
+    fullRefreshNext = false;
+    if (SETTINGS.darkMode) renderer.invertScreen();
+    renderer.displayBuffer(refreshMode);
+    return;
+  }
 
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int pageWidth = renderer.getScreenWidth();
   const int pageHeight = renderer.getScreenHeight();
   const int sidePadding = metrics.contentSidePadding;
   const int contentWidth = pageWidth - sidePadding * 2;
-  // Tab bar lives directly below the header. Page content starts after the tab
-  // bar and runs to contentBottom — buttonHints and a small gap.
-  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing;
+  // Page content starts below the header and runs to contentBottom —
+  // buttonHints and a small gap.
+  const int contentTop = pageContentTop();
   const int contentBottom = pageHeight - metrics.buttonHintsHeight - 4;
-  // The SCROLLING tabs (Overview/Profile/Weekly) give their bottom strip to the
+  // The SCROLLING sections (Overview/Profile/Weekly) give their bottom strip to the
   // page counter, the same strip every list screen reserves — a scroll bar
-  // alone is too easy to miss. The fixed tabs draw to contentBottom as before.
+  // alone is too easy to miss. The fixed sections draw to contentBottom as before.
   const int scrollBottom = contentBottom - metrics.pageIndicatorHeight;
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_READING_STATS),
-                 nullptr);
+  // The header names the open section (as a Settings section does).
+  const char* sectionTitle = I18N.get(SECTION_NAMES[currentPage]);
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, sectionTitle, nullptr);
 
-  std::vector<TabInfo> tabs;
-  buildTabs(tabs);
-  GUI.drawTabBar(renderer, tabBarRect(), tabs, selectedItemIndex == 0);
-
-  // Reset each render; scrollable tabs (Overview/Profile/Weekly) set it from their
+  // Reset each render; scrollable sections (Overview/Profile/Weekly) set it from their
   // measured content height so loop() knows whether Up/Down/Left/Right scroll.
   maxScroll = 0;
 
-  // Shared finish step for scrollable tabs: mask content that ran past the
-  // viewport, repaint the pinned header/tab bar, and draw a right-edge
+  // Shared finish step for scrollable sections: mask content that ran past the
+  // viewport, repaint the pinned header, and draw a right-edge
   // scrollbar. Call after drawing the page's scroll-offset content.
   auto drawScrollChrome = [&]() {
     renderer.fillRect(0, scrollBottom, pageWidth, pageHeight - scrollBottom, false);
     if (scrollOffset > 0) {
       renderer.fillRect(0, 0, pageWidth, contentTop, false);
-      GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_READING_STATS),
-                     nullptr);
-      GUI.drawTabBar(renderer, tabBarRect(), tabs, selectedItemIndex == 0);
+      GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, sectionTitle, nullptr);
     }
     if (maxScroll > 0) {
       const int trackX = pageWidth - 5;
@@ -1456,10 +1824,10 @@ void ReadingStatsActivity::render(RenderLock&&) {
       renderer.drawCenteredText(UI_10_FONT_ID, (contentTop + contentBottom) / 2, tr(STR_NO_READING_STATS));
     } else {
       // Four dimensions with wrapped breakdowns and descriptions: longer than a
-      // screenful, so the tab scrolls like Weekly.
+      // screenful, so the section scrolls like Weekly.
       const int viewportHeight = scrollBottom - contentTop;
       const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
-      constexpr int PROFILE_NAME_HEIGHT = 22;
+      const int PROFILE_NAME_HEIGHT = lineHeight - 2;
       constexpr int PROFILE_DIM_GAP = 8;
 
       const StrId dimNameIds[4] = {StrId::STR_HABIT, StrId::STR_STABILITY, StrId::STR_ENGAGEMENT, StrId::STR_DEPTH};
@@ -1523,8 +1891,8 @@ void ReadingStatsActivity::render(RenderLock&&) {
   } else if (currentPage == PAGE_STARTED_BOOKS) {
     const auto books = getUnfinishedBooks();
     const int totalBooks = static_cast<int>(books.size());
-    // Books tab is capped at one screenful — clamp both the visible-count and
-    // the selection so we don't paginate within the tab. Users see the top
+    // Books section is capped at one screenful — clamp both the visible-count and
+    // the selection so we don't paginate within the section. Users see the top
     // BOOKS_PER_PAGE titles; older ones are reachable via the per-book detail
     // screen (TODO if we ever need a longer list).
     const int bookCount = std::min(totalBooks, BOOKS_PER_PAGE);
@@ -1537,7 +1905,7 @@ void ReadingStatsActivity::render(RenderLock&&) {
     if (books.empty()) {
       renderer.drawText(UI_10_FONT_ID, sidePadding, contentRect.y + 20, tr(STR_NO_READING_STATS));
     } else {
-      // -1 highlights no row, which is what we want when the ribbon is focused.
+      // -1 highlights no row (nothing focused).
       const int highlightedRow = (selectedItemIndex > 0) ? (selectedItemIndex - 1) : -1;
       GUI.drawList(
           renderer, contentRect, bookCount, highlightedRow,
@@ -1594,7 +1962,7 @@ void ReadingStatsActivity::render(RenderLock&&) {
     }
 
     // Average daily reading over the last 7 days (labelled clearly so it isn't
-    // mistaken for "today"). Last-30-days lives on the Monthly tab now.
+    // mistaken for "today"). Last-30-days lives on the Monthly section now.
     drawMetricRow(renderer, Rect{sidePadding, y, contentWidth, SUMMARY_ROW_HEIGHT}, Last7days24Icon, tr(STR_LAST_7D),
                   ReadingStatsAnalytics::formatDurationHm(last7DaysValueMs));
     drawMetricRow(renderer, Rect{sidePadding, y + SUMMARY_ROW_HEIGHT, contentWidth, SUMMARY_ROW_HEIGHT}, Book24Icon,
@@ -1615,12 +1983,22 @@ void ReadingStatsActivity::render(RenderLock&&) {
   } else if (currentPage == PAGE_MONTHLY) {
     const uint32_t referenceDayOrdinal = getDisplayReferenceDayOrdinal();
     const auto monthSummary = buildMonthSummary(viewedYear, viewedMonth);
-    const auto cells = buildHeatmapCells(viewedYear, viewedMonth, referenceDayOrdinal);
+    const auto cells = buildHeatmapCells(viewedYear, viewedMonth, referenceDayOrdinal, selectedDayOrdinal);
     const std::string monthLabel = ReadingStatsAnalytics::formatMonthLabel(viewedYear, viewedMonth);
 
-    GUI.drawSubHeader(renderer, Rect{0, contentTop, pageWidth, MONTH_HEADER_HEIGHT}, monthLabel.c_str(), nullptr);
+    drawPeriodStepper(renderer, periodStepperRect(), monthLabel.c_str(), true, true);
 
-    const int summaryTop = contentTop + MONTH_HEADER_HEIGHT + 4;
+    // First row: the day under the cursor and its reading time.
+    uint64_t selectedDayMs = 0;
+    for (const auto& cell : cells) {
+      if (cell.isSelected) selectedDayMs = cell.readingMs;
+    }
+    const int dayRowTop = contentTop + MONTH_HEADER_HEIGHT + 4;
+    const std::string selectedDayLabel = ReadingStatsAnalytics::formatDayOrdinalLabel(selectedDayOrdinal);
+    drawMetricRow(renderer, Rect{sidePadding, dayRowTop, contentWidth, SUMMARY_ROW_HEIGHT}, Readingtime24Icon,
+                  selectedDayLabel.c_str(), ReadingStatsAnalytics::formatDurationHm(selectedDayMs));
+
+    const int summaryTop = dayRowTop + SUMMARY_ROW_HEIGHT;
     const std::string bestDayValue = monthSummary.bestDayOfMonth > 0
                                          ? ReadingStatsAnalytics::formatDurationHm(monthSummary.bestDayReadingMs) +
                                                " (" + std::to_string(monthSummary.bestDayOfMonth) + ")"
@@ -1633,17 +2011,16 @@ void ReadingStatsActivity::render(RenderLock&&) {
     drawMetricRow(renderer, Rect{sidePadding, summaryTop + SUMMARY_ROW_HEIGHT * 2, contentWidth, SUMMARY_ROW_HEIGHT},
                   Award24Icon, tr(STR_BEST_DAY), bestDayValue);
 
-    const int gridTop = summaryTop + SUMMARY_ROW_HEIGHT * 3 + SECTION_GAP;
+    const Rect grid = monthGridRect();
     const int legendTop = contentBottom - LEGEND_HEIGHT - 4;
-    const int gridHeight = std::max(100, legendTop - gridTop - SECTION_GAP);
-    const int cellWidth = (contentWidth - HEATMAP_GRID_GAP * 6) / 7;
-    const int cellHeight = (gridHeight - HEATMAP_GRID_GAP * 5) / 6;
+    const int cellWidth = (grid.width - HEATMAP_GRID_GAP * 6) / 7;
+    const int cellHeight = (grid.height - HEATMAP_GRID_GAP * 5) / 6;
 
-    for (int index = 0; index < 42; ++index) {
+    for (int index = 0; index < HEATMAP_CELLS; ++index) {
       const int row = index / 7;
       const int col = index % 7;
-      const int x = sidePadding + col * (cellWidth + HEATMAP_GRID_GAP);
-      const int y = gridTop + row * (cellHeight + HEATMAP_GRID_GAP);
+      const int x = grid.x + col * (cellWidth + HEATMAP_GRID_GAP);
+      const int y = grid.y + row * (cellHeight + HEATMAP_GRID_GAP);
       drawHeatCell(renderer, Rect{x, y, cellWidth, cellHeight}, cells[static_cast<size_t>(index)]);
     }
 
@@ -1683,12 +2060,12 @@ void ReadingStatsActivity::render(RenderLock&&) {
     for (int i = 0; i < 3; ++i) {
       const int cardX = sidePadding + i * (bucketCardWidth + BUCKET_CARD_GAP);
       AppMetricCard::Options bucketOpts;
-      bucketOpts.labelY = 38;
+      bucketOpts.labelY = uiFontScaled(38);
       AppMetricCard::draw(renderer, Rect{cardX, bucketCardsTop, bucketCardWidth, BUCKET_CARD_HEIGHT},
                           I18N.get(bucketLabels[i]), std::to_string(bucketValues[i]), bucketOpts);
     }
 
-    // The rest of the Sessions tab is an "undated inbox" — only sessions that
+    // The rest of the Sessions section is an "undated inbox" — only sessions that
     // endSession couldn't date (because the clock was invalid at the time) show
     // up here, most-recent first. Picking a date in the editor moves the session
     // out of this list and into the per-book reading-days bucket for that day.
@@ -1721,7 +2098,7 @@ void ReadingStatsActivity::render(RenderLock&&) {
         return std::string(tr(STR_UNKNOWN));
       };
 
-      // -1 highlights no row when the ribbon is focused.
+      // -1 highlights no row (nothing focused).
       const int highlightedRow = (selectedItemIndex > 0) ? (selectedItemIndex - 1) : -1;
       GUI.drawList(
           renderer, contentRect, sessionCount, highlightedRow,
@@ -1733,38 +2110,49 @@ void ReadingStatsActivity::render(RenderLock&&) {
           false);
     }
   } else if (currentPage == PAGE_YEAR) {
-    // Dedicated annual overview: year total + best month, then the year's
-    // monthly reading as a bar chart. (Yearly stats live here, not on Monthly.)
-    int annualYear = 0;
-    const auto annualBars = getAnnualReadingBars(annualYear);
-    uint64_t yearTotalMs = 0;
+    // One year at a time: the year and its total, days read and best month,
+    // then its months as bars. The bar under the cursor is drawn solid and its
+    // month is read out above the chart; Confirm opens that month's calendar.
+    const AnnualSummary annual = buildAnnualSummary(yearViewed);
     uint64_t bestMonthMs = 0;
-    std::string bestMonthLabel = "-";
-    for (const auto& bar : annualBars) {
-      yearTotalMs += bar.readingMs;
+    std::string bestMonthLabel;
+    for (const auto& bar : annual.bars) {
       if (bar.readingMs > bestMonthMs) {
         bestMonthMs = bar.readingMs;
         bestMonthLabel = bar.bottomLabel;
       }
     }
 
-    drawMetricRow(renderer, Rect{sidePadding, contentTop, contentWidth, SUMMARY_ROW_HEIGHT}, Receipttotal24Icon,
-                  tr(STR_YEAR_TOTAL), ReadingStatsAnalytics::formatDurationHm(yearTotalMs));
+    int firstYear = 0;
+    int lastYear = 0;
+    getReadingYearRange(firstYear, lastYear);
+    const std::string yearLabel = std::to_string(yearViewed);
+    drawPeriodStepper(renderer, periodStepperRect(), yearLabel.c_str(), yearViewed > firstYear, yearViewed < lastYear);
+
+    const int rowsTop = contentTop + MONTH_HEADER_HEIGHT + 4;
+    drawMetricRow(renderer, Rect{sidePadding, rowsTop, contentWidth, SUMMARY_ROW_HEIGHT}, Receipttotal24Icon,
+                  tr(STR_YEAR_TOTAL), ReadingStatsAnalytics::formatDurationHm(annual.totalMs));
+    drawMetricRow(renderer, Rect{sidePadding, rowsTop + SUMMARY_ROW_HEIGHT, contentWidth, SUMMARY_ROW_HEIGHT},
+                  Check24Icon, tr(STR_DAYS_READ), std::to_string(annual.totalDaysRead));
     const std::string bestMonthValue =
         (bestMonthMs == 0) ? std::string("-")
                            : (bestMonthLabel + " (" + ReadingStatsAnalytics::formatDurationHm(bestMonthMs) + ")");
-    drawMetricRow(renderer, Rect{sidePadding, contentTop + SUMMARY_ROW_HEIGHT, contentWidth, SUMMARY_ROW_HEIGHT},
+    drawMetricRow(renderer, Rect{sidePadding, rowsTop + SUMMARY_ROW_HEIGHT * 2, contentWidth, SUMMARY_ROW_HEIGHT},
                   Award24Icon, tr(STR_BEST_MONTH), bestMonthValue);
 
-    const int chartHeaderTop = contentTop + SUMMARY_ROW_HEIGHT * 2 + SUMMARY_GAP * 2;
-    const int chartTop = chartHeaderTop + CHART_HEADER_HEIGHT + CHART_TOP_GAP;
-    const int chartHeight = std::max(120, contentBottom - chartTop);
-    GUI.drawSubHeader(renderer, Rect{0, chartHeaderTop, pageWidth, CHART_HEADER_HEIGHT},
-                      formatAnnualReadingTitle(annualYear).c_str(), nullptr);
-    drawReadingChart(renderer, Rect{sidePadding, chartTop, contentWidth, chartHeight}, annualBars, false);
+    const int selectedIndex = static_cast<int>(yearSelectedMonth) - 1;
+    const Rect chart = yearChartRect();
+    const int chartHeaderTop = chart.y - CHART_TOP_GAP - CHART_HEADER_HEIGHT;
+    const std::string monthLabel = ReadingStatsAnalytics::formatMonthLabel(yearViewed, yearSelectedMonth);
+    const std::string monthValue =
+        ReadingStatsAnalytics::formatDurationHm(annual.bars[static_cast<size_t>(selectedIndex)].readingMs) + "  " +
+        std::to_string(annual.daysRead[static_cast<size_t>(selectedIndex)]) + " " + tr(STR_DAYS_READ);
+    GUI.drawSubHeader(renderer, Rect{0, chartHeaderTop, pageWidth, CHART_HEADER_HEIGHT}, monthLabel.c_str(),
+                      monthValue.c_str());
+    drawReadingChart(renderer, chart, annual.bars, false, selectedIndex);
   } else if (currentPage == PAGE_LIBRARY) {
     // Reading joined to the Library's metadata. Computed once per visit to the
-    // screen, on first draw of this tab (it reads the Library index from the
+    // screen, on first draw of this section (it reads the Library index from the
     // card); later draws and scrolls reuse it. A failed allocation just shows
     // the empty state: ~520 bytes, held only while Stats is open.
     if (!librarySummary) {
@@ -1836,27 +2224,10 @@ void ReadingStatsActivity::render(RenderLock&&) {
 
       drawScrollChrome();
     }
-  } else if (currentPage == PAGE_CLIPPINGS) {
-    GUI.drawSubHeader(renderer, Rect{0, contentTop, pageWidth, LIST_HEADER_HEIGHT}, tr(STR_CLIPPINGS), nullptr);
-    const int listTop = contentTop + LIST_HEADER_HEIGHT + LIST_HEADER_BOTTOM_GAP;
-    if (clippedBooks.empty()) {
-      renderer.drawText(UI_10_FONT_ID, sidePadding, listTop + 20, tr(STR_NO_CLIPPINGS));
-    } else {
-      const int highlightedRow = (selectedItemIndex > 0) ? (selectedItemIndex - 1) : -1;
-      GUI.drawList(
-          renderer, listRect(), static_cast<int>(clippedBooks.size()), highlightedRow,
-          [&](const int index) { return clippedBooks[index].bookTitle; },
-          [&](const int index) { return clippedBooks[index].bookAuthor; }, nullptr,
-          [&](const int index) { return std::to_string(clippedBooks[index].count); }, false);
-    }
   }
 
-  // Confirm advances the tab whenever the ribbon (selectedItemIndex == 0) is
-  // focused, so its hint is the next tab's name — same convention as
-  // SettingsActivity. On the Books/Sessions content rows Confirm selects the
-  // row instead, so it reads "Select" there.
-  const char* nextTabName = I18N.get(TAB_NAMES[(currentPage + 1) % TOTAL_STATS_PAGES]);
-
+  // Confirm only means something on a focused row or button, so it reads
+  // "Select" there and is blank everywhere else.
   std::string btn2;
   std::string btn3;
   std::string btn4;
@@ -1865,24 +2236,20 @@ void ReadingStatsActivity::render(RenderLock&&) {
     btn2 = tr(STR_SELECT);
     btn3 = tr(STR_DIR_UP);
     btn4 = tr(STR_DIR_DOWN);
-  } else if (currentPage == PAGE_STARTED_BOOKS || currentPage == PAGE_SESSIONS || currentPage == PAGE_CLIPPINGS) {
-    btn2 = (selectedItemIndex == 0) ? nextTabName : tr(STR_SELECT);
+  } else if (currentPage == PAGE_STARTED_BOOKS || currentPage == PAGE_SESSIONS) {
+    if (selectedItemIndex > 0) btn2 = tr(STR_SELECT);
     btn3 = tr(STR_DIR_UP);
     btn4 = tr(STR_DIR_DOWN);
-  } else if (currentPage == PAGE_MONTHLY) {
-    // Up/Down step the viewed month; Left/Right do nothing here, so leave them blank.
-    btn2 = nextTabName;
-    btn3 = tr(STR_DIR_UP);
-    btn4 = tr(STR_DIR_DOWN);
+  } else if (currentPage == PAGE_MONTHLY || currentPage == PAGE_YEAR) {
+    // Left/Right move the cursor (a day, a month); Confirm opens what is under it.
+    btn2 = tr(STR_OPEN);
+    btn3 = tr(STR_DIR_LEFT);
+    btn4 = tr(STR_DIR_RIGHT);
   } else if (maxScroll > 0) {
     // Overview/Profile/Weekly scroll when their content overflows; Up/Down (or
     // Left/Right) move the view.
-    btn2 = nextTabName;
     btn3 = tr(STR_DIR_UP);
     btn4 = tr(STR_DIR_DOWN);
-  } else {
-    // Non-scrolling tabs: only the next-tab Confirm hint is meaningful.
-    btn2 = nextTabName;
   }
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), btn2.c_str(), btn3.c_str(), btn4.c_str());
   drawLyraStyleButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
@@ -1891,11 +2258,7 @@ void ReadingStatsActivity::render(RenderLock&&) {
   const HalDisplay::RefreshMode refreshMode = fullRefreshNext ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH;
   fullRefreshNext = false;
 
-  // Match SettingsActivity — partial (FAST) refresh on every tab transition.
-  // The earlier HALF_REFRESH on non-Books pages was a leftover from when each
-  // tab change effectively redrew the whole screen via the bottom N/N
-  // pagination; with the top tab bar in place the diff between pages is
-  // small enough that FAST keeps the e-ink updates snappy without ghosting.
+  // Match SettingsActivity — partial (FAST) refresh when a section opens.
   if (SETTINGS.darkMode) renderer.invertScreen();
   renderer.displayBuffer(refreshMode);
 }

@@ -1,6 +1,8 @@
 #include <HalDisplay.h>
 #include <HalGPIO.h>
 
+#include <algorithm>
+
 // Global HalDisplay instance
 HalDisplay display;
 
@@ -125,6 +127,8 @@ void HalDisplay::refreshDisplay(HalDisplay::RefreshMode mode, bool turnOffScreen
 
 void HalDisplay::deepSleep() { einkDisplay.deepSleep(); }
 
+void HalDisplay::controllerIdle() { einkDisplay.controllerIdle(); }
+
 void HalDisplay::powerOffIdle() { einkDisplay.powerOffIdle(); }
 
 void HalDisplay::waitRefreshComplete() { einkDisplay.waitRefreshComplete(); }
@@ -154,6 +158,34 @@ void HalDisplay::writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* rows, ui
 }
 
 HalDisplay::Controller HalDisplay::getController() const { return BoardConfig::ACTIVE.displayController; }
+
+// The profile's corner radius is the rounding of the *viewable* area, which
+// itself starts viewableInsets in from the glass edge, so the clearance from
+// the screen edge is the side inset plus the radius.
+static int cornerClearance(const int radius) {
+  if (radius == 0) return 0;
+  const auto& insets = BoardConfig::ACTIVE.viewableInsets;
+  return radius + std::max<int>(insets.left, insets.right);
+}
+
+// The firmware's top status line hugs the top edge as closely as the bottom
+// one hugs the bottom (the profile's smaller top radius assumes a header
+// lowered by headerOffsetY, which this firmware does not apply), so the top
+// corners get the larger of the two radii.
+int HalDisplay::getCornerClearanceTop() const {
+  const auto& board = BoardConfig::ACTIVE;
+  return cornerClearance(std::max(board.cornerRadius, board.bottomCornerRadius));
+}
+
+int HalDisplay::getCornerClearanceBottom() const {
+  const auto& board = BoardConfig::ACTIVE;
+  return cornerClearance(board.bottomCornerRadius != 0 ? board.bottomCornerRadius : board.cornerRadius);
+}
+
+int HalDisplay::getBottomBezelInset() const {
+  const auto& board = BoardConfig::ACTIVE;
+  return std::max(3, board.viewableInsets.bottom - board.statusBarOffsetY);
+}
 
 HalDisplay::GrayscaleCapabilities HalDisplay::grayscaleCapabilities(const GrayscaleMode mode) const {
   return einkDisplay.grayscaleCapabilities(mode);

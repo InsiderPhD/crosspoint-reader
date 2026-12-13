@@ -56,12 +56,13 @@ constexpr int kStatsValueLabelGap = 1;
 constexpr int kTitleTopGap = 24;
 constexpr int kTitleChapterGap = 6;
 constexpr int kTitleMaxLines = 2;
-constexpr int kChapterMaxLines = 2;
+// Author, then the book's time left.
+constexpr int kSubtitleMaxLines = 2;
 
 constexpr int kFooterIconSize = 24;
 constexpr int kFooterIconTextGap = 14;
 constexpr int kFooterBlockHeight = 40;
-constexpr int kFooterMenuGap = 16;
+constexpr int kFooterMenuGap = 6;
 constexpr int kFooterTextGap = 12;
 
 constexpr int kMinCoverHeight = 140;
@@ -87,16 +88,33 @@ void contentInsets(const GfxRenderer& renderer, int& leftOut, int& rightOut) {
   rightOut = kContentInset + right;
 }
 
+// One stats row: bold value over its small label.
+int statsBlockHeight(const GfxRenderer& renderer) {
+  return renderer.getLineHeight(kStatsFontId) + kStatsValueLabelGap + renderer.getLineHeight(kStatsLabelFontId);
+}
+
+// Rows the column would like: the date rows need a synced clock, and the two
+// session rows stand in for them without one (see drawStatsColumn). Time left
+// is not a row; it has its own line under the author.
+int wantedStatsRows() {
+  if (!SETTINGS.trackReadingStats) return 0;
+  return TimeUtils::isClockValid(TimeUtils::getCurrentValidTimestamp()) ? 6 : 5;
+}
+
 struct Layout {
   Rect cover;
+  // Band the stats rows are spread down: as tall as the cover, or taller when
+  // the rows need it. The title block starts below whichever is taller.
+  Rect statsBand;
+  int statsRows;
   int statsRightX;
   int textLeftX;
   int textWidth;
-  // How many lines the title and chapter get. Both shrink on a short frame so
-  // the block above the footer stays inside its budget rather than running
-  // through it.
+  // How many lines the title and the subtitle (author, then time left) get.
+  // Both shrink on a short frame so the block above the footer stays inside
+  // its budget rather than running through it.
   int titleLines;
-  int chapterLines;
+  int subtitleLines;
   int footerCenterY;
   int footerLeftX;
   int footerRightX;
@@ -119,34 +137,44 @@ Layout computeLayout(const GfxRenderer& renderer, const Rect& rect, const ThemeM
   // Give the cover whatever the title block leaves, then trade text lines away
   // until the cover clears its minimum. A landscape frame is barely half the
   // height of a portrait one, so four text lines simply do not fit there.
-  const auto coverHeightFor = [&](const int titleLines, const int chapterLines) {
-    const int textBlockH = titleLineH * (titleLines + chapterLines) + (chapterLines > 0 ? kTitleChapterGap : 0);
+  const auto coverHeightFor = [&](const int titleLines, const int subtitleLines) {
+    const int textBlockH = titleLineH * (titleLines + subtitleLines) + (subtitleLines > 0 ? kTitleChapterGap : 0);
     return footerBlockTop - kFooterTextGap - textBlockH - kTitleTopGap - contentTop;
   };
 
   int titleLines = kTitleMaxLines;
-  int chapterLines = kChapterMaxLines;
-  while (titleLines + chapterLines > 1 && coverHeightFor(titleLines, chapterLines) < kMinCoverHeight) {
-    if (chapterLines > 0) {
-      chapterLines--;
+  int subtitleLines = kSubtitleMaxLines;
+  while (titleLines + subtitleLines > 1 && coverHeightFor(titleLines, subtitleLines) < kMinCoverHeight) {
+    if (subtitleLines > 0) {
+      subtitleLines--;
     } else {
       titleLines--;
     }
   }
 
-  const int coverH = std::clamp(coverHeightFor(titleLines, chapterLines), kMinCoverHeight,
+  const int coverH = std::clamp(coverHeightFor(titleLines, subtitleLines), kMinCoverHeight,
                                 std::min(DashboardMetrics::kMaxCoverHeight, metrics.homeCoverHeight));
   const int maxCoverW =
       renderer.getScreenWidth() - insetLeft - insetRight - statsColumnWidth(renderer) - kCoverStatsGap;
   const int coverW = std::max(1, std::min({DashboardMetrics::kMaxCoverWidth, (coverH * 2) / 3, maxCoverW}));
 
+  // The column drops its trailing rows rather than run past the space above
+  // the title: with the large UI font one row is ~59 px, so seven need ~413 px
+  // against a ~365 px portrait cover and far more than a landscape frame has.
+  const int availH = std::max(coverH, coverHeightFor(titleLines, subtitleLines));
+  const int blockH = std::max(1, statsBlockHeight(renderer));
+  const int statsRows = std::min(wantedStatsRows(), availH / blockH);
+  const int statsH = std::max(coverH, statsRows * blockH);
+
   Layout layout;
   layout.cover = Rect{insetLeft, contentTop, coverW, coverH};
+  layout.statsBand = Rect{insetLeft, contentTop, coverW, statsH};
+  layout.statsRows = statsRows;
   layout.statsRightX = renderer.getScreenWidth() - insetRight;
   layout.textLeftX = insetLeft;
   layout.textWidth = std::max(1, renderer.getScreenWidth() - insetLeft - insetRight);
   layout.titleLines = titleLines;
-  layout.chapterLines = chapterLines;
+  layout.subtitleLines = subtitleLines;
   layout.footerCenterY = footerBlockTop + kFooterBlockHeight / 2;
   layout.footerLeftX = insetLeft;
   layout.footerRightX = renderer.getScreenWidth() - insetRight;
@@ -342,10 +370,6 @@ void drawRightAlignedText(const GfxRenderer& renderer, const int fontId, const i
   renderer.drawText(fontId, rightX - width, y, text, true, style);
 }
 
-int statsBlockHeight(const GfxRenderer& renderer) {
-  return renderer.getLineHeight(kStatsFontId) + kStatsValueLabelGap + renderer.getLineHeight(kStatsLabelFontId);
-}
-
 // Spreads rowCount blocks evenly down the cover's height, distributing the
 // leftover pixels one at a time so the last row still lands on the bottom edge.
 int statsBlockTop(const Rect& coverRect, const int index, const int blockH, const int rowCount) {
@@ -368,9 +392,17 @@ void drawStatsColumn(const GfxRenderer& renderer, const Layout& layout, const Re
   // clock -- the X4 has no RTC at all and the X3's only drives the status bar.
   const uint32_t referenceEpoch = TimeUtils::getCurrentValidTimestamp();
   const bool hasClock = TimeUtils::isClockValid(referenceEpoch);
-  const int rowCount = hasClock ? 7 : 6;
+  // computeLayout sized the band for this many rows; anything past it is
+  // dropped so the column never runs into the title block.
+  const int rowCount = layout.statsRows;
   const int blockH = statsBlockHeight(renderer);
   const int rightX = layout.statsRightX;
+  int row = 0;
+  const auto emitRow = [&](const char* value, const char* label) {
+    if (row >= rowCount) return;
+    drawStatsRow(renderer, rightX, statsBlockTop(layout.statsBand, row, blockH, rowCount), value, label);
+    row++;
+  };
 
   char value[40];
   char label[48];
@@ -379,24 +411,15 @@ void drawStatsColumn(const GfxRenderer& renderer, const Layout& layout, const Re
   const bool isCompleted = book != nullptr && book->completed;
   const uint32_t spanDays = hasClock ? daysReading(book, referenceEpoch) : 0;
 
-  int row = 0;
   formatDuration(bookReadingSeconds(book), value, sizeof(value));
-  drawStatsRow(renderer, rightX, statsBlockTop(layout.cover, row, blockH, rowCount), value, tr(STR_STATS_TIME_LBL));
-
-  if (hasEstimate && !isCompleted) {
-    formatCompactDuration(estimatedSeconds, value, sizeof(value));
-  } else {
-    snprintf(value, sizeof(value), "-");
-  }
-  drawStatsRow(renderer, rightX, statsBlockTop(layout.cover, ++row, blockH, rowCount), value, tr(STR_TIME_LEFT_SHORT));
+  emitRow(value, tr(STR_STATS_TIME_LBL));
 
   if (progressPercent >= 0) {
     snprintf(value, sizeof(value), "%d%%", progressPercent);
   } else {
     snprintf(value, sizeof(value), "-");
   }
-  drawStatsRow(renderer, rightX, statsBlockTop(layout.cover, ++row, blockH, rowCount), value,
-               tr(STR_STATS_PROGRESS_LBL));
+  emitRow(value, tr(STR_STATS_PROGRESS_LBL));
 
   if (hasClock) {
     if (spanDays > 0) {
@@ -404,23 +427,19 @@ void drawStatsColumn(const GfxRenderer& renderer, const Layout& layout, const Re
     } else {
       snprintf(value, sizeof(value), "-");
     }
-    drawStatsRow(renderer, rightX, statsBlockTop(layout.cover, ++row, blockH, rowCount), value,
-                 tr(STR_STATS_DAILY_AVG_LBL));
+    emitRow(value, tr(STR_STATS_DAILY_AVG_LBL));
   }
 
   snprintf(value, sizeof(value), "%.1f", pagesPerMinute());
-  drawStatsRow(renderer, rightX, statsBlockTop(layout.cover, ++row, blockH, rowCount), value,
-               tr(STR_STATS_PAGES_PER_MIN));
+  emitRow(value, tr(STR_STATS_PAGES_PER_MIN));
 
   if (!hasClock) {
     const uint32_t sessions = book != nullptr ? book->sessions : 0;
     snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(sessions));
-    drawStatsRow(renderer, rightX, statsBlockTop(layout.cover, ++row, blockH, rowCount), value,
-                 tr(STR_STATS_SESSIONS_LBL));
+    emitRow(value, tr(STR_STATS_SESSIONS_LBL));
 
     formatDuration(sessions > 0 ? bookReadingSeconds(book) / sessions : 0, value, sizeof(value));
-    drawStatsRow(renderer, rightX, statsBlockTop(layout.cover, ++row, blockH, rowCount), value,
-                 tr(STR_STATS_AVG_SESSION_LBL));
+    emitRow(value, tr(STR_STATS_AVG_SESSION_LBL));
     return;
   }
 
@@ -433,7 +452,7 @@ void drawStatsColumn(const GfxRenderer& renderer, const Layout& layout, const Re
   }
   formatShortDate(book != nullptr ? book->firstReadAt : 0, dateBuf, sizeof(dateBuf));
   snprintf(label, sizeof(label), "%s %s", tr(STR_STATS_STARTED), dateBuf);
-  drawStatsRow(renderer, rightX, statsBlockTop(layout.cover, ++row, blockH, rowCount), value, label);
+  emitRow(value, label);
 
   uint32_t finishEpoch = 0;
   if (isCompleted) {
@@ -445,8 +464,7 @@ void drawStatsColumn(const GfxRenderer& renderer, const Layout& layout, const Re
     }
   }
   formatShortDate(finishEpoch, dateBuf, sizeof(dateBuf));
-  drawStatsRow(renderer, rightX, statsBlockTop(layout.cover, ++row, blockH, rowCount), dateBuf,
-               isCompleted ? tr(STR_STATS_FINISHED_DATE) : tr(STR_STATS_EST_FINISH_DATE));
+  emitRow(dateBuf, isCompleted ? tr(STR_STATS_FINISHED_DATE) : tr(STR_STATS_EST_FINISH_DATE));
 }
 
 // ---- title block ----
@@ -455,7 +473,7 @@ void drawBookText(const GfxRenderer& renderer, const Layout& layout, const Recen
                   const ReadingBookStats* stats) {
   const char* title = book.title.empty() ? book.path.c_str() : book.title.c_str();
   const int lineH = renderer.getLineHeight(kTitleFontId);
-  int y = layout.cover.y + layout.cover.height + kTitleTopGap;
+  int y = layout.statsBand.y + layout.statsBand.height + kTitleTopGap;
 
   if (layout.titleLines > 0) {
     for (const auto& line :
@@ -464,17 +482,33 @@ void drawBookText(const GfxRenderer& renderer, const Layout& layout, const Recen
       y += lineH;
     }
   }
-
-  // The chapter is the more useful line when we have it; the author is the
-  // fallback for a book that has never been opened on this device.
-  const std::string& chapter = stats != nullptr ? stats->chapterTitle : book.author;
-  const std::string& subtitle = chapter.empty() ? book.author : chapter;
-  if (subtitle.empty() || layout.chapterLines <= 0) {
+  if (layout.subtitleLines <= 0) {
     return;
   }
+
+  // The author, then the time left in the book. The chapter title used to sit
+  // here, but many books name chapters only by number, which read as a stray
+  // "25" under the title.
+  char timeLeft[48] = "";
+  uint64_t estimatedSeconds = 0;
+  if (stats != nullptr && !stats->completed && estimatedTimeLeft(stats, book.progressPercent, estimatedSeconds)) {
+    char duration[24];
+    formatCompactDuration(estimatedSeconds, duration, sizeof(duration));
+    snprintf(timeLeft, sizeof(timeLeft), tr(STR_DASH_BOOK_LEFT_FORMAT), duration);
+  }
+  const char* lines[kSubtitleMaxLines];
+  int lineCount = 0;
+  if (!book.author.empty()) lines[lineCount++] = book.author.c_str();
+  if (timeLeft[0] != '\0') lines[lineCount++] = timeLeft;
+  lineCount = std::min(lineCount, layout.subtitleLines);
+  if (lineCount == 0) {
+    return;
+  }
+
   y += kTitleChapterGap;
-  for (const auto& line : renderer.wrappedText(kTitleFontId, subtitle.c_str(), layout.textWidth, layout.chapterLines)) {
-    renderer.drawText(kTitleFontId, layout.textLeftX, y, line.c_str(), true);
+  for (int i = 0; i < lineCount; i++) {
+    const std::string visible = renderer.truncatedText(kTitleFontId, lines[i], layout.textWidth);
+    renderer.drawText(kTitleFontId, layout.textLeftX, y, visible.c_str(), true);
     y += lineH;
   }
 }

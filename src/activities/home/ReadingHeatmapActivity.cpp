@@ -8,12 +8,12 @@
 #include <ctime>
 #include <string>
 
+#include "AppMetricCard.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
-#include "ReadingStatsStore.h"
-#include "AppMetricCard.h"
 #include "ReadingDayDetailActivity.h"
 #include "ReadingStatsActivity.h"
+#include "ReadingStatsStore.h"
 #include "components/UITheme.h"
 #include "components/icons/check24.h"
 #include "components/icons/recent.h"
@@ -24,11 +24,11 @@
 
 namespace {
 constexpr int SECTION_GAP = 10;
-constexpr int MONTH_HEADER_HEIGHT = 34;
-constexpr int SUMMARY_ROW_HEIGHT = 30;
+constexpr int MONTH_HEADER_HEIGHT = uiFontScaled(34);
+constexpr int SUMMARY_ROW_HEIGHT = uiFontScaled(30);
 constexpr int SUMMARY_CARD_GAP = 4;
 constexpr int HEATMAP_GRID_GAP = 6;
-constexpr int LEGEND_HEIGHT = 30;
+constexpr int LEGEND_HEIGHT = uiFontScaled(30);
 constexpr int LEGEND_SWATCH_SIZE = 16;
 constexpr unsigned long PAGE_SWITCH_LONG_PRESS_MS = 700;
 
@@ -291,8 +291,7 @@ void drawLegend(GfxRenderer& renderer, const Rect& rect) {
     int level;
     const char* label;
   };
-  static constexpr LegendLevel LEVELS[] = {
-      {1, "15m+"}, {2, "30m+"}, {3, "60m+"}, {4, "120m+"}, {5, "240m+"}};
+  static constexpr LegendLevel LEVELS[] = {{1, "15m+"}, {2, "30m+"}, {3, "60m+"}, {4, "120m+"}, {5, "240m+"}};
   constexpr int LEVEL_COUNT = sizeof(LEVELS) / sizeof(LEVELS[0]);
 
   const int itemWidth = rect.width / LEVEL_COUNT;
@@ -366,8 +365,8 @@ void ReadingHeatmapActivity::resetSelectedDay() {
   int year = 0;
   unsigned month = 0;
   unsigned day = 0;
-  if (referenceDayOrdinal != 0 && TimeUtils::getDateFromDayOrdinal(referenceDayOrdinal, year, month, day) && year == viewedYear &&
-      month == viewedMonth) {
+  if (referenceDayOrdinal != 0 && TimeUtils::getDateFromDayOrdinal(referenceDayOrdinal, year, month, day) &&
+      year == viewedYear && month == viewedMonth) {
     selectedDayOrdinal = referenceDayOrdinal;
     return;
   }
@@ -398,7 +397,8 @@ void ReadingHeatmapActivity::moveSelection(const int delta) {
   int year = 0;
   unsigned month = 0;
   unsigned day = 0;
-  if (!TimeUtils::getDateFromDayOrdinal(selectedDayOrdinal, year, month, day) || year != viewedYear || month != viewedMonth) {
+  if (!TimeUtils::getDateFromDayOrdinal(selectedDayOrdinal, year, month, day) || year != viewedYear ||
+      month != viewedMonth) {
     resetSelectedDay();
     requestUpdate();
     return;
@@ -479,9 +479,10 @@ void ReadingHeatmapActivity::render(RenderLock&&) {
   HeaderDateUtils::drawHeaderWithDate(renderer, tr(STR_READING_HEATMAP), "3/3");
 
   const uint32_t referenceTimestamp = getReferenceDisplayTimestamp();
-  const uint32_t referenceDayOrdinal = TimeUtils::isClockValid(referenceTimestamp)
-                                           ? TimeUtils::getLocalDayOrdinal(referenceTimestamp)
-                                           : (READING_STATS.hasReadingDays() ? READING_STATS.getReadingDays().back().dayOrdinal : 0);
+  const uint32_t referenceDayOrdinal =
+      TimeUtils::isClockValid(referenceTimestamp)
+          ? TimeUtils::getLocalDayOrdinal(referenceTimestamp)
+          : (READING_STATS.hasReadingDays() ? READING_STATS.getReadingDays().back().dayOrdinal : 0);
   const auto monthSummary = buildMonthSummary(viewedYear, viewedMonth);
   const auto cells = buildHeatmapCells(viewedYear, viewedMonth, referenceDayOrdinal, selectedDayOrdinal);
   const std::string monthLabel = formatMonthLabel(viewedYear, viewedMonth);
@@ -492,21 +493,20 @@ void ReadingHeatmapActivity::render(RenderLock&&) {
 
   const int summaryTop = contentTop + MONTH_HEADER_HEIGHT + 4;
   const int contentWidth = pageWidth - sidePadding * 2;
-  const std::string bestDayValue =
-      monthSummary.bestDayOfMonth > 0
-          ? ReadingStatsAnalytics::formatDurationHm(monthSummary.bestDayReadingMs) + " (" +
-                std::to_string(monthSummary.bestDayOfMonth) + ")"
-          : ReadingStatsAnalytics::formatDurationHm(monthSummary.bestDayReadingMs);
-    drawMetricRow(renderer, Rect{sidePadding, summaryTop, contentWidth, SUMMARY_ROW_HEIGHT}, RecentIcon, tr(STR_MONTH_TOTAL),
-         ReadingStatsAnalytics::formatDurationHm(monthSummary.totalReadingMs));
-    drawMetricRow(renderer, Rect{sidePadding, summaryTop + SUMMARY_ROW_HEIGHT, contentWidth, SUMMARY_ROW_HEIGHT},
-         Check24Icon, tr(STR_DAYS_READ), std::to_string(monthSummary.daysRead));
-    drawMetricRow(renderer, Rect{sidePadding, summaryTop + SUMMARY_ROW_HEIGHT * 2, contentWidth, SUMMARY_ROW_HEIGHT},
-         RecentIcon, tr(STR_BEST_DAY), bestDayValue);
-    drawMetricRow(renderer, Rect{sidePadding, summaryTop + SUMMARY_ROW_HEIGHT * 3, contentWidth, SUMMARY_ROW_HEIGHT},
-         Check24Icon, tr(STR_STREAK), std::to_string(READING_STATS.getCurrentStreakDays()));
+  const std::string bestDayValue = monthSummary.bestDayOfMonth > 0
+                                       ? ReadingStatsAnalytics::formatDurationHm(monthSummary.bestDayReadingMs) + " (" +
+                                             std::to_string(monthSummary.bestDayOfMonth) + ")"
+                                       : ReadingStatsAnalytics::formatDurationHm(monthSummary.bestDayReadingMs);
+  drawMetricRow(renderer, Rect{sidePadding, summaryTop, contentWidth, SUMMARY_ROW_HEIGHT}, RecentIcon,
+                tr(STR_MONTH_TOTAL), ReadingStatsAnalytics::formatDurationHm(monthSummary.totalReadingMs));
+  drawMetricRow(renderer, Rect{sidePadding, summaryTop + SUMMARY_ROW_HEIGHT, contentWidth, SUMMARY_ROW_HEIGHT},
+                Check24Icon, tr(STR_DAYS_READ), std::to_string(monthSummary.daysRead));
+  drawMetricRow(renderer, Rect{sidePadding, summaryTop + SUMMARY_ROW_HEIGHT * 2, contentWidth, SUMMARY_ROW_HEIGHT},
+                RecentIcon, tr(STR_BEST_DAY), bestDayValue);
+  drawMetricRow(renderer, Rect{sidePadding, summaryTop + SUMMARY_ROW_HEIGHT * 3, contentWidth, SUMMARY_ROW_HEIGHT},
+                Check24Icon, tr(STR_STREAK), std::to_string(READING_STATS.getCurrentStreakDays()));
 
-    const int gridTop = summaryTop + SUMMARY_ROW_HEIGHT * 4 + SECTION_GAP;
+  const int gridTop = summaryTop + SUMMARY_ROW_HEIGHT * 4 + SECTION_GAP;
   const int legendTop = pageHeight - metrics.buttonHintsHeight - LEGEND_HEIGHT - 4;
   const int gridHeight = std::max(120, legendTop - gridTop - SECTION_GAP);
   const int cellWidth = (pageWidth - sidePadding * 2 - HEATMAP_GRID_GAP * 6) / 7;

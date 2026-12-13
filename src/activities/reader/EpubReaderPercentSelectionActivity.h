@@ -3,6 +3,7 @@
 #include "MappedInputManager.h"
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
+#include "util/HeldButtonGuard.h"
 
 class EpubReaderPercentSelectionActivity final : public Activity {
  public:
@@ -25,6 +26,9 @@ class EpubReaderPercentSelectionActivity final : public Activity {
   int percent = 0;
 
   ButtonNavigator buttonNavigator;
+  // Opened straight from a reader binding (Go to % / Font & Layout): a long
+  // press that ran it is still held, and its release must not act here.
+  HeldButtonGuard heldGuard;
 
   // Change the current percent by a delta and clamp within bounds.
   void adjustPercent(int delta);

@@ -7,6 +7,7 @@
 #include <Memory.h>
 #include <PNGdec.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <memory>
 #include <new>
@@ -37,6 +38,7 @@ struct PngContext {
 
   PixelCache cache;
   bool caching{false};
+  bool stoppedBelowScreen{false};  // the draw callback quit because the rest was off-screen
 
   uint8_t* grayLineBuffer{nullptr};
   uint32_t lastYieldMs{0};  // throttle state for yieldDuringDecode()
@@ -227,6 +229,13 @@ int pngDrawCallback(PNGDRAW* pDraw) {
   }
 
   if (firstDstY <= ctx->lastDstY) firstDstY = ctx->lastDstY + 1;
+  // Scanlines arrive top to bottom: once one maps below the screen, no later one is visible.
+  // Quit early (PNG_QUIT_EARLY, treated as success via stoppedBelowScreen) so a zoomed viewer
+  // decode does not inflate the rest of the file. Not while caching: the .pxc needs every row.
+  if (!ctx->caching && ctx->config->y + firstDstY >= ctx->screenHeight) {
+    ctx->stoppedBelowScreen = true;
+    return 0;
+  }
   if (firstDstY >= endDstY || firstDstY >= ctx->dstHeight) return 1;
   if (endDstY > ctx->dstHeight) endDstY = ctx->dstHeight;
 
@@ -276,21 +285,25 @@ int pngDrawCallback(PNGDRAW* pDraw) {
       }
     }
 
-    int srcX = 0;
-    int error = 0;
+    // Only the on-screen columns: a zoomed picture can be several screens wide. Start the
+    // Bresenham walk at the first visible column (srcX = floor(dstX * srcWidth / dstWidth),
+    // error = the remainder), which is exactly where stepping from 0 would have left it.
+    const int dstXBegin = outXBase < 0 ? std::min(dstWidth, -outXBase) : 0;
+    const int dstXEnd = std::min(dstWidth, screenWidth - outXBase);
+    const int64_t startProduct = static_cast<int64_t>(dstXBegin) * srcWidth;
+    int srcX = static_cast<int>(startProduct / dstWidth);
+    int error = static_cast<int>(startProduct % dstWidth);
 
-    for (int dstX = 0; dstX < dstWidth; dstX++) {
+    for (int dstX = dstXBegin; dstX < dstXEnd; dstX++) {
       const int outX = outXBase + dstX;
-      if (outX >= 0 && outX < screenWidth) {
-        const uint8_t gray = ctx->grayLineBuffer[srcX];
+      const uint8_t gray = ctx->grayLineBuffer[srcX];
 
-        if (ctx->config->gray16) {
-          ctx->config->gray16->write(outX, outY, gray);  // 8-bit gray to the 16-level buffer only
-        } else {
-          const uint8_t ditheredGray = quantizeImagePixel(gray, outX, outY, useDithering, levels4);
-          pw.writePixel(outX, ditheredGray);
-          if (caching) cw.writePixel(outX, ditheredGray);
-        }
+      if (ctx->config->gray16) {
+        ctx->config->gray16->write(outX, outY, gray);  // 8-bit gray to the 16-level buffer only
+      } else {
+        const uint8_t ditheredGray = quantizeImagePixel(gray, outX, outY, useDithering, levels4);
+        pw.writePixel(outX, ditheredGray);
+        if (caching) cw.writePixel(outX, ditheredGray);
       }
 
       // Bresenham-style stepping: advance srcX based on ratio srcWidth/dstWidth
@@ -447,6 +460,7 @@ bool PngToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
   ctx.lastYieldMs = decodeStart;
   rc = png->decode(&ctx, 0);
   unsigned long decodeTime = millis() - decodeStart;
+  if (rc == PNG_QUIT_EARLY && ctx.stoppedBelowScreen) rc = PNG_SUCCESS;  // the rest was off-screen
 
   free(ctx.grayLineBuffer);
   ctx.grayLineBuffer = nullptr;

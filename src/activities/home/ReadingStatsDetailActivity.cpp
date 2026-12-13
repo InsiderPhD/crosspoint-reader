@@ -25,8 +25,8 @@
 namespace {
 constexpr int COVER_WIDTH = 96;
 constexpr int COVER_HEIGHT = 140;
-constexpr int PROGRESS_BLOCK_HEIGHT = 38;
-constexpr int METRIC_CARD_HEIGHT = 64;
+constexpr int PROGRESS_BLOCK_HEIGHT = uiFontScaled(38);
+constexpr int METRIC_CARD_HEIGHT = uiFontScaled(64);
 constexpr int METRIC_CARD_GAP = 8;
 constexpr int DETAIL_FOCUS_ITEM_COUNT = 1;
 constexpr size_t MAX_RESOLVED_COVERS = 16;
@@ -259,8 +259,7 @@ std::string buildSessionEstimateText(const uint64_t remainingMs, const ReadingBo
     return "";
   }
 
-  const uint32_t sessionsLeft =
-      static_cast<uint32_t>((remainingMs + averageSessionMs - 1) / averageSessionMs);
+  const uint32_t sessionsLeft = static_cast<uint32_t>((remainingMs + averageSessionMs - 1) / averageSessionMs);
   if (sessionsLeft == 0) {
     return "";
   }
@@ -293,8 +292,7 @@ std::string buildEstimatedTimeLeftText(const ReadingBookStats& book) {
     return estimateText;
   }
 
-  if (book.totalReadingMs < MIN_ESTIMATE_READING_MS ||
-      book.lastProgressPercent < MIN_ESTIMATE_PROGRESS_PERCENT) {
+  if (book.totalReadingMs < MIN_ESTIMATE_READING_MS || book.lastProgressPercent < MIN_ESTIMATE_PROGRESS_PERCENT) {
     return tr(STR_ESTIMATE_AFTER_MORE_READING);
   }
 
@@ -345,11 +343,11 @@ BookCommitmentStats buildBookCommitmentStats(const ReadingBookStats& book) {
 void drawMetricCard(GfxRenderer& renderer, const Rect& rect, const char* label, const std::string& value) {
   constexpr int rowPadX = 14;
   constexpr int labelY = 10;
-  constexpr int valueY = 34;
+  // Value sits directly under the label line, whatever the UI font size.
+  const int valueY = labelY + renderer.getLineHeight(UI_10_FONT_ID);
   const int textWidth = rect.width - rowPadX * 2;
 
-  const std::string truncatedLabel =
-      renderer.truncatedText(UI_10_FONT_ID, label, textWidth, EpdFontFamily::REGULAR);
+  const std::string truncatedLabel = renderer.truncatedText(UI_10_FONT_ID, label, textWidth, EpdFontFamily::REGULAR);
   const std::string truncatedValue =
       renderer.truncatedText(UI_12_FONT_ID, value.c_str(), textWidth, EpdFontFamily::BOLD);
 
@@ -372,7 +370,7 @@ void drawProgressBlock(GfxRenderer& renderer, const Rect& rect, const char* labe
   renderer.drawText(UI_10_FONT_ID, rect.x + rect.width - percentWidth, rect.y, percentText.c_str(), true,
                     EpdFontFamily::BOLD);
 
-  const Rect barRect{rect.x, rect.y + 23, rect.width, 10};
+  const Rect barRect{rect.x, rect.y + renderer.getLineHeight(UI_10_FONT_ID) - 1, rect.width, 10};
   renderer.drawRect(barRect.x, barRect.y, barRect.width, barRect.height);
   const int fillWidth = std::max(0, barRect.width - 4) * std::min<int>(percent, 100) / 100;
   if (fillWidth > 0) {
@@ -534,7 +532,8 @@ void ReadingStatsDetailActivity::render(RenderLock&&) {
   if (!book) {
     renderer.clearScreen();
     invalidateBaseScreenBuffer();
-    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_READING_STATS), nullptr);
+    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_READING_STATS),
+                   nullptr);
     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, metrics.topPadding + metrics.headerHeight + 30,
                       tr(STR_NO_READING_STATS));
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
@@ -599,10 +598,10 @@ void ReadingStatsDetailActivity::render(RenderLock&&) {
       renderer.drawText(UI_10_FONT_ID, textX, authorTop + scrollDy, book->author.c_str());
     }
 
-    drawProgressBlock(renderer, Rect{textX, bookProgressTop + scrollDy, textWidth, PROGRESS_BLOCK_HEIGHT}, tr(STR_BOOK_PROGRESS),
-                      book->lastProgressPercent);
-    drawProgressBlock(renderer, Rect{textX, chapterProgressTop + scrollDy, textWidth, PROGRESS_BLOCK_HEIGHT}, tr(STR_CHAPTER_PROGRESS),
-                      book->chapterProgressPercent);
+    drawProgressBlock(renderer, Rect{textX, bookProgressTop + scrollDy, textWidth, PROGRESS_BLOCK_HEIGHT},
+                      tr(STR_BOOK_PROGRESS), book->lastProgressPercent);
+    drawProgressBlock(renderer, Rect{textX, chapterProgressTop + scrollDy, textWidth, PROGRESS_BLOCK_HEIGHT},
+                      tr(STR_CHAPTER_PROGRESS), book->chapterProgressPercent);
 
     renderer.drawText(UI_10_FONT_ID, textX, chapterLabelTop + scrollDy, tr(STR_CURRENT_CHAPTER));
 
@@ -626,26 +625,27 @@ void ReadingStatsDetailActivity::render(RenderLock&&) {
                    Rect{metrics.contentSidePadding, drawCardsTop + METRIC_CARD_HEIGHT + METRIC_CARD_GAP, cardWidth,
                         METRIC_CARD_HEIGHT},
                    tr(STR_SESSIONS), std::to_string(book->sessions));
-    drawMetricCard(renderer,
-                   Rect{metrics.contentSidePadding + cardWidth + METRIC_CARD_GAP,
-                        drawCardsTop + METRIC_CARD_HEIGHT + METRIC_CARD_GAP, cardWidth, METRIC_CARD_HEIGHT},
-              tr(STR_BOOK_STREAK),
-              std::to_string(commitmentStats.currentStreakDays) + " / " +
-               std::to_string(commitmentStats.maxStreakDays));
+    drawMetricCard(
+        renderer,
+        Rect{metrics.contentSidePadding + cardWidth + METRIC_CARD_GAP,
+             drawCardsTop + METRIC_CARD_HEIGHT + METRIC_CARD_GAP, cardWidth, METRIC_CARD_HEIGHT},
+        tr(STR_BOOK_STREAK),
+        std::to_string(commitmentStats.currentStreakDays) + " / " + std::to_string(commitmentStats.maxStreakDays));
     drawMetricCard(renderer,
                    Rect{metrics.contentSidePadding, drawCardsTop + (METRIC_CARD_HEIGHT + METRIC_CARD_GAP) * 2,
                         pageWidth - metrics.contentSidePadding * 2, METRIC_CARD_HEIGHT},
-              tr(STR_BOOK_STICKINESS), std::to_string(commitmentStats.stickinessPercent) + "%");
+                   tr(STR_BOOK_STICKINESS), std::to_string(commitmentStats.stickinessPercent) + "%");
     drawMetricCard(renderer,
                    Rect{metrics.contentSidePadding, drawCardsTop + (METRIC_CARD_HEIGHT + METRIC_CARD_GAP) * 3,
                         pageWidth - metrics.contentSidePadding * 2, METRIC_CARD_HEIGHT},
-              tr(STR_START_END_DATE), formatDateRange(book->firstReadAt, getCompletionDateForDisplay(*book)));
+                   tr(STR_START_END_DATE), formatDateRange(book->firstReadAt, getCompletionDateForDisplay(*book)));
 
     renderer.fillRect(0, 0, pageWidth, contentTop, false);
     if (viewportBottom < pageHeight) {
       renderer.fillRect(0, viewportBottom, pageWidth, pageHeight - viewportBottom, false);
     }
-    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_READING_STATS), nullptr);
+    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_READING_STATS),
+                   nullptr);
 
     storeBaseScreenBuffer();
   }

@@ -86,6 +86,22 @@
 #endif
 #endif
 
+// The C3's version of the same thing: no heap, so the buffer is a block of the
+// framebuffer arena a download already runs in (TlsFramebufferBorrow::
+// acquireScratch), taken after the TLS handshake from whatever the session
+// leaves free. This is the most it asks for; what it gets depends on the
+// session (a 16KB-record peer leaves less than a 2KB-record one) and may be
+// nothing, in which case chunks are written straight through as before. Only
+// transfers that run inside a borrow get one. 0 disables it, e.g. to measure
+// the difference: compare the "Transfer:" lines HttpDownloader logs.
+#ifndef CROSSPOINT_DOWNLOAD_ARENA_WRITE_BUFFER
+#if CROSSPOINT_FB_SCRATCH_BORROW
+#define CROSSPOINT_DOWNLOAD_ARENA_WRITE_BUFFER (16 * 1024)
+#else
+#define CROSSPOINT_DOWNLOAD_ARENA_WRITE_BUFFER 0
+#endif
+#endif
+
 // --- Hardcover automatic sync ------------------------------------------------
 //
 // When a reading session is written to the stats store, push that book's

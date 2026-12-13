@@ -16,6 +16,7 @@ constexpr ThemeMetrics values = [] {
   v.homeCoverHeight = 600;      // thumbnail cache key; bounds artwork to 360x600
   v.homeCoverTileHeight = 600;  // drawn strip height; the 24px badge row needs more than the text-only footer did
   v.homeRecentBooksCount = 3;
+  v.homeLibraryCover = true;  // Library is the last "book" in the carousel, not a menu icon
   return v;
 }();
 

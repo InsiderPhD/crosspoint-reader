@@ -6,6 +6,8 @@
 #include <GfxRenderer.h>
 #include <Logging.h>
 
+#include <algorithm>
+
 #include "components/ActionBar.h"
 #endif
 
@@ -24,9 +26,23 @@ constexpr SideLayoutMap kSideLayouts[] = {
 };
 }  // namespace
 
+bool MappedInputManager::sidePageKeysFollowOrientation() {
+#if FREEINK_DEVICE_EEGO_A4
+  // The A4's Up/Down keys sit the other way round in its native panel frame
+  // from the X4's: in Landscape CCW (the identity frame) Up is the key on the
+  // forward side of the page, so it must turn forward. Hardware-reported; CW
+  // is the 180-degree turn of CCW and keeps the portrait mapping.
+  return SETTINGS.orientation == CrossPointSettings::LANDSCAPE_CCW;
+#else
+  return false;
+#endif
+}
+
 uint8_t MappedInputManager::getPhysicalButtonIndex(const Button button) const {
   const auto sideLayout = static_cast<CrossPointSettings::SIDE_BUTTON_LAYOUT>(SETTINGS.sideButtonLayout);
-  const auto& side = kSideLayouts[sideLayout];
+  const auto& layout = kSideLayouts[sideLayout];
+  const SideLayoutMap side =
+      sidePageKeysFollowOrientation() ? SideLayoutMap{layout.pageForward, layout.pageBack} : layout;
 
 #if FREEINK_CAP_TOUCH
   // The X4 Pro has the same SIDE keys as the X3 and X4 -- they are Up/Down,
@@ -112,8 +128,10 @@ void MappedInputManager::processTouchInput() const {
   // Cleared before any early return, or a swipe recorded on one frame would
   // still be reported as fresh on the next.
   swipe = Swipe::None;
+  readerSwipe = CrossPointSettings::READER_SWIPE_COUNT;
   tapConsumedByActionBar = false;
   ignoredSwipeEnd = false;
+  pressFeedbackEvent = false;
 
   // Home key first: a bar contact also reports as an edge screen tap, so drop
   // the rest of the contact the moment a home-key event fires (the GT911 raises
@@ -124,6 +142,25 @@ void MappedInputManager::processTouchInput() const {
   if (gpio.wasHomeKeyTapped() || gpio.wasHomeKeyLongPressed()) {
     gpio.suppressTouchContact();
     return;
+  }
+
+  // Pressed-state feedback (wasPressFeedbackPoint): once per contact, when it
+  // has stayed inside the tap slop for PRESS_FEEDBACK_MS. The press edge
+  // re-arms it; a contact that moves out of slop never fires.
+  {
+    float nx, ny;
+    if (gpio.wasTouchPressedAt(nx, ny)) {
+      pressFeedbackFired = false;
+    }
+    unsigned long heldMs = 0;
+    if (!pressFeedbackFired && !gpio.isHomeKeyDown() && gpio.isTouchTapCandidate(nx, ny, heldMs) &&
+        heldMs >= PRESS_FEEDBACK_MS) {
+      pressFeedbackFired = true;
+      pressFeedbackEvent = true;
+      const LogicalTouchPoint p = toLogicalPoint(nx, ny);
+      pressFeedbackX = static_cast<int16_t>(p.x);
+      pressFeedbackY = static_cast<int16_t>(p.y);
+    }
   }
 
   float nxs, nys, nxe, nye;
@@ -167,6 +204,22 @@ void MappedInputManager::processTouchInput() const {
     ignoredSwipeEndY = static_cast<int16_t>(end.y);
     ignoredSwipeEnd = true;
     return;
+  }
+
+  // Reader Controls swipe bindings. Classified on toLogicalPoint()'s frame --
+  // the one taps are verified against -- so "from the top edge" and "swipe
+  // left" mean what is on screen in every orientation. A bound swipe is the
+  // reader's to dispatch and injects nothing, ahead of every legacy mapping
+  // below (the Picco's bottom-edge Home included: an explicit binding wins).
+  if (readerSwipeBindings) {
+    const LogicalTouchPoint start = toLogicalPoint(nxs, nys);
+    const LogicalTouchPoint end = toLogicalPoint(nxe, nye);
+    const uint8_t bound = resolveReaderSwipe(start.x, start.y, end.x, end.y, start.width, start.height);
+    if (bound < CrossPointSettings::READER_SWIPE_COUNT) {
+      LOG_DBG("INPUT", "Swipe (%d,%d)->(%d,%d) -> reader swipe slot %u", start.x, start.y, end.x, end.y, bound);
+      readerSwipe = bound;
+      return;
+    }
   }
 
   // Deltas in calibrated panel pixels. The GT911's calibrated frame (post
@@ -283,6 +336,40 @@ void MappedInputManager::processTouchInput() const {
   gpio.injectButtonPress(idx);
 }
 
+// The header spells "none" as 8 because it cannot include CrossPointSettings.h.
+static_assert(CrossPointSettings::READER_SWIPE_COUNT == 8, "MappedInputManager::readerSwipe's none value");
+
+uint8_t MappedInputManager::resolveReaderSwipe(const int sx, const int sy, const int ex, const int ey,
+                                               const int screenW, const int screenH) const {
+  using S = CrossPointSettings;
+  const int dx = ex - sx;
+  const int dy = ey - sy;
+  const bool horizontal = abs(dx) >= abs(dy);
+  // Edge band: a tenth of the dimension the swipe travels along, at least
+  // 40px, so it is a deliberate pull from the bezel in portrait and landscape
+  // alike without eating swipes that merely start near a margin.
+  constexpr int MIN_EDGE_PX = 40;
+  const int bandX = std::max(MIN_EDGE_PX, screenW / 10);
+  const int bandY = std::max(MIN_EDGE_PX, screenH / 10);
+
+  uint8_t direction;
+  uint8_t edge = S::READER_SWIPE_COUNT;
+  if (horizontal) {
+    direction = dx < 0 ? S::READER_SWIPE_LEFT : S::READER_SWIPE_RIGHT;
+    if (dx > 0 && sx < bandX) edge = S::READER_SWIPE_EDGE_LEFT;
+    if (dx < 0 && sx >= screenW - bandX) edge = S::READER_SWIPE_EDGE_RIGHT;
+  } else {
+    direction = dy < 0 ? S::READER_SWIPE_UP : S::READER_SWIPE_DOWN;
+    if (dy > 0 && sy < bandY) edge = S::READER_SWIPE_EDGE_TOP;
+    if (dy < 0 && sy >= screenH - bandY) edge = S::READER_SWIPE_EDGE_BOTTOM;
+  }
+  if (edge < S::READER_SWIPE_COUNT && SETTINGS.effectiveReaderSwipeAction(edge) != S::READER_ACTION_NONE) {
+    return edge;
+  }
+  if (SETTINGS.effectiveReaderSwipeAction(direction) != S::READER_ACTION_NONE) return direction;
+  return S::READER_SWIPE_COUNT;
+}
+
 MappedInputManager::LogicalTouchPoint MappedInputManager::toLogicalPoint(const float nx, const float ny) const {
   // Calibrated point -> physical panel point, both axes direct.
   //
@@ -396,6 +483,15 @@ bool MappedInputManager::wasTouchDownPoint(int& lx, int& ly) const {
   return true;
 }
 
+bool MappedInputManager::wasPressFeedbackPoint(int& lx, int& ly) const {
+  if (!pressFeedbackEvent) {
+    return false;
+  }
+  lx = pressFeedbackX;
+  ly = pressFeedbackY;
+  return true;
+}
+
 bool MappedInputManager::wasTouchLongPressPoint(int& lx, int& ly) const {
   if (gpio.wasHomeKeyTapped() || gpio.wasHomeKeyLongPressed()) {
     return false;
@@ -404,6 +500,21 @@ bool MappedInputManager::wasTouchLongPressPoint(int& lx, int& ly) const {
   if (!gpio.wasTouchLongPress(nx, ny)) {
     return false;
   }
+  const LogicalTouchPoint p = toLogicalPoint(nx, ny);
+  lx = p.x;
+  ly = p.y;
+  return true;
+}
+
+bool MappedInputManager::wasPinchPoint(int& scalePercent, int& lx, int& ly) const {
+  if (gpio.wasHomeKeyTapped() || gpio.wasHomeKeyLongPressed()) {
+    return false;
+  }
+  float scale, nx, ny;
+  if (!gpio.wasPinch(scale, nx, ny)) {
+    return false;
+  }
+  scalePercent = static_cast<int>(scale * 100.0f + 0.5f);
   const LogicalTouchPoint p = toLogicalPoint(nx, ny);
   lx = p.x;
   ly = p.y;

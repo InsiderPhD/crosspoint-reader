@@ -92,8 +92,9 @@ class EpubReaderMenuActivity final : public Activity {
 
   // Menu row pitch; row i spans [menuTopY() + i*MENU_ROW_H, + MENU_ROW_H).
   // Shared by render() and the Full Touch tap hit-testing in loop().
-  static constexpr int MENU_ROW_H = 30;
+  static constexpr int MENU_ROW_H = uiFontScaled(34);  // was 30: a larger tap target
   int menuTopY() const;
+  int titleBlockHeight() const;
   // Height of the chapter-title line under the book title (0 without one);
   // pushes the summary, status line and rows down by that much.
   int chapterLineHeight() const;

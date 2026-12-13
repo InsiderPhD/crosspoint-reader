@@ -25,8 +25,8 @@
 #include "CrossPointSettings.h"
 #include "LibraryScan.h"
 #include "ReadingStatsDetailActivity.h"
-#include "activities/settings/HardcoverBookActivity.h"
 #include "RecentBooksStore.h"
+#include "activities/settings/HardcoverBookActivity.h"
 #include "components/UITheme.h"
 #include "components/icons/bookfusion24.h"
 #include "components/icons/check24.h"
@@ -1749,15 +1749,18 @@ void LibraryActivity::loop() {
   // the framebuffer snapshot remains valid.
   if (CrossPointSettings::FULL_TOUCH_UI) {
     int lx, ly;
-    if (mappedInput.wasTapPoint(lx, ly)) {
+    const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+    if (contact != TouchListNav::Contact::None) {
       const int slot = slotIndexAt(lx, ly);
       if (slot >= 0) {
         const size_t logical = currentPage() * pageSize() + static_cast<size_t>(slot);
-        const bool activate = TouchListNav::tapActivates(static_cast<int>(logical), static_cast<int>(selectorIndex));
+        const bool activate = TouchListNav::tapActivates(mappedInput, contact, static_cast<int>(logical),
+                                                         static_cast<int>(selectorIndex));
+        const bool moved = logical != selectorIndex;
         selectorIndex = logical;
         pendingOpen = false;
         if (!activate) {
-          requestUpdate();
+          if (moved) requestUpdate();
         } else {
           std::string path;
           if (selectedPath(path)) {

@@ -13,9 +13,9 @@ constexpr ThemeMetrics values = {.batteryWidth = 16,
                                  .headerHeight = 84,
                                  .verticalSpacing = 16,
                                  .contentSidePadding = 20,
-                                 .listRowHeight = 40,
-                                 .listWithSubtitleRowHeight = 60,
-                                 .menuRowHeight = 64,
+                                 .listRowHeight = uiFontScaled(40),
+                                 .listWithSubtitleRowHeight = uiFontScaled(60),
+                                 .menuRowHeight = uiFontScaled(64),
                                  .menuSpacing = 8,
                                  .tabSpacing = 8,
                                  .tabBarHeight = 40,
@@ -30,7 +30,7 @@ constexpr ThemeMetrics values = {.batteryWidth = 16,
                                  // X4 Pro has no front buttons, so this strip holds the tappable
                                  // action bar instead of four button labels (see ActionBar.h).
                                  // Gesture mode reclaims it via noActionBarValues below.
-                                 .buttonHintsHeight = 44,
+                                 .buttonHintsHeight = 56,
 #else
                                  .buttonHintsHeight = 40,
 #endif
@@ -88,7 +88,7 @@ class LyraTheme : public BaseTheme {
                 const std::function<std::string(int index)>& rowSubtitle,
                 const std::function<UIIcon(int index)>& rowIcon, const std::function<std::string(int index)>& rowValue,
                 bool highlightValue, const std::function<bool(int index)>& rowDimmed = nullptr,
-                const char* pageIndicatorOverride = nullptr) const override;
+                const char* pageIndicatorOverride = nullptr, bool largeText = false) const override;
   void drawButtonHints(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3, const char* btn4,
                        bool allSlots) const override;
   void drawSideButtonHints(const GfxRenderer& renderer, const char* topBtn, const char* bottomBtn) const override;

@@ -10,7 +10,6 @@
 #include "util/ButtonNavigator.h"
 
 struct Rect;
-struct TabInfo;
 
 enum class SettingType { TOGGLE, ENUM, ACTION, VALUE, STRING };
 
@@ -47,7 +46,7 @@ enum class SettingAction {
   SleepTheme,          // compiled HTML/CSS sleep theme picker
   FrontlightSchedule,  // dark mode only on boards without a light
   About,               // device diagnostics + support export
-  ReleaseNotes,        // What's New for this release
+  ReleaseNotes,        // Feature Guide (tour of KatiePoint features)
   Battery,             // level + usage since the last charge
 };
 
@@ -174,36 +173,47 @@ struct SettingInfo {
   }
 };
 
+// Settings is a hub, as in upstream CrossPoint: the root screen lists the
+// sections, and opening one shows that section's rows. Both levels live in this
+// one activity so the per-section vectors are built once, in onEnter().
 class SettingsActivity final : public Activity {
   ButtonNavigator buttonNavigator;
 
-  int selectedCategoryIndex = 0;  // Currently selected category
-  int selectedSettingIndex = 0;
+  static constexpr int ROOT = -1;
+  int openCategoryIndex = ROOT;  // ROOT = the section list is showing
+  int rootSelectedIndex = 0;     // row focus on the section list
+  int selectedSettingIndex = 0;  // row focus inside the open section
   int settingsCount = 0;
 
   // Per-category settings derived from shared list + device-only actions
+  // The web UI groups by SettingInfo::category (Display / Reader / Statistics /
+  // System / Dev); the device splits those further so no section is a long list.
   std::vector<SettingInfo> displaySettings;
+  std::vector<SettingInfo> sleepSettings;
   std::vector<SettingInfo> readerSettings;
+  std::vector<SettingInfo> controlsSettings;
+  std::vector<SettingInfo> librarySettings;
+  std::vector<SettingInfo> networkSettings;
   std::vector<SettingInfo> statsSettings;
+  std::vector<SettingInfo> clockSettings;
   std::vector<SettingInfo> systemSettings;
   std::vector<SettingInfo> devSettings;
   const std::vector<SettingInfo>* currentSettings = nullptr;
 
-  // Category tabs are built dynamically in onEnter() because the Dev tab only
-  // appears when Dev Mode is enabled. categoryNames and categoryLists run in
-  // parallel: categoryLists[i] is the settings vector shown under categoryNames[i].
+  // The section list is rebuilt whenever the root is shown, because the Dev
+  // section only appears while Dev Mode is on. categoryNames and categoryLists
+  // run in parallel: categoryLists[i] is the settings vector under categoryNames[i].
   std::vector<StrId> categoryNames;
   std::vector<const std::vector<SettingInfo>*> categoryLists;
   int categoryCount = 0;
 
-  void enterCategory(int categoryIndex);
+  void buildCategories();
+  void openCategory(int categoryIndex);
+  void closeCategory();
+  void activateSelected();
   void toggleCurrentSetting();
-  // Layout shared by render() and the Full Touch tap hit-testing in loop().
-  Rect tabBarRect() const;
+  // Layout shared by render() and the tap hit-testing in loop().
   Rect listRect() const;
-  // The live tab vector: hit-testing must use the same TabInfo flags render
-  // draws (Classic measures the selected tab bold, so widths depend on them).
-  void buildTabs(std::vector<TabInfo>& tabs) const;
 
  public:
   explicit SettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)

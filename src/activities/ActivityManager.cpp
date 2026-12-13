@@ -199,11 +199,14 @@ void ActivityManager::processPendingActions() {
 
     } else if (pendingActivity) {
       // Current activity has requested a new activity to be launched
+      const unsigned long tmL = millis();  // GOHOME-TIMING
       RenderLock lock;
+      const unsigned long tmX = millis();  // GOHOME-TIMING
 
       if (pendingAction == PendingAction::Replace) {
         // Destroy the current activity
         exitActivity(lock);
+        LOG_INF("TIMING", "replace: lock wait %lu ms, exit+destroy %lu ms", tmX - tmL, millis() - tmX);  // GOHOME-TIMING
         // Clear the stack
         while (!stackActivities.empty()) {
           stackActivities.back()->onExit();
@@ -228,7 +231,9 @@ void ActivityManager::processPendingActions() {
       // time onEnter() has already had to find its buffers with the BLE stack
       // still holding ~56KB.
       releaseBluetoothIfUnused();
+      const unsigned long tmE = millis();  // GOHOME-TIMING
       currentActivity->onEnter();
+      LOG_INF("TIMING", "onEnter %lu ms", millis() - tmE);  // GOHOME-TIMING
 
       // onEnter may request another pending action, we will handle it in the next loop iteration
       continue;
@@ -388,6 +393,10 @@ bool ActivityManager::consumesTouchInput() const { return currentActivity && cur
 bool ActivityManager::handlesDirectTouch() const { return currentActivity && currentActivity->handlesDirectTouch(); }
 
 bool ActivityManager::ownsSwipes() const { return currentActivity && currentActivity->ownsSwipes(); }
+
+bool ActivityManager::dispatchesReaderSwipes() const {
+  return currentActivity && currentActivity->dispatchesReaderSwipes();
+}
 
 bool ActivityManager::handlesHomeTap() const { return currentActivity && currentActivity->handlesHomeTap(); }
 

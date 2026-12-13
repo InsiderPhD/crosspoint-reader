@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "WifiPowerSaveGuard.h"
+#include "activities/reader/TlsFramebufferBorrow.h"
 #include "util/UrlUtils.h"
 
 // wolfSSL's Arduino port leaves its logging hook to the application
@@ -189,6 +190,130 @@ namespace {
 // Status of the last downloadToFile() response; see HttpDownloader::lastHttpStatus().
 int gLastHttpStatus = 0;
 bool gLastBasicChallenge = false;
+
+// Batches a download's body into larger SD writes. The transport hands the
+// body over in 2KB pieces, and each file.write() carries the HalStorage mutex,
+// SdFat's bookkeeping and a separate card write command (on SDMMC boards also
+// a DMA-bounce malloc + memcpy). Batching turns a run of short transactions
+// into one multi-sector write.
+//
+// The buffer comes from one of two places, neither of them the C3's heap:
+//  - Roomy boards: a heap block the caller allocates up front
+//    (CROSSPOINT_DOWNLOAD_WRITE_BUFFER; PSRAM on a PSRAM board) and hands to
+//    useBuffer().
+//  - The C3: a block of the framebuffer arena the transfer's TLS session
+//    already lives in (CROSSPOINT_DOWNLOAD_ARENA_WRITE_BUFFER), taken by
+//    tryArenaBuffer() once the body has started. The session can ask for it
+//    back at any time (reclaim), after which chunks go straight to the card.
+// With no buffer every chunk is written straight through, as it always was.
+class WriteCoalescer {
+ public:
+  explicit WriteCoalescer(FsFile& file) : file(file) {}
+  ~WriteCoalescer() { releaseArenaBuffer(); }
+  WriteCoalescer(const WriteCoalescer&) = delete;
+  WriteCoalescer& operator=(const WriteCoalescer&) = delete;
+
+  // A caller-owned buffer that outlives this object. Null is fine (no buffer).
+  void useBuffer(uint8_t* buffer, const size_t size) {
+    data = buffer;
+    capacity = buffer ? size : 0;
+  }
+
+  // Borrows a write buffer from the active TLS framebuffer arena, if there is
+  // one and it has room. Call only once the file is open and the first body
+  // bytes have arrived: the reclaim flushes into the file, and the handshake
+  // must be over before a block is parked in the arena.
+  void tryArenaBuffer() {
+#if CROSSPOINT_DOWNLOAD_ARENA_WRITE_BUFFER > 0
+    if (data != nullptr) return;
+    size_t granted = 0;
+    uint8_t* block = TlsFramebufferBorrow::acquireScratch(
+        MIN_ARENA_WRITE_BUFFER, CROSSPOINT_DOWNLOAD_ARENA_WRITE_BUFFER, granted, &reclaim, this);
+    if (block == nullptr) return;
+    data = block;
+    capacity = granted;
+    fromArena = true;
+    peakCapacity = granted;
+#endif
+  }
+
+  // Accepts one body chunk. False on a short SD write, now or in an earlier
+  // flush the transport could not be told about (a reclaim's).
+  bool write(const uint8_t* src, const size_t len) {
+    if (writeFailed) return false;
+    if (data == nullptr) return writeThrough(src, len);
+    // A chunk larger than the buffer never happens with a 2KB transport chunk,
+    // but the sink contract does not promise a size: the loop handles it.
+    size_t offset = 0;
+    while (offset < len) {
+      const size_t space = capacity - buffered;
+      const size_t take = (len - offset) < space ? (len - offset) : space;
+      memcpy(data + buffered, src + offset, take);
+      buffered += take;
+      offset += take;
+      if (buffered == capacity && !flush()) return false;
+    }
+    return true;
+  }
+
+  // Writes out whatever is buffered. Resets the fill either way so a failure
+  // cannot be re-flushed against a half-written file.
+  bool flush() {
+    if (buffered == 0) return !writeFailed;
+    const size_t pending = buffered;
+    buffered = 0;
+    return writeThrough(data, pending);
+  }
+
+  // Hands an arena buffer back. Flush first; anything still buffered is lost.
+  void releaseArenaBuffer() {
+    if (!fromArena) return;
+    TlsFramebufferBorrow::releaseScratch(data);
+    data = nullptr;
+    capacity = 0;
+    buffered = 0;
+    fromArena = false;
+  }
+
+  bool failed() const { return writeFailed; }
+  unsigned long sdWriteMillis() const { return sdWriteMs; }
+  // Largest buffer this transfer wrote through (0: none), for the timing log.
+  size_t bufferBytes() const { return peakCapacity > capacity ? peakCapacity : capacity; }
+
+ private:
+  // The TLS session needs the arena block back (see acquireScratch). Runs
+  // inside a wolfSSL allocation on this transfer's own task, between two sink
+  // calls, so the buffer holds only whole chunks the sink has accepted. A
+  // failed flush is latched for the sink's next call and the end-of-transfer
+  // check.
+  static void reclaim(void* ctx) {
+    auto* self = static_cast<WriteCoalescer*>(ctx);
+    LOG_DBG("HTTP", "TLS reclaimed the write buffer (%u bytes pending)", (unsigned)self->buffered);
+    self->flush();
+    self->releaseArenaBuffer();
+  }
+
+  // Below this an arena buffer is not worth taking: the transport already
+  // delivers 2KB chunks.
+  static constexpr size_t MIN_ARENA_WRITE_BUFFER = 4096;
+
+  bool writeThrough(const uint8_t* src, const size_t len) {
+    const unsigned long startedAt = millis();
+    const bool ok = file.write(src, len) == len;
+    sdWriteMs += millis() - startedAt;
+    if (!ok) writeFailed = true;
+    return ok;
+  }
+
+  FsFile& file;
+  uint8_t* data = nullptr;  // null: chunks are written straight through
+  size_t capacity = 0;
+  size_t buffered = 0;
+  size_t peakCapacity = 0;
+  unsigned long sdWriteMs = 0;  // time inside file.write(): the card's share of the transfer
+  bool fromArena = false;
+  bool writeFailed = false;
+};
 }  // namespace
 
 int HttpDownloader::lastHttpStatus() { return gLastHttpStatus; }
@@ -285,35 +410,26 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
   size_t downloaded = 0;
   bool cancelled = false;
 
+  // Write coalescing (see WriteCoalescer). Declared after `file` and `http`, so
+  // an arena buffer goes back before the file closes and before the client's
+  // TLS session is freed.
+  WriteCoalescer writer(file);
 #if CROSSPOINT_DOWNLOAD_WRITE_BUFFER > 0
-  // Write coalescing (roomy boards only — see CROSSPOINT_DOWNLOAD_WRITE_BUFFER).
-  // The transport hands us the body in 2KB pieces, and each file.write() carries
-  // the HalStorage mutex, SdFat's bookkeeping and (on SDMMC boards) a DMA-bounce
-  // malloc+memcpy per transfer. Batching them into 32KB writes turns ~16 short
-  // SDMMC transactions into one multi-sector run. One allocation for the whole
-  // transfer, freed on return; on a PSRAM board it lands in PSRAM (>=4KB), so it
-  // costs no internal DRAM. A failed allocation is not an error — the per-chunk
-  // path below still runs. The whole block is compiled out on the C3, whose
-  // heap has nothing to spare for it.
+  // Roomy boards: one heap allocation for the whole transfer, freed on return;
+  // on a PSRAM board it lands in PSRAM (>=4KB), so it costs no internal DRAM.
+  // A failed allocation is not an error — the per-chunk path still runs. This
+  // block is compiled out on the C3, whose heap has nothing to spare for it;
+  // there the buffer comes from the framebuffer arena, in the sink below.
   std::unique_ptr<uint8_t[]> writeBuffer = makeUniqueNoThrow<uint8_t[]>(CROSSPOINT_DOWNLOAD_WRITE_BUFFER);
-  size_t buffered = 0;
   if (!writeBuffer) {
     LOG_DBG("HTTP", "No %u-byte write buffer; writing chunks straight through",
             (unsigned)CROSSPOINT_DOWNLOAD_WRITE_BUFFER);
   }
-
-  // Flushes whatever is buffered. Returns false on a short write (caller turns
-  // that into FILE_ERROR); resets the fill either way so a failure can't be
-  // re-flushed against a half-written file.
-  const auto flushBuffer = [&]() {
-    if (buffered == 0) return true;
-    const size_t pending = buffered;
-    buffered = 0;
-    return file.write(writeBuffer.get(), pending) == pending;
-  };
+  writer.useBuffer(writeBuffer.get(), CROSSPOINT_DOWNLOAD_WRITE_BUFFER);
+#endif
 
   const unsigned long startMs = millis();
-#endif
+  unsigned long bodyStartMs = startMs;  // when the first body chunk arrived
 
   const auto sink = [&](const uint8_t* data, size_t len) {
     esp_task_wdt_reset();  // download length is network-bound; feed the loop WDT per chunk
@@ -350,35 +466,16 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
         }
       }
       fileOpen = true;
+      bodyStartMs = millis();
+      // The handshake is done and the file is open: the two things an arena
+      // write buffer has to wait for. No-op off the C3 and outside a borrow.
+      writer.tryArenaBuffer();
     }
-#if CROSSPOINT_DOWNLOAD_WRITE_BUFFER > 0
-    if (writeBuffer) {
-      // Fill, flushing whenever the buffer is full. A chunk larger than the
-      // buffer (never happens with a 2KB transport chunk, but the sink contract
-      // doesn't promise a size) is handled by the loop, not assumed away.
-      size_t offset = 0;
-      while (offset < len) {
-        const size_t space = CROSSPOINT_DOWNLOAD_WRITE_BUFFER - buffered;
-        const size_t take = (len - offset) < space ? (len - offset) : space;
-        memcpy(writeBuffer.get() + buffered, data + offset, take);
-        buffered += take;
-        offset += take;
-        if (buffered == CROSSPOINT_DOWNLOAD_WRITE_BUFFER && !flushBuffer()) {
-          fileError = true;
-          return false;
-        }
-      }
-      downloaded += len;
-      delay(0);  // yield to other tasks / feed the watchdog
-      return true;
-    }
-#endif
-    const size_t wrote = file.write(data, len);
-    downloaded += wrote;
-    if (wrote != len) {
+    if (!writer.write(data, len)) {
       fileError = true;
       return false;
     }
+    downloaded += len;
     delay(0);  // yield to other tasks / feed the watchdog
     return true;
   };
@@ -403,26 +500,32 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
     }
   }
 
-#if CROSSPOINT_DOWNLOAD_WRITE_BUFFER > 0
   // Tail flush before the file closes and before any of the size checks below,
   // which compare against `downloaded` (bytes accepted, not yet all on disk).
-  if (!fileError && !flushBuffer()) {
+  // failed() also catches a flush that failed inside a reclaim after the last
+  // chunk, which no sink call was left to report.
+  if (!fileError && (!writer.flush() || writer.failed())) {
     LOG_ERR("HTTP", "Final write flush failed");
     fileError = true;
   }
-#endif
+  const size_t writeBufferBytes = writer.bufferBytes();
+  writer.releaseArenaBuffer();
 
   if (fileOpen) {
     file.close();
   }
 
-#if CROSSPOINT_DOWNLOAD_WRITE_BUFFER > 0
-  const unsigned long elapsedMs = millis() - startMs;
-  if (elapsedMs > 0 && downloaded > 0) {
-    LOG_INF("HTTP", "Transfer: %u KB in %lu ms (%lu KB/s)", (unsigned)(downloaded >> 10), elapsedMs,
-            (unsigned long)((downloaded >> 10) * 1000UL / elapsedMs));
+  // Where the time went: the body's rate from its first chunk (connect, TLS
+  // handshake and redirects are reported apart), and how much of the body time
+  // the card took. A high SD share means the card is the limit; a low one
+  // means the link is.
+  const unsigned long bodyMs = millis() - bodyStartMs;
+  if (bodyMs > 0 && downloaded > 0) {
+    LOG_INF("HTTP",
+            "Transfer: %u KB in %lu ms (%lu KB/s), %lu ms in SD writes, %u-byte write buffer, %lu ms to first byte",
+            (unsigned)(downloaded >> 10), bodyMs, (unsigned long)((downloaded >> 10) * 1000UL / bodyMs),
+            writer.sdWriteMillis(), (unsigned)writeBufferBytes, bodyStartMs - startMs);
   }
-#endif
 
   gLastHttpStatus = httpCode > 0 ? httpCode : 0;
   // Only an on-site answer may ask for the site's credentials (scopedAuthAttached

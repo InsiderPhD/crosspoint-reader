@@ -34,10 +34,17 @@ namespace {
 constexpr uint8_t kFixedRow = 13;
 
 #if FREEINK_CAP_TOUCH
-// X4 Pro: row 0 is the rightward swipe and the action bar's Back button, row 2
-// the bar's Confirm button (its swipe is disabled on the reading screen, see
-// MappedInputManager::setConfirmSwipeIgnored), rows 4/6 the bar's Left/Right.
-// Those are taps and flicks, never holds, so the long-press rows are hidden. Row 22
+// Full Touch boards (X4 Pro, Picco, EEGO A4) have no front buttons, so the Back
+// and Confirm rows (0, 2) are not listed. The fields behind them stay: they
+// round-trip to the boards that have the buttons, and the Back slot is still
+// live here, because a rightward swipe with no binding of its own is injected
+// as Back and runs it (MappedInputManager::processTouchInput). The Swipe Right
+// row therefore shows that slot while its own is empty -- see getActionForRow()
+// and openActionPicker(). Nothing reaches the Confirm slot on the reading
+// screen: its swipe is off there (MappedInputManager::setConfirmSwipeIgnored)
+// and the reader draws no action bar.
+// Rows 4/6 are the action bar's Left/Right: taps, never holds, so their
+// long-press rows are hidden. Row 22
 // picks the axis the tap zones are cut along and so leads them, followed by
 // row 25, the Hold Action mode. Rows 14-16 are the screen tap zones with 19-21
 // their hold (long-press) variants shown as tap/hold pairs (the hold rows only
@@ -46,7 +53,11 @@ constexpr uint8_t kFixedRow = 13;
 // short/long pairs.
 // Row 26, the slide switch (Picco), sits with the other physical controls just
 // before Custom Combos and only shows on a board that has the switch.
-constexpr uint8_t kRowIds[] = {0, 2, 4, 6, 22, 25, 14, 19, 15, 20, 16, 21, 17, 24, 18, 8, 9, 10, 11, 12, 13, 26, 23};
+// Rows 27-34 are the swipe bindings, directions first, then the four edge
+// pulls (top, bottom, left, right), listed straight after the front rows the
+// unbound swipes fall back to.
+constexpr uint8_t kRowIds[] = {4,  6,  27, 28, 29, 30, 33, 34, 31, 32, 22, 25, 14, 19, 15,
+                               20, 16, 21, 17, 24, 18, 8,  9,  10, 11, 12, 13, 26, 23};
 
 // Row 22 is a layout choice, not a bindable action: it has no entry in
 // fieldForRow() and toggles in place instead of opening the action picker.
@@ -58,6 +69,14 @@ constexpr uint8_t kHoldModeRow = 25;
 constexpr bool isHoldZoneRow(const uint8_t row) { return row >= 19 && row <= 21; }
 
 bool tapZonesAreBands() { return SETTINGS.readerTapZoneLayout == CrossPointSettings::TAP_ZONES_TOP_BOTTOM; }
+
+// Rows 27-34: CrossPointSettings::readerSwipeAction[row - kFirstSwipeRow].
+constexpr uint8_t kFirstSwipeRow = 27;
+constexpr bool isSwipeRow(const uint8_t row) {
+  return row >= kFirstSwipeRow && row < kFirstSwipeRow + CrossPointSettings::READER_SWIPE_COUNT;
+}
+// The row that stands in for the hidden Back row (see the note above kRowIds).
+constexpr uint8_t kSwipeRightRow = kFirstSwipeRow + CrossPointSettings::READER_SWIPE_RIGHT;
 #else
 constexpr uint8_t kRowIds[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 23};
 #endif
@@ -210,6 +229,22 @@ const char* ReaderControlsActivity::getRowTitle(const uint8_t row) const {
       return tr(STR_TAP_ZONES);
     case kHoldModeRow:
       return tr(STR_HOLD_ACTION);
+    case kFirstSwipeRow + CrossPointSettings::READER_SWIPE_LEFT:
+      return tr(STR_SWIPE_LEFT);
+    case kFirstSwipeRow + CrossPointSettings::READER_SWIPE_RIGHT:
+      return tr(STR_SWIPE_RIGHT);
+    case kFirstSwipeRow + CrossPointSettings::READER_SWIPE_UP:
+      return tr(STR_SWIPE_UP);
+    case kFirstSwipeRow + CrossPointSettings::READER_SWIPE_DOWN:
+      return tr(STR_SWIPE_DOWN);
+    case kFirstSwipeRow + CrossPointSettings::READER_SWIPE_EDGE_LEFT:
+      return tr(STR_EDGE_SWIPE_LEFT);
+    case kFirstSwipeRow + CrossPointSettings::READER_SWIPE_EDGE_RIGHT:
+      return tr(STR_EDGE_SWIPE_RIGHT);
+    case kFirstSwipeRow + CrossPointSettings::READER_SWIPE_EDGE_TOP:
+      return tr(STR_EDGE_SWIPE_TOP);
+    case kFirstSwipeRow + CrossPointSettings::READER_SWIPE_EDGE_BOTTOM:
+      return tr(STR_EDGE_SWIPE_BOTTOM);
     case 17:
       snprintf(buf, sizeof(buf), "%s %s", tr(STR_HOME_BUTTON), tr(STR_SHORT_PRESS));
       return buf;
@@ -226,16 +261,12 @@ const char* ReaderControlsActivity::getRowTitle(const uint8_t row) const {
   const char* btn;
   switch (row / 2) {
 #if FREEINK_CAP_TOUCH
-    // The front four. Back is reached by a horizontal swipe, which reads
-    // backwards from the slot name -- on hardware a RIGHTWARD flick lands on
-    // the Back slot -- so that row is labelled by the gesture the user actually
-    // makes. The leftward (Confirm) swipe is off on the reading screen, so that
-    // row is the action bar's Confirm button. Left/Right are the bar's outer
-    // slots. The VERTICAL swipes are not here: they are the side keys' gesture
-    // twin and follow the side rows below. See MappedInputManager's X4 Pro
-    // mapping table.
+    // The front four. Back and Confirm are not listed on these boards (see
+    // kRowIds); Left/Right are the action bar's outer slots. Unbound VERTICAL
+    // swipes are the side keys' gesture twin and follow the side rows below.
+    // See MappedInputManager's X4 Pro mapping table.
     case 0:
-      btn = tr(STR_SWIPE_RIGHT);
+      btn = tr(STR_BACK);
       break;
     case 1:
       btn = tr(STR_CONFIRM);
@@ -404,6 +435,14 @@ const char* ReaderControlsActivity::actionName(const CrossPointSettings::READER_
       return tr(STR_READER_ACTION_DELETE_CLIPPINGS);
     case CrossPointSettings::READER_ACTION_VIEW_IMAGES:
       return tr(STR_READER_ACTION_VIEW_IMAGES);
+    case CrossPointSettings::READER_ACTION_BOOKMARK_LIST:
+      return tr(STR_BOOKMARKS);
+    case CrossPointSettings::READER_ACTION_CLIPPING_LIST:
+      return tr(STR_CLIPPINGS);
+    case CrossPointSettings::READER_ACTION_GO_TO_PERCENT:
+      return tr(STR_GO_TO_PERCENT);
+    case CrossPointSettings::READER_ACTION_FONT_LAYOUT:
+      return tr(STR_FONT_LAYOUT_PREVIEW);
     default:
       return tr(STR_NONE_OPT);
   }
@@ -465,11 +504,22 @@ uint8_t* ReaderControlsActivity::fieldForRow(const uint8_t row) const {
     case kSlideSwitchRow:
       return &SETTINGS.readerSlideSwitch;
     default:
+#if FREEINK_CAP_TOUCH
+      if (isSwipeRow(row)) return &SETTINGS.readerSwipeAction[row - kFirstSwipeRow];
+#endif
       return nullptr;
   }
 }
 
 CrossPointSettings::READER_ACTION ReaderControlsActivity::getActionForRow(const uint8_t row) const {
+#if FREEINK_CAP_TOUCH
+  // What a rightward swipe actually runs: its own binding, else the Back slot
+  // it is injected as. The same resolution MappedInputManager makes.
+  if (row == kSwipeRightRow && SETTINGS.effectiveReaderSwipeAction(CrossPointSettings::READER_SWIPE_RIGHT) ==
+                                   CrossPointSettings::READER_ACTION_NONE) {
+    return static_cast<CrossPointSettings::READER_ACTION>(SETTINGS.readerShortPressBack);
+  }
+#endif
   const uint8_t* field = fieldForRow(row);
   return field ? static_cast<CrossPointSettings::READER_ACTION>(*field) : CrossPointSettings::READER_ACTION_NONE;
 }
@@ -521,16 +571,30 @@ void ReaderControlsActivity::openActionPicker(const uint8_t row) {
   uint8_t* field = fieldForRow(row);
   if (!field) return;
 
-  startActivityForResult(std::make_unique<ReaderActionSelectActivity>(renderer, mappedInput, getRowTitle(row), *field,
+  // The row's displayed action, which is *field everywhere except the Full
+  // Touch Swipe Right row while it is showing the Back slot.
+  const auto current = static_cast<uint8_t>(getActionForRow(row));
+  startActivityForResult(std::make_unique<ReaderActionSelectActivity>(renderer, mappedInput, getRowTitle(row), current,
                                                                       /*switchableOnly=*/row == kSlideSwitchRow),
-                         [this, field](const ActivityResult& result) {
+                         [this, field, row](const ActivityResult& result) {
                            const auto* picked = std::get_if<ReaderActionResult>(&result.data);
-                           if (!picked || picked->action == *field) return;
+                           if (!picked || picked->action == static_cast<uint8_t>(getActionForRow(row))) return;
                            const uint8_t previous = *field;
                            *field = picked->action;
+#if FREEINK_CAP_TOUCH
+                           // None on Swipe Right has to empty the Back slot too,
+                           // or the swipe would fall back to it and still act.
+                           const uint8_t previousBack = SETTINGS.readerShortPressBack;
+                           if (row == kSwipeRightRow && picked->action == CrossPointSettings::READER_ACTION_NONE) {
+                             SETTINGS.readerShortPressBack = CrossPointSettings::READER_ACTION_NONE;
+                           }
+#endif
                            if (!SETTINGS.hasReaderEscape()) {
                              // That was the last control out of a book: keep it.
                              *field = previous;
+#if FREEINK_CAP_TOUCH
+                             SETTINGS.readerShortPressBack = previousBack;
+#endif
                              escapeRefused = true;
                              requestUpdate();
                              return;

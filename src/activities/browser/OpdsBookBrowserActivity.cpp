@@ -341,17 +341,19 @@ void OpdsBookBrowserActivity::loop() {
     // the tapped entry is the current page start plus the row.
     if (CrossPointSettings::FULL_TOUCH_UI && !entries.empty()) {
       int lx, ly;
-      if (mappedInput.wasTapPoint(lx, ly)) {
+      const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+      if (contact != TouchListNav::Contact::None) {
         const int top = listTopY();
         const int row = (ly - top) / ROW_H;
         if (ly >= top && row >= 0 && row < PAGE_ITEMS) {
           const int itemIndex = selectorIndex / PAGE_ITEMS * PAGE_ITEMS + row;
           if (itemIndex < static_cast<int>(entries.size())) {
-            const bool activate = TouchListNav::tapActivates(itemIndex, selectorIndex);
+            const bool activate = TouchListNav::tapActivates(mappedInput, contact, itemIndex, selectorIndex);
+            const bool moved = itemIndex != selectorIndex;
             selectorIndex = itemIndex;
             if (activate) {
               activateSelectedEntry();
-            } else {
+            } else if (moved) {
               requestUpdate();
             }
             return;

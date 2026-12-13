@@ -45,11 +45,19 @@ static constexpr size_t FRAG_RESTART_THRESHOLD = 24 * 1024;
 int HomeActivity::getMenuItemCount() const {
   // Library, File Browser, Clippings, Stats, File transfer, Settings, and the
   // three group views for a theme that asks for them (homeGroupShelves).
-  const int groups = UITheme::getInstance().getMetrics().homeGroupShelves ? 3 : 0;
-  return 6 + groups + getCoverSlotsUsed();
+  // Library moves into the cover strip on a homeLibraryCover theme, where
+  // getCoverSlotsUsed counts it instead.
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int groups = metrics.homeGroupShelves ? 3 : 0;
+  const int menuButtons = metrics.homeLibraryCover ? 5 : 6;
+  return menuButtons + groups + getCoverSlotsUsed();
 }
 
-int HomeActivity::getCoverSlotsUsed() const { return static_cast<int>(recentBooks.size()); }
+// The Library stand-in, when present, is the slot right after the last book.
+int HomeActivity::getCoverSlotsUsed() const {
+  const int libraryCover = UITheme::getInstance().getMetrics().homeLibraryCover ? 1 : 0;
+  return static_cast<int>(recentBooks.size()) + libraryCover;
+}
 
 void HomeActivity::loadRecentBooks(int maxBooks) {
   const auto& metrics = UITheme::getInstance().getMetrics();
@@ -326,11 +334,13 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
 }
 
 void HomeActivity::onEnter() {
+  const unsigned long tmT0 = millis();  // GOHOME-TIMING
   lastInputMs = millis();
   Activity::onEnter();
   GUI.onHomeEnter();
   // A boot that resumed the reader skipped the eager stats load; the themes read it.
   READING_STATS.ensureLoaded();
+  LOG_INF("TIMING", "home statsLoad %lu ms", millis() - tmT0);  // GOHOME-TIMING
 
   // Heap defragmentation checkpoint. Long reader sessions (32KB inflate blocks,
   // JPEG decode) and a BLE enable/disable cycle (freeing NimBLE returns ~48KB but
@@ -354,7 +364,10 @@ void HomeActivity::onEnter() {
     }
   }
 
+  const unsigned long tmR = millis();  // GOHOME-TIMING
   loadRecentBooks(UITheme::getInstance().getMetrics().homeRecentBooksCount);
+  LOG_INF("TIMING", "home loadRecents %lu ms (%u books)", millis() - tmR,
+          (unsigned)recentBooks.size());  // GOHOME-TIMING
   selectorIndex = homeSelectorIndex;
 
   // Trigger first update
@@ -564,14 +577,14 @@ void HomeActivity::dispatchBookAction(BookContextMenu::Action action, const std:
 void HomeActivity::loop() {
   if (renameFlow.poll(*this, renderer, mappedInput)) return;
 
-  // What's New, once per release: the first Home visit after an update (or a
-  // fresh install). Checked from loop() so Home has painted underneath and
+  // Feature Guide, once per guide revision: the first Home visit after a fresh
+  // install or an update that changed the guide. Checked from loop() so Home has painted underneath and
   // the defrag checks in onEnter() have run first. The flag is in RAM state,
   // so this costs one compare per frame.
   if (ReleaseNotes::shouldShow() && !contextMenu.isOpen()) {
     startActivityForResult(std::make_unique<ReleaseNotesActivity>(renderer, mappedInput),
                            [this](const ActivityResult&) { requestUpdate(); });
-    // Marked seen as soon as it is shown: a power-off on the notes screen
+    // Marked seen as soon as it is shown: a power-off on the guide screen
     // must not bring it back on every boot.
     ReleaseNotes::markSeen();
     return;
@@ -695,14 +708,16 @@ void HomeActivity::loop() {
   // Full Touch: first tap on a tile moves the selector, a second tap opens it.
   if (CrossPointSettings::FULL_TOUCH_UI) {
     int lx, ly;
-    if (mappedInput.wasTapPoint(lx, ly)) {
+    const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+    if (contact != TouchListNav::Contact::None) {
       const int tile = tileIndexAt(lx, ly);
       if (tile >= 0) {
-        const bool activate = TouchListNav::tapActivates(tile, selectorIndex);
+        const bool activate = TouchListNav::tapActivates(mappedInput, contact, tile, selectorIndex);
+        const bool moved = tile != selectorIndex;
         selectorIndex = tile;
         if (activate) {
           activateSelectedTile();
-        } else {
+        } else if (moved) {
           requestUpdate();
         }
         return;
@@ -743,7 +758,7 @@ void HomeActivity::loop() {
 
 #if FREEINK_CAP_TOUCH
 bool HomeActivity::rotateCoverSelection(const int delta) {
-  const int coverCount = static_cast<int>(recentBooks.size());
+  const int coverCount = getCoverSlotsUsed();  // includes the Library slot, if any
   if (coverCount <= 1) return false;
 
   if (selectorIndex >= coverCount) {
@@ -787,9 +802,11 @@ void HomeActivity::activateSelectedTile() {
     const int coverSlotsUsed = getCoverSlotsUsed();
 
     // Calculate dynamic indices based on which options are available
+    const bool libraryCover = UITheme::getInstance().getMetrics().homeLibraryCover;
     int idx = 0;
     int menuSelectedIndex = selectorIndex - coverSlotsUsed;
-    const int libraryIdx = idx++;
+    // -1 when Library sits in the cover strip instead (homeLibraryCover).
+    const int libraryIdx = libraryCover ? -1 : idx++;
     const int fileBrowserIdx = idx++;
     const int clippingsIdx = idx++;
     const int statsIdx = idx++;
@@ -803,6 +820,8 @@ void HomeActivity::activateSelectedTile() {
 
     if (selectorIndex < static_cast<int>(recentBooks.size())) {
       onSelectBook(recentBooks[selectorIndex].path);
+    } else if (libraryCover && selectorIndex < coverSlotsUsed) {
+      onLibraryOpen();
     } else if (groups && menuSelectedIndex == authorsIdx) {
       activityManager.goToAuthorBrowser();
     } else if (groups && menuSelectedIndex == seriesIdx) {
@@ -826,6 +845,7 @@ void HomeActivity::activateSelectedTile() {
 }
 
 void HomeActivity::render(RenderLock&&) {
+  const unsigned long tmT0 = millis();  // GOHOME-TIMING
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
@@ -855,6 +875,11 @@ void HomeActivity::render(RenderLock&&) {
   std::vector<const char*> menuItems = {tr(STR_LIBRARY),       tr(STR_BROWSE_FILES),  tr(STR_CLIPPINGS),
                                         tr(STR_READING_STATS), tr(STR_FILE_TRANSFER), tr(STR_SETTINGS_TITLE)};
   std::vector<UIIcon> menuIcons = {Library, Folder, Clippings, Stats, Transfer, Settings};
+  if (metrics.homeLibraryCover) {
+    // Drawn as the last slot of the cover strip instead (getCoverSlotsUsed).
+    menuItems.erase(menuItems.begin());
+    menuIcons.erase(menuIcons.begin());
+  }
   if (metrics.homeGroupShelves) {
     // The Library's group views, for a theme that draws them as shelf rows.
     menuItems.insert(menuItems.end(), {tr(STR_AUTHORS), tr(STR_SERIES), tr(STR_TAGS)});
@@ -882,8 +907,10 @@ void HomeActivity::render(RenderLock&&) {
   // the next frame the user asks for takes any scrub owed instead.
   const bool clockOnly = clockOnlyFrame.takeForPass();
   if (clockOnly) display.setFastScrubSuspended(true);
+  const unsigned long tmD = millis();  // GOHOME-TIMING
   renderer.displayBuffer();
   if (clockOnly) display.setFastScrubSuspended(false);
+  LOG_INF("TIMING", "home render draw %lu ms, display %lu ms", tmD - tmT0, millis() - tmD);  // GOHOME-TIMING
 
   if (!firstRenderDone) {
     firstRenderDone = true;
@@ -896,7 +923,9 @@ void HomeActivity::render(RenderLock&&) {
     }
   } else if (!recentsLoaded && !recentsLoading) {
     recentsLoading = true;
+    const unsigned long tmC = millis();  // GOHOME-TIMING
     loadRecentCovers(metrics.homeCoverHeight);
+    LOG_INF("TIMING", "home loadRecentCovers %lu ms", millis() - tmC);  // GOHOME-TIMING
   }
 }
 

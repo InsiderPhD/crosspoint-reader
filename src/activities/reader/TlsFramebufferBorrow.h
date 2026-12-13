@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+
 #include "activities/RenderLock.h"
 
 class GfxRenderer;
@@ -59,6 +62,33 @@ class TlsFramebufferBorrow {
   // normal heap, e.g. framebuffer unavailable; the request still runs, just
   // without help).
   bool active() const { return installed_; }
+
+  // --- Caller scratch from the active arena ---
+  //
+  // Lends one block of whatever the TLS session is not using to the code
+  // running the request, e.g. HttpDownloader's SD write buffer. The arena is
+  // the only place on the C3 with room for one, and it costs no heap.
+  //
+  // Call only once the session is established and its first body bytes have
+  // arrived: the handshake is the arena's tightest moment and must not find a
+  // block parked in the middle of it. The size is the arena's largest free
+  // block less a small margin, capped at maxBytes and rounded down to whole
+  // 512-byte sectors; a contiguous run for a full-size TLS record buffer is
+  // kept free unless the session already holds one. Returns null (outBytes 0)
+  // when no arena is active, a scratch is already lent, or less than minBytes
+  // can be spared. Never falls back to the heap.
+  //
+  // The session has priority. If a TLS allocation later does not fit in the
+  // arena, `reclaim(ctx)` is called from inside that allocation, on the task
+  // that acquired the scratch: the owner must finish with the block and call
+  // releaseScratch() before returning, and must not call into wolfSSL. It is
+  // called at most once. The owner must also release the block before the
+  // borrow ends (the downloader does so before it returns).
+  using ScratchReclaim = void (*)(void* ctx);
+  static uint8_t* acquireScratch(size_t minBytes, size_t maxBytes, size_t& outBytes, ScratchReclaim reclaim, void* ctx);
+  // Returns a block from acquireScratch to the arena. A null or stale pointer
+  // is ignored.
+  static void releaseScratch(uint8_t* block);
 
  private:
   // Held for the whole borrow. Declared first so it is acquired before the

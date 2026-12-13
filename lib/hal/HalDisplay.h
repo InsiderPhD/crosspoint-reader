@@ -11,6 +11,15 @@ class HalDisplay {
   using Controller = BoardConfig::DisplayController;
   Controller getController() const;
 
+  // Side clearance (px) chrome needs in the panel's rounded viewable corners,
+  // in the portrait frame: top corners, and bottom corners. 0 on flat panels.
+  int getCornerClearanceTop() const;
+  int getCornerClearanceBottom() const;
+  // Rows at the portrait bottom edge the bezel hides: the profile's measured
+  // bottom inset less the amount its status line is meant to sit back down
+  // into it, never below the classic 3px. 3 on every board but the EEGO A4.
+  int getBottomBezelInset() const;
+
   using GrayscaleMode = freeink::GrayscaleMode;
   using GrayscaleCapabilities = freeink::GrayscaleCapabilities;
   using GrayscaleBase = freeink::GrayscaleBase;
@@ -54,6 +63,10 @@ class HalDisplay {
 
   // Power management
   void deepSleep();
+  // Power the panel down between frames, keeping its image; the next paint
+  // wakes it. Only the UC8279C (EEGO A4) and Paper Mono drivers act on it, and
+  // the A4 driver times the power-off itself, 500 ms after the last refresh.
+  void controllerIdle();
   // Drop the panel's analog rails while the UI is idle, keeping the controller's
   // partial-refresh baseline. No-op if they are already down. Must be called with
   // the render lock held — it drives the same SPI bus as the render task.

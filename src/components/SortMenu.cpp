@@ -7,6 +7,7 @@
 #include "MappedInputManager.h"
 #include "fontIds.h"
 #include "util/ButtonNavigator.h"
+#include "util/TouchListNav.h"
 
 int SortMenu::optionIndexOf(SortMode m) const {
   for (int i = 0; i < optionCount_; i++) {
@@ -46,23 +47,28 @@ bool SortMenu::handleInput(ButtonNavigator& nav, const MappedInputManager& input
   // choice, same as Back); a tap on an unselected field row moves the cursor
   // there (two-tap); a tap on the cursor's row stays with the injected Confirm
   // below (select/flip that field). The redirects act on the injected Confirm
-  // release this tap generates — see the latches in the header.
+  // release this tap generates — see the latches in the header. Under Yolo
+  // Selection a resting finger moves the cursor first (pressed-state feedback;
+  // the host redraws every pass) and TouchListNav::tapActivates decides the lift.
   if (CrossPointSettings::FULL_TOUCH_UI && popupRectValid_) {
     int tapX, tapY;
-    if (input.wasTapPoint(tapX, tapY)) {
+    const TouchListNav::Contact contact = TouchListNav::touchContact(input, tapX, tapY);
+    if (contact != TouchListNav::Contact::None) {
       const bool insidePopup =
           tapX >= popupX_ && tapX < popupX_ + popupW_ && tapY >= popupY_ && tapY < popupY_ + popupH_;
-      if (!insidePopup) {
+      const int row = (tapY - optionsTopY_) / OPTION_ROW_H;
+      const bool onRow = insidePopup && tapY >= optionsTopY_ && row >= 0 && row < optionCount_;
+      if (contact == TouchListNav::Contact::Press) {
+        if (onRow) cursorIndex_ = row;  // no Confirm is injected for a press
+      } else if (!insidePopup) {
         dismissOnNextConfirm_ = true;
       } else {
-        const int row = (tapY - optionsTopY_) / OPTION_ROW_H;
-        const bool onRow = tapY >= optionsTopY_ && row >= 0 && row < optionCount_;
-        if (onRow && SETTINGS.yoloSelection) {
-          cursorIndex_ = row;  // Yolo Selection: the injected Confirm selects/flips it now
-        } else if (onRow && row != cursorIndex_) {
+        if (onRow && TouchListNav::tapActivates(input, contact, row, cursorIndex_)) {
+          cursorIndex_ = row;  // the injected Confirm selects/flips it now
+        } else if (onRow) {
           cursorIndex_ = row;
           swallowNextConfirm_ = true;
-        } else if (!onRow) {
+        } else {
           swallowNextConfirm_ = true;  // header tap: no action
         }
       }

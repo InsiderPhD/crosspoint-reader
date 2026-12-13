@@ -6,7 +6,9 @@
 #include <Logging.h>
 #include <WiFi.h>
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
 
 #include "AboutActivity.h"
 #include "BatteryActivity.h"
@@ -56,15 +58,128 @@
 #include "util/TimeZoneRegistry.h"
 #include "util/TouchListNav.h"
 
-// Switch to a category tab: its list, its count, and the focus reset. Shared by
-// the two Full Touch paths (tab tap, tab swipe); the button paths do the same
-// work through the hasChangedCategory tail in loop(), which keeps the caller on
-// a content row instead of the ribbon.
-void SettingsActivity::enterCategory(const int categoryIndex) {
-  selectedCategoryIndex = categoryIndex;
-  currentSettings = categoryLists[selectedCategoryIndex];
+namespace {
+// Device-only sections carved out of the web UI's categories. A key listed here
+// goes to that section; every other row follows its SettingInfo::category.
+enum class DeviceSection : uint8_t { ByCategory, Sleep, Controls, Library, Network, Clock };
+
+struct KeySection {
+  const char* key;
+  DeviceSection section;
+};
+
+constexpr KeySection KEY_SECTIONS[] = {
+    {"seamlessSleepScreen", DeviceSection::Sleep},
+    {"gray16SleepCover", DeviceSection::Sleep},
+    {"sleepFullRefresh", DeviceSection::Sleep},
+    {"sleepTimeout", DeviceSection::Sleep},
+    {"frontButtonFollowOrientation", DeviceSection::Controls},
+    {"yoloSelection", DeviceSection::Controls},
+    {"sideButtonLayout", DeviceSection::Controls},
+    {"longPressChapterSkip", DeviceSection::Controls},
+    {"longPressAction", DeviceSection::Controls},
+    {"shortPwrBtn", DeviceSection::Controls},
+    {"tiltPageTurn", DeviceSection::Controls},
+    {"tiltNextPageOnly", DeviceSection::Controls},
+    {"tiltSensitivity", DeviceSection::Controls},
+    {"disablePageTurnGestures", DeviceSection::Controls},
+    {"showButtonHints", DeviceSection::Controls},
+    {"folderView", DeviceSection::Library},
+    {"libraryHideFinished", DeviceSection::Library},
+    {"finishedBookFolder", DeviceSection::Library},
+    {"sortMode", DeviceSection::Library},
+    {"groupSortMode", DeviceSection::Library},
+    {"autosyncMode", DeviceSection::Network},
+    {"dateFormat", DeviceSection::Clock},
+    {"bootClockSync", DeviceSection::Clock},
+};
+
+// Root-list row for each section: what it holds, and its icon.
+struct SectionRow {
+  StrId name;
+  StrId description;
+  UIIcon icon;
+};
+
+constexpr SectionRow SECTION_ROWS[] = {
+    {StrId::STR_CAT_DISPLAY, StrId::STR_CAT_DISPLAY_DESC, UIIcon::Monitor},
+    {StrId::STR_SLEEP, StrId::STR_SLEEP_DESC, UIIcon::Moon},
+    {StrId::STR_CAT_READER, StrId::STR_CAT_READER_DESC, UIIcon::Book},
+    {StrId::STR_CAT_CONTROLS, StrId::STR_CAT_CONTROLS_DESC, UIIcon::Pointer},
+    {StrId::STR_LIBRARY, StrId::STR_LIBRARY_SETTINGS_DESC, UIIcon::Library},
+    {StrId::STR_CAT_NETWORK, StrId::STR_CAT_NETWORK_DESC, UIIcon::Wifi},
+    {StrId::STR_CAT_STATS, StrId::STR_CAT_STATS_DESC, UIIcon::Stats},
+    {StrId::STR_CAT_DATE_TIME, StrId::STR_CAT_DATE_TIME_DESC, UIIcon::Clock},
+    {StrId::STR_CAT_SYSTEM, StrId::STR_CAT_SYSTEM_DESC, UIIcon::Cog},
+    {StrId::STR_CAT_DEV, StrId::STR_CAT_DEV_DESC, UIIcon::Settings},
+};
+
+const SectionRow* sectionRowFor(const StrId name) {
+  for (const auto& row : SECTION_ROWS) {
+    if (row.name == name) return &row;
+  }
+  return nullptr;
+}
+
+DeviceSection deviceSectionForKey(const char* key) {
+  if (key == nullptr) return DeviceSection::ByCategory;
+  for (const auto& entry : KEY_SECTIONS) {
+    if (std::strcmp(entry.key, key) == 0) return entry.section;
+  }
+  return DeviceSection::ByCategory;
+}
+}  // namespace
+
+// The visible sections, in display order. Dev is listed only while Dev Mode is
+// on; it is toggled from System, so this runs again each time the root is shown.
+void SettingsActivity::buildCategories() {
+  struct Section {
+    StrId name;
+    const std::vector<SettingInfo>* rows;
+  };
+  const Section sections[] = {
+      {StrId::STR_CAT_DISPLAY, &displaySettings}, {StrId::STR_SLEEP, &sleepSettings},
+      {StrId::STR_CAT_READER, &readerSettings},   {StrId::STR_CAT_CONTROLS, &controlsSettings},
+      {StrId::STR_LIBRARY, &librarySettings},     {StrId::STR_CAT_NETWORK, &networkSettings},
+      {StrId::STR_CAT_STATS, &statsSettings},     {StrId::STR_CAT_DATE_TIME, &clockSettings},
+      {StrId::STR_CAT_SYSTEM, &systemSettings},   {StrId::STR_CAT_DEV, &devSettings},
+  };
+  categoryNames.clear();
+  categoryLists.clear();
+  categoryNames.reserve(std::size(sections));
+  categoryLists.reserve(std::size(sections));
+  for (const auto& section : sections) {
+    if (section.rows == &devSettings && !SETTINGS.devMode) continue;
+    if (section.rows->empty()) continue;  // e.g. nothing left for this board
+    categoryNames.push_back(section.name);
+    categoryLists.push_back(section.rows);
+  }
+  categoryCount = static_cast<int>(categoryNames.size());
+}
+
+void SettingsActivity::openCategory(const int categoryIndex) {
+  if (categoryIndex < 0 || categoryIndex >= categoryCount) return;
+  openCategoryIndex = categoryIndex;
+  currentSettings = categoryLists[categoryIndex];
   settingsCount = static_cast<int>(currentSettings->size());
-  selectedSettingIndex = 0;  // focus moves to the tab bar, as in the button flow
+  selectedSettingIndex = 0;
+  requestUpdate();
+}
+
+void SettingsActivity::closeCategory() {
+  rootSelectedIndex = openCategoryIndex;
+  openCategoryIndex = ROOT;
+  buildCategories();
+  if (rootSelectedIndex >= categoryCount) rootSelectedIndex = categoryCount - 1;
+  requestUpdate();
+}
+
+void SettingsActivity::activateSelected() {
+  if (openCategoryIndex == ROOT) {
+    openCategory(rootSelectedIndex);
+    return;
+  }
+  toggleCurrentSetting();
   requestUpdate();
 }
 
@@ -72,11 +187,10 @@ void SettingsActivity::onEnter() {
   Activity::onEnter();
 
   // Build per-category vectors from the shared settings list
-  displaySettings.clear();
-  readerSettings.clear();
-  statsSettings.clear();
-  systemSettings.clear();
-  devSettings.clear();
+  for (auto* rows : {&displaySettings, &sleepSettings, &readerSettings, &controlsSettings, &librarySettings,
+                     &networkSettings, &statsSettings, &clockSettings, &systemSettings, &devSettings}) {
+    rows->clear();
+  }
 
   // Each kept row is copied into its category list; the shared list itself is
   // visited, never stored, so it is not resident once this returns.
@@ -108,6 +222,25 @@ void SettingsActivity::onEnter() {
     // device it is picked from the installed themes by the SleepTheme action row
     // inserted below.
     if (setting.key && std::strcmp(setting.key, "sleepTheme") == 0) return;
+    switch (deviceSectionForKey(setting.key)) {
+      case DeviceSection::Sleep:
+        sleepSettings.push_back(setting);
+        return;
+      case DeviceSection::Controls:
+        controlsSettings.push_back(setting);
+        return;
+      case DeviceSection::Library:
+        librarySettings.push_back(setting);
+        return;
+      case DeviceSection::Network:
+        networkSettings.push_back(setting);
+        return;
+      case DeviceSection::Clock:
+        clockSettings.push_back(setting);
+        return;
+      case DeviceSection::ByCategory:
+        break;
+    }
     if (setting.category == StrId::STR_CAT_DISPLAY) {
       displaySettings.push_back(setting);
     } else if (setting.category == StrId::STR_CAT_READER) {
@@ -143,27 +276,29 @@ void SettingsActivity::onEnter() {
 
   // Sleep Theme sits where the sleep settings start, above Seamless Sleep.
   {
-    auto at = displaySettings.end();
-    for (auto it = displaySettings.begin(); it != displaySettings.end(); ++it) {
+    auto at = sleepSettings.end();
+    for (auto it = sleepSettings.begin(); it != sleepSettings.end(); ++it) {
       if (it->key && std::strcmp(it->key, "seamlessSleepScreen") == 0) {
         at = it;
         break;
       }
     }
-    displaySettings.insert(at, SettingInfo::Action(StrId::STR_SLEEP_THEME, SettingAction::SleepTheme));
+    sleepSettings.insert(at, SettingInfo::Action(StrId::STR_SLEEP_THEME, SettingAction::SleepTheme));
   }
 
   // Append device-only ACTION items — button remap goes first in System
 #if !FREEINK_CAP_TOUCH
   // X4 Pro has no front buttons; the remap wizard would wait forever for
   // presses that cannot happen.
-  systemSettings.insert(systemSettings.begin(),
-                        SettingInfo::Action(StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons));
+  controlsSettings.insert(controlsSettings.begin(),
+                          SettingInfo::Action(StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons));
 #endif
-  systemSettings.push_back(SettingInfo::Action(StrId::STR_WIFI_NETWORKS, SettingAction::Network));
-  systemSettings.push_back(SettingInfo::Action(StrId::STR_BT_PAGE_TURNER, SettingAction::Bluetooth));
-  systemSettings.push_back(SettingInfo::Action(StrId::STR_KOREADER_SYNC, SettingAction::KOReaderSync));
-  systemSettings.push_back(SettingInfo::Action(StrId::STR_BF_SYNC, SettingAction::BookFusionSync));
+  networkSettings.insert(networkSettings.begin(),
+                         SettingInfo::Action(StrId::STR_WIFI_NETWORKS, SettingAction::Network));
+  networkSettings.push_back(SettingInfo::Action(StrId::STR_KOREADER_SYNC, SettingAction::KOReaderSync));
+  networkSettings.push_back(SettingInfo::Action(StrId::STR_BF_SYNC, SettingAction::BookFusionSync));
+  controlsSettings.push_back(SettingInfo::Action(StrId::STR_READER_CONTROLS, SettingAction::ReaderControls));
+  controlsSettings.push_back(SettingInfo::Action(StrId::STR_BT_PAGE_TURNER, SettingAction::Bluetooth));
 #if CROSSPOINT_SD_PLUGINS
   // The Plugins master switch sits right above the plugin list it gates.
   {
@@ -186,17 +321,17 @@ void SettingsActivity::onEnter() {
   }
   systemSettings.push_back(SettingInfo::Action(StrId::STR_LANGUAGE, SettingAction::Language));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_BATTERY, SettingAction::Battery));
-  // Release Notes: reopens the What's New shown once after an update.
-  systemSettings.push_back(SettingInfo::Action(StrId::STR_RELEASE_NOTES, SettingAction::ReleaseNotes));
+  // Feature Guide: reopens the tour shown once on Home.
+  systemSettings.push_back(SettingInfo::Action(StrId::STR_FEATURE_GUIDE, SettingAction::ReleaseNotes));
   // Stats tab device-only actions (date/timezone pickers). The daily goal +
   // min-session-length Enum entries are already populated above from
   // SettingsList — these actions go below them.
-  statsSettings.push_back(SettingInfo::Action(StrId::STR_SET_DATE, SettingAction::SetDate));
-  statsSettings.push_back(SettingInfo::Action(StrId::STR_TIME_ZONE, SettingAction::TimeZone));
+  clockSettings.push_back(SettingInfo::Action(StrId::STR_SET_DATE, SettingAction::SetDate));
+  clockSettings.push_back(SettingInfo::Action(StrId::STR_TIME_ZONE, SettingAction::TimeZone));
   // Device-only row (no key, so it never reaches the resident SettingsList or
   // the JSON loop; JsonSettingsIO persists clockDst by hand). The order of the
   // values is TimeZoneRegistry::DstMode. Applied lazily by configureTimezone().
-  statsSettings.push_back(SettingInfo::Enum(StrId::STR_CLOCK_DST, &CrossPointSettings::clockDst,
+  clockSettings.push_back(SettingInfo::Enum(StrId::STR_CLOCK_DST, &CrossPointSettings::clockDst,
                                             {StrId::STR_CLOCK_DST_AUTO, StrId::STR_STATE_ON, StrId::STR_STATE_OFF}));
   // Data management: lossless JSON export/import (round-trip backup), a
   // one-way StoryGraph-compatible CSV of the book catalog, and a push of every
@@ -238,7 +373,6 @@ void SettingsActivity::onEnter() {
   // (observed on-device). From this list the route is as lean as it gets.
   readerSettings.push_back(SettingInfo::Action(StrId::STR_FONT_DOWNLOAD, SettingAction::FontDownload));
   readerSettings.push_back(SettingInfo::Action(StrId::STR_CUSTOMISE_STATUS_BAR, SettingAction::CustomiseStatusBar));
-  readerSettings.push_back(SettingInfo::Action(StrId::STR_READER_CONTROLS, SettingAction::ReaderControls));
   readerSettings.push_back(SettingInfo::Action(StrId::STR_CUSTOMISE_READER_MENU, SettingAction::ReaderMenu));
   // Dictionary: always listed. It used to be hidden until a usable folder
   // existed under /dictionaries, which was right when the only way to get one
@@ -248,23 +382,14 @@ void SettingsActivity::onEnter() {
   // Font family (built-in + SD) is edited inside the Font & Layout preview,
   // so it is not listed separately here.
 
-  // Assemble the visible category tabs. categoryNames and categoryLists stay in
-  // lockstep. The Dev tab is only appended when Dev Mode is enabled.
-  categoryNames = {StrId::STR_CAT_DISPLAY, StrId::STR_CAT_READER, StrId::STR_CAT_STATS, StrId::STR_CAT_SYSTEM};
-  categoryLists = {&displaySettings, &readerSettings, &statsSettings, &systemSettings};
-  if (SETTINGS.devMode) {
-    categoryNames.push_back(StrId::STR_CAT_DEV);
-    categoryLists.push_back(&devSettings);
-  }
-  categoryCount = static_cast<int>(categoryNames.size());
+  buildCategories();
 
-  // Reset selection to first category
-  selectedCategoryIndex = 0;
+  // Open on the section list.
+  openCategoryIndex = ROOT;
+  rootSelectedIndex = 0;
   selectedSettingIndex = 0;
-
-  // Initialize with first category (Display)
-  currentSettings = categoryLists[0];
-  settingsCount = static_cast<int>(currentSettings->size());
+  currentSettings = nullptr;
+  settingsCount = 0;
 
   // Trigger first update
   requestUpdate();
@@ -277,129 +402,64 @@ void SettingsActivity::onExit() {
 }
 
 void SettingsActivity::loop() {
-  bool hasChangedCategory = false;
-
-#if FREEINK_CAP_TOUCH
-  // Full Touch: a tap on a tab selects that category directly; a tap on a row
-  // selects and toggles/activates it. Both hit-tests need the raw point, so
-  // this reads wasTapPoint directly instead of the TouchListNav helper.
-  if (CrossPointSettings::FULL_TOUCH_UI) {
-    // Swipe right = next tab, wrapping like Confirm-on-the-ribbon does. The
-    // leftward swipe is still Back and walks back out through the tabs — see
-    // the Back handler below.
-    if (TouchListNav::tabSwipeNext(mappedInput)) {
-      enterCategory(selectedCategoryIndex < categoryCount - 1 ? selectedCategoryIndex + 1 : 0);
-      return;
-    }
-    // Full Touch: a vertical swipe turns a page of the active tab's settings
-    // list, matching the held side key on the plain list screens. Row focus is
-    // selectedSettingIndex - 1 (0 is the tab bar), mirroring drawList below.
-    int swipeIndex = selectedSettingIndex > 0 ? selectedSettingIndex - 1 : 0;
-    const int pageItems = GUI.listGeometry(listRect(), swipeIndex, /*hasSubtitle=*/false).pageItems;
-    if (TouchListNav::pageSwipe(mappedInput, settingsCount, pageItems, swipeIndex)) {
-      selectedSettingIndex = swipeIndex + 1;
-      requestUpdate();
-      return;
-    }
-    int lx, ly;
-    if (mappedInput.wasTapPoint(lx, ly)) {
-      std::vector<TabInfo> tabs;
-      buildTabs(tabs);
-      const int tabIndex = GUI.hitTestTabBar(renderer, tabBarRect(), tabs, lx, ly);
-      if (tabIndex >= 0) {
-        enterCategory(tabIndex);
-        return;
-      }
-      // selectedSettingIndex - 1 mirrors what render() passes to drawList, so
-      // the hit-test sees the same visible page. First tap on a row moves the
-      // cursor there; a second tap on the selected row toggles/activates it.
-      const int rowIndex = GUI.hitTestList(listRect(), settingsCount, selectedSettingIndex - 1, false, lx, ly);
-      if (rowIndex >= 0) {
-        const bool activate = TouchListNav::tapActivates(rowIndex + 1, selectedSettingIndex);
-        selectedSettingIndex = rowIndex + 1;
-        if (activate) {
-          toggleCurrentSetting();
-        }
-        requestUpdate();
-        return;
-      }
-    }
-  }
-#endif
-
-  // Handle actions with early return
-  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
-    if (selectedSettingIndex == 0) {
-      selectedCategoryIndex = (selectedCategoryIndex < categoryCount - 1) ? (selectedCategoryIndex + 1) : 0;
-      hasChangedCategory = true;
-      requestUpdate();
-    } else {
-      toggleCurrentSetting();
-      requestUpdate();
-      return;
-    }
-  }
+  const bool atRoot = openCategoryIndex == ROOT;
+  const int count = atRoot ? categoryCount : settingsCount;
+  int& selected = atRoot ? rootSelectedIndex : selectedSettingIndex;
 
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-#if FREEINK_CAP_TOUCH
-    // Full Touch: Back closes outright, like it does on every other screen and
-    // on the button boards. It used to walk back one tab at a time and close
-    // only from the first — which made leaving take as many gestures as there
-    // are tabs. Reaching a previous tab needs no help from Back here: every tab
-    // is one tap on the ribbon, and a rightward swipe still wraps forward.
-    //
-    // Row focus is not a step on the way out either: taps move the cursor, so
-    // there is nothing to back out of. Gesture mode and the X3/X4 keep the
-    // row -> ribbon -> close ladder below.
-    if (CrossPointSettings::FULL_TOUCH_UI) {
+    if (atRoot) {
       SETTINGS.saveToFile();
       onGoHome();
-      return;
-    }
-#endif
-    if (selectedSettingIndex > 0) {
-      selectedSettingIndex = 0;
-      requestUpdate();
     } else {
-      SETTINGS.saveToFile();
-      onGoHome();
+      closeCategory();
     }
     return;
   }
 
-  // Handle navigation
-  buttonNavigator.onNextRelease([this] {
-    selectedSettingIndex = ButtonNavigator::nextIndex(selectedSettingIndex, settingsCount + 1);
+  // Full Touch: the first tap on a row moves the cursor there, a tap on the
+  // selected row opens the section or toggles/activates the setting.
+  // The root is an icon + description list (like File Transfer); a section's
+  // settings are single large-text rows.
+  int tappedIndex;
+  switch (TouchListNav::tapRow(mappedInput, listRect(), count, selected, /*hasSubtitle=*/atRoot, tappedIndex,
+                               /*largeText=*/!atRoot)) {
+    case TouchListNav::TapResult::SelectionMoved:
+      selected = tappedIndex;
+      requestUpdate();
+      return;
+    case TouchListNav::TapResult::Activated:
+      selected = tappedIndex;
+      activateSelected();
+      return;
+    case TouchListNav::TapResult::None:
+      break;
+  }
+
+  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    activateSelected();
+    return;
+  }
+
+  buttonNavigator.onNextRelease([this, &selected, count] {
+    selected = ButtonNavigator::nextIndex(selected, count);
     requestUpdate();
   });
 
-  buttonNavigator.onPreviousRelease([this] {
-    selectedSettingIndex = ButtonNavigator::previousIndex(selectedSettingIndex, settingsCount + 1);
+  buttonNavigator.onPreviousRelease([this, &selected, count] {
+    selected = ButtonNavigator::previousIndex(selected, count);
     requestUpdate();
   });
 
-  buttonNavigator.onNextContinuous([this, &hasChangedCategory] {
-    hasChangedCategory = true;
-    selectedCategoryIndex = ButtonNavigator::nextIndex(selectedCategoryIndex, categoryCount);
+  // Full Touch: a vertical swipe turns a page, matching the plain list screens.
+  const int pageItems = GUI.listGeometry(listRect(), selected, /*hasSubtitle=*/atRoot, /*largeText=*/!atRoot).pageItems;
+  if (TouchListNav::pageSwipe(mappedInput, count, pageItems, selected)) {
     requestUpdate();
-  });
-
-  buttonNavigator.onPreviousContinuous([this, &hasChangedCategory] {
-    hasChangedCategory = true;
-    selectedCategoryIndex = ButtonNavigator::previousIndex(selectedCategoryIndex, categoryCount);
-    requestUpdate();
-  });
-
-  if (hasChangedCategory) {
-    selectedSettingIndex = (selectedSettingIndex == 0) ? 0 : 1;
-    currentSettings = categoryLists[selectedCategoryIndex];
-    settingsCount = static_cast<int>(currentSettings->size());
   }
 }
 
 void SettingsActivity::toggleCurrentSetting() {
-  int selectedSetting = selectedSettingIndex - 1;
-  if (selectedSetting < 0 || selectedSetting >= settingsCount) {
+  const int selectedSetting = selectedSettingIndex;
+  if (currentSettings == nullptr || selectedSetting < 0 || selectedSetting >= settingsCount) {
     return;
   }
 
@@ -607,25 +667,12 @@ void SettingsActivity::toggleCurrentSetting() {
   SETTINGS.saveToFile();
 }
 
-Rect SettingsActivity::tabBarRect() const {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  return Rect{0, metrics.topPadding + metrics.headerHeight, renderer.getScreenWidth(), metrics.tabBarHeight};
-}
-
 Rect SettingsActivity::listRect() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing;
-  const int contentHeight =
-      renderer.getScreenHeight() - (metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight +
-                                    metrics.buttonHintsHeight + metrics.verticalSpacing * 2);
+  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+  const int contentHeight = renderer.getScreenHeight() - (metrics.topPadding + metrics.headerHeight +
+                                                          metrics.buttonHintsHeight + metrics.verticalSpacing * 2);
   return Rect{0, contentTop, renderer.getScreenWidth(), contentHeight};
-}
-
-void SettingsActivity::buildTabs(std::vector<TabInfo>& tabs) const {
-  tabs.reserve(categoryCount);
-  for (int i = 0; i < categoryCount; i++) {
-    tabs.push_back({I18N.get(categoryNames[i]), selectedCategoryIndex == i});
-  }
 }
 
 void SettingsActivity::render(RenderLock&&) {
@@ -634,17 +681,35 @@ void SettingsActivity::render(RenderLock&&) {
   const auto pageWidth = renderer.getScreenWidth();
 
   const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect headerRect{0, metrics.topPadding, pageWidth, metrics.headerHeight};
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight},
-                 "KatiePoint: " CROSSPOINT_VERSION);
+  if (openCategoryIndex == ROOT) {
+    GUI.drawHeader(renderer, headerRect, "KatiePoint: " CROSSPOINT_VERSION);
+    const auto& names = categoryNames;
+    GUI.drawList(
+        renderer, listRect(), categoryCount, rootSelectedIndex,
+        [&names](int index) { return std::string(I18N.get(names[index])); },
+        [&names](int index) {
+          const SectionRow* row = sectionRowFor(names[index]);
+          return row ? std::string(I18N.get(row->description)) : std::string();
+        },
+        [&names](int index) {
+          const SectionRow* row = sectionRowFor(names[index]);
+          return row ? row->icon : UIIcon::None;
+        });
 
-  std::vector<TabInfo> tabs;
-  buildTabs(tabs);
-  GUI.drawTabBar(renderer, tabBarRect(), tabs, selectedSettingIndex == 0);
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    if (SETTINGS.darkMode) renderer.invertScreen();
+    renderer.displayBuffer();
+    return;
+  }
+
+  GUI.drawHeader(renderer, headerRect, I18N.get(categoryNames[openCategoryIndex]));
 
   const auto& settings = *currentSettings;
   GUI.drawList(
-      renderer, listRect(), settingsCount, selectedSettingIndex - 1,
+      renderer, listRect(), settingsCount, selectedSettingIndex,
       [&settings](int index) { return std::string(I18N.get(settings[index].nameId)); }, nullptr, nullptr,
       [&settings](int i) {
         const auto& setting = settings[i];
@@ -695,13 +760,10 @@ void SettingsActivity::render(RenderLock&&) {
         }
         return valueText;
       },
-      true);
+      true, nullptr, nullptr, /*largeText=*/true);
 
   // Draw help text
-  const auto confirmLabel = (selectedSettingIndex == 0)
-                                ? I18N.get(categoryNames[(selectedCategoryIndex + 1) % categoryCount])
-                                : tr(STR_TOGGLE);
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_TOGGLE), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
   // Always use standard refresh for settings screen

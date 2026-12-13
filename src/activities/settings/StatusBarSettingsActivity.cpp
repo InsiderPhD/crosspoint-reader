@@ -173,8 +173,12 @@ constexpr float PREVIEW_BOOK_PROGRESS = 75.25f;
 constexpr int PREVIEW_PAGE = 8;
 constexpr int PREVIEW_PAGE_COUNT = 32;
 
-const int verticalPreviewPadding = 50;
-const int verticalPreviewTextPadding = 40;
+// Gap between the button hints and the bottom-bar preview, and between the
+// preview and its caption. Both follow the theme / font rather than fixed
+// pixels: the hints are taller on touch builds and the caption font is larger
+// with CROSSPOINT_UI_FONT_LARGE.
+constexpr int PREVIEW_HINTS_GAP = 10;
+constexpr int PREVIEW_CAPTION_GAP = 12;
 }  // namespace
 
 void StatusBarSettingsActivity::onEnter() {
@@ -463,8 +467,14 @@ int StatusBarSettingsActivity::topPreviewY() const {
 // Logical y of the "Preview" caption above the bottom-bar preview; the list
 // must end above it.
 int StatusBarSettingsActivity::bottomPreviewLabelY() const {
-  return renderer.getScreenHeight() - UITheme::getInstance().getStatusBarHeight() - verticalPreviewPadding -
-         verticalPreviewTextPadding;
+  return renderer.getScreenHeight() - UITheme::getInstance().getStatusBarHeight() - bottomPreviewPadding() -
+         renderer.getLineHeight(UI_10_FONT_ID) - PREVIEW_CAPTION_GAP;
+}
+
+// Distance the bottom-bar preview is lifted off the screen edge: clear of the
+// button hints, whatever height the theme gives them.
+int StatusBarSettingsActivity::bottomPreviewPadding() const {
+  return UITheme::getInstance().getMetrics().buttonHintsHeight + PREVIEW_HINTS_GAP;
 }
 
 // List body between the header (plus the top-bar preview, when this page shows
@@ -526,7 +536,7 @@ void StatusBarSettingsActivity::render(RenderLock&&) {
   if (showsBottomPreview()) {
     GUI.drawStatusBar(renderer, PREVIEW_BOOK_PROGRESS, PREVIEW_PAGE, PREVIEW_PAGE_COUNT, tr(STR_EXAMPLE_BOOK),
                       tr(STR_EXAMPLE_CHAPTER), PREVIEW_TIME_LEFT_SECONDS, PREVIEW_TIME_LEFT_SECONDS,
-                      /*isPageBookmarked=*/true, verticalPreviewPadding);
+                      /*isPageBookmarked=*/true, bottomPreviewPadding());
     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, bottomPreviewLabelY(), tr(STR_PREVIEW));
   }
 

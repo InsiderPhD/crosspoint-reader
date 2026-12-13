@@ -12,7 +12,9 @@
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "SdCardFontGlobals.h"
 #include "activities/ActivityManager.h"
+#include "activities/settings/FontLayoutPreviewActivity.h"
 #include "components/UITheme.h"
 #include "components/icons/quickPanelIcons.h"
 #include "fontIds.h"
@@ -34,6 +36,14 @@ constexpr int GRABBER_WIDTH = 40;
 constexpr int GRABBER_HEIGHT = 5;
 constexpr int GRABBER_MARGIN = 12;  // air above and below the grabber
 constexpr int BOTTOM_RULE = 2;
+// The strip on the card's inner edge holding the grabber and the rule.
+constexpr int GRABBER_BAND = GRABBER_MARGIN + GRABBER_HEIGHT + GRABBER_MARGIN + BOTTOM_RULE;
+// Side cards (opened by a swipe from the left or right edge).
+constexpr int SIDE_CARD_PADDING = 16;  // above and below the content
+constexpr int COLUMN_GAP = 12;         // between slider columns
+constexpr int SIDE_TRACK_MAX = 240;    // a vertical track's length when there is room
+constexpr int SIDE_TRACK_MIN = 160;    // shorter than this and the tile grid moves beside the sliders
+constexpr int TILE_GRID_COLUMNS = 3;
 // One percent per step, on the -/+ buttons and the Left/Right keys alike (the
 // keys repeat while held), so a level can be set exactly.
 constexpr int STEP = 1;
@@ -99,7 +109,9 @@ void FrontlightPanelActivity::onEnter() {
   focusedRow = ROW_BRIGHTNESS;
   focusedTile = TILE_DARK;
   dragRow = -1;
-  tileCount = readerActions ? TILE_MAX : TILE_BLUETOOTH;
+  // Bluetooth only over the EPUB reader; Font & Layout not over any other
+  // reader (XTC pages are pre-rendered).
+  tileCount = readerActions ? TILE_MAX : activityManager.readerOnStack() ? TILE_FONT_LAYOUT : TILE_BLUETOOTH;
 
   layout();
   requestUpdate();
@@ -120,17 +132,48 @@ void FrontlightPanelActivity::onExit() {
 bool FrontlightPanelActivity::keepsBluetoothActive() const { return activityManager.readerOnStack(); }
 
 void FrontlightPanelActivity::layout() {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const int width = renderer.getScreenWidth();
-  const int left = metrics.contentSidePadding;
-  const int right = width - metrics.contentSidePadding;
-  const int captionHeight = renderer.getLineHeight(UI_12_FONT_ID);
+  if (vertical()) {
+    layoutSide();
+  } else {
+    layoutBand();
+  }
+}
 
-  // Status-bar band (battery, clock) at the top of the card, as on Home.
-  int y = metrics.homeTopPadding;
+const char* FrontlightPanelActivity::rowLabel(const int row) const {
+  return row == ROW_BRIGHTNESS ? tr(STR_BRIGHTNESS) : tr(STR_WARMTH);
+}
+
+void FrontlightPanelActivity::layoutBand() {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  const int captionHeight = renderer.getLineHeight(UI_12_FONT_ID);
+  int insetTop = 0;
+  int insetRight = 0;
+  int insetBottom = 0;
+  int insetLeft = 0;
+  renderer.getOrientedViewableTRBL(&insetTop, &insetRight, &insetBottom, &insetLeft);
+
+  // The card spans the screen. The grabber band sits on its inner edge (the
+  // one facing the rest of the screen).
+  const int contentHeight = sliderCount() * (captionHeight + CAPTION_GAP + CONTROL_SIZE + ROW_GAP) + CONTROL_SIZE;
+  const int left = metrics.contentSidePadding;
+  const int right = screenW - metrics.contentSidePadding;
+  int contentTop = 0;
+  if (anchor == PanelAnchor::Bottom) {
+    const int h = GRABBER_BAND + contentHeight + std::max(ROW_GAP, insetBottom);
+    card = Rect{0, screenH - h, screenW, h};
+    contentTop = card.y + GRABBER_BAND;
+  } else {
+    // Status-bar band (battery, clock) at the top of the card, as on Home.
+    card = Rect{0, 0, screenW, metrics.homeTopPadding + contentHeight + GRABBER_BAND};
+    contentTop = metrics.homeTopPadding;
+  }
+
+  int y = contentTop;
   for (int row = 0; row < sliderCount(); row++) {
     RowLayout& r = rows[row];
-    r.captionY = y;
+    r.caption = Rect{left, y, right - left, captionHeight};
     const int controlY = y + captionHeight + CAPTION_GAP;
     r.minus = Rect{left, controlY, CONTROL_SIZE, CONTROL_SIZE};
     // Only the brightness row has the On/Off button; warmth's track takes its room.
@@ -158,8 +201,105 @@ void FrontlightPanelActivity::layout() {
     const int slotRight = left + (right - left) * (i + 1) / tileCount;
     tiles[i] = Rect{slotLeft + (slotRight - slotLeft - CONTROL_SIZE) / 2, y, CONTROL_SIZE, CONTROL_SIZE};
   }
-  y += CONTROL_SIZE;
-  panelBottom = y + GRABBER_MARGIN + GRABBER_HEIGHT + GRABBER_MARGIN + BOTTOM_RULE;
+}
+
+void FrontlightPanelActivity::layoutSide() {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  int insetTop = 0;
+  int insetRight = 0;
+  int insetBottom = 0;
+  int insetLeft = 0;
+  renderer.getOrientedViewableTRBL(&insetTop, &insetRight, &insetBottom, &insetLeft);
+  const bool fromLeft = anchor == PanelAnchor::Left;
+
+  // A slider column is as wide as the widest caption needs (name over
+  // percentage, measured bold so the focused style fits too), never narrower
+  // than the controls.
+  int columnWidth = std::max(CONTROL_SIZE, renderer.getTextWidth(UI_12_FONT_ID, "100%", EpdFontFamily::BOLD));
+  for (int row = 0; row < sliderCount(); row++) {
+    columnWidth = std::max(columnWidth, renderer.getTextWidth(SMALL_FONT_ID, rowLabel(row), EpdFontFamily::BOLD));
+  }
+  const int slidersWidth = sliderCount() * columnWidth + (sliderCount() - 1) * COLUMN_GAP;
+  const int captionHeight = renderer.getLineHeight(SMALL_FONT_ID) + renderer.getLineHeight(UI_12_FONT_ID);
+  // Everything in a slider column but its track: caption, +, - and On/Off.
+  const int sliderFixedHeight = captionHeight + CAPTION_GAP + 3 * (CONTROL_SIZE + CONTROL_GAP);
+
+  // The tiles: a grid three across, as many rows as they need.
+  const int gridRows = (tileCount + TILE_GRID_COLUMNS - 1) / TILE_GRID_COLUMNS;
+  const int gridWidth = TILE_GRID_COLUMNS * CONTROL_SIZE + (TILE_GRID_COLUMNS - 1) * CONTROL_GAP;
+  const int gridHeight = gridRows * CONTROL_SIZE + (gridRows - 1) * CONTROL_GAP;
+
+  // Grid under the sliders when the screen is tall enough to leave a usable
+  // track above it (portrait); otherwise beside them (landscape).
+  const int availableTop = std::max(SIDE_CARD_PADDING, insetTop);
+  const int availableHeight = screenH - std::max(SIDE_CARD_PADDING, insetBottom) - availableTop;
+  const bool stacked = availableHeight >= sliderFixedHeight + SIDE_TRACK_MIN + ROW_GAP + gridHeight;
+  const int trackRoom = availableHeight - sliderFixedHeight - (stacked ? ROW_GAP + gridHeight : 0);
+  // Never shorter than its own round end, whatever the screen.
+  const int trackLength = std::clamp(trackRoom, CONTROL_SIZE, SIDE_TRACK_MAX);
+  const int slidersHeight = sliderFixedHeight + trackLength;
+  const int contentWidth = stacked ? std::max(gridWidth, slidersWidth) : slidersWidth + COLUMN_GAP + gridWidth;
+  const int contentHeight = stacked ? slidersHeight + ROW_GAP + gridHeight : std::max(slidersHeight, gridHeight);
+
+  // The card: only as big as its content, centred on the edge, with the
+  // grabber band on the inner edge and padding that clears the bezel on the
+  // outer one.
+  const int outerPad = std::max(metrics.contentSidePadding, fromLeft ? insetLeft : insetRight);
+  const int cardW = std::min(screenW, outerPad + contentWidth + GRABBER_BAND);
+  const int cardH = std::min(screenH, contentHeight + 2 * SIDE_CARD_PADDING);
+  card = Rect{fromLeft ? 0 : screenW - cardW, (screenH - cardH) / 2, cardW, cardH};
+  const int left = card.x + (fromLeft ? outerPad : GRABBER_BAND);
+  const int top = std::max(card.y + SIDE_CARD_PADDING, availableTop);
+
+  // Sliders: equal slots across their area, the controls centred in each.
+  const int slidersAreaWidth = stacked ? contentWidth : slidersWidth;
+  const int controlsTop = top + captionHeight + CAPTION_GAP;
+  const int slidersBottom = top + slidersHeight;
+  for (int row = 0; row < sliderCount(); row++) {
+    RowLayout& r = rows[row];
+    const int slotLeft = left + slidersAreaWidth * row / sliderCount();
+    const int slotRight = left + slidersAreaWidth * (row + 1) / sliderCount();
+    const int controlX = slotLeft + (slotRight - slotLeft - CONTROL_SIZE) / 2;
+    r.caption = Rect{slotLeft, top, slotRight - slotLeft, captionHeight};
+    // Top to bottom: +, the track (filling upwards), -, then On/Off under
+    // brightness. Warmth's track takes that button's room, as on the band.
+    r.plus = Rect{controlX, controlsTop, CONTROL_SIZE, CONTROL_SIZE};
+    int trailing = slidersBottom;
+    if (row == ROW_BRIGHTNESS) {
+      r.toggle = Rect{controlX, slidersBottom - CONTROL_SIZE, CONTROL_SIZE, CONTROL_SIZE};
+      trailing = r.toggle.y - CONTROL_GAP;
+    } else {
+      r.toggle = Rect{};
+    }
+    r.minus = Rect{controlX, trailing - CONTROL_SIZE, CONTROL_SIZE, CONTROL_SIZE};
+    const int trackY = r.plus.y + CONTROL_SIZE + CONTROL_GAP;
+    r.track = Rect{controlX, trackY, CONTROL_SIZE, r.minus.y - CONTROL_GAP - trackY};
+  }
+
+  // Tiles, row by row; a short last row stays left-aligned.
+  const int gridX = stacked ? left + (contentWidth - gridWidth) / 2 : left + slidersWidth + COLUMN_GAP;
+  const int gridY = stacked ? slidersBottom + ROW_GAP : top + (contentHeight - gridHeight) / 2;
+  for (int i = 0; i < TILE_MAX; i++) {
+    if (i >= tileCount) {
+      tiles[i] = Rect{};
+      continue;
+    }
+    tiles[i] = Rect{gridX + (i % TILE_GRID_COLUMNS) * (CONTROL_SIZE + CONTROL_GAP),
+                    gridY + (i / TILE_GRID_COLUMNS) * (CONTROL_SIZE + CONTROL_GAP), CONTROL_SIZE, CONTROL_SIZE};
+  }
+}
+
+Rect FrontlightPanelActivity::tileSlot(const int tile) const {
+  const Rect& t = tiles[tile];
+  if (vertical()) {
+    // A grid cell: the tile plus half the gap to its neighbours all round.
+    return Rect{t.x - CONTROL_GAP / 2, t.y - CONTROL_GAP / 2, t.width + CONTROL_GAP, t.height + CONTROL_GAP};
+  }
+  const int left = tile == 0 ? card.x : (tiles[tile - 1].x + tiles[tile - 1].width + t.x) / 2;
+  const int right = tile == tileCount - 1 ? card.x + card.width : (t.x + t.width + tiles[tile + 1].x) / 2;
+  return Rect{left, t.y, right - left, t.height};
 }
 
 void FrontlightPanelActivity::applyLight() const { halFrontlight.apply(lightOn ? brightness : 0, warmth); }
@@ -182,10 +322,15 @@ void FrontlightPanelActivity::setRowValue(const int row, int value) {
   requestUpdate();
 }
 
-int FrontlightPanelActivity::valueAtX(const int row, const int x) const {
-  // Inverse of drawRow's fill: the round end's centre travels from radius to
-  // width - radius, so the value under the finger is where that centre sits.
+int FrontlightPanelActivity::valueAt(const int row, const int x, const int y) const {
+  // Inverse of drawRow's fill: the round end's centre travels from one radius
+  // in to one radius short of the far end, so the value under the finger is
+  // where that centre sits. A side card's tracks fill upwards.
   const Rect& t = rows[row].track;
+  if (vertical()) {
+    const int travel = std::max(1, t.height - t.width);
+    return ((t.y + t.height - t.width / 2 - y) * 100 + travel / 2) / travel;
+  }
   const int travel = std::max(1, t.width - t.height);
   return ((x - t.x - t.height / 2) * 100 + travel / 2) / travel;
 }
@@ -225,6 +370,7 @@ bool FrontlightPanelActivity::tileOn(const int tile) const {
     }
     case TILE_REFRESH:
     case TILE_ROTATE:
+    case TILE_FONT_LAYOUT:
     default:
       return false;
   }
@@ -270,6 +416,24 @@ void FrontlightPanelActivity::runTile(const int tile) {
       requestUpdate();
       return;
 
+    case TILE_FONT_LAYOUT:
+      if (readerActions) {
+        // The reader drops the laid-out chapter for the editor and repaginates
+        // after it (its Font & Layout menu row), so it opens the editor.
+        setResult(ReaderActionResult{CrossPointSettings::READER_ACTION_FONT_LAYOUT});
+        close();
+        return;
+      }
+      // No book open: the global editor goes over this panel, and the panel
+      // leaves with it, back to the screen it was opened on. Same follow-up
+      // as Settings > Reader: reload the (possibly changed) active font.
+      startActivityForResult(std::make_unique<FontLayoutPreviewActivity>(renderer, mappedInput),
+                             [this](const ActivityResult&) {
+                               ensureSdFontLoaded();
+                               close();
+                             });
+      return;
+
     case TILE_BLUETOOTH:
       // Only offered with readerActions: enabling BLE needs the reader's heap
       // release (toggleBluetoothFromReader), so the reader runs it.
@@ -297,7 +461,7 @@ void FrontlightPanelActivity::loop() {
     // Follow the finger until it lifts. The lift also reports as a tap, which
     // must not land on whatever is under the finger now.
     if (mappedInput.heldTouchPoint(x, y)) {
-      setRowValue(dragRow, valueAtX(dragRow, x));
+      setRowValue(dragRow, valueAt(dragRow, x, y));
     } else {
       dragRow = -1;
     }
@@ -309,23 +473,20 @@ void FrontlightPanelActivity::loop() {
       if (contains(rows[row].track, x, y)) {
         dragRow = row;
         focusedRow = row;
-        setRowValue(row, valueAtX(row, x));
+        setRowValue(row, valueAt(row, x, y));
         return;
       }
     }
   }
 
   if (mappedInput.wasTapPoint(x, y)) {
-    if (y >= panelBottom) {
+    if (!contains(card, x, y)) {
       close();
       return;
     }
     // Hit-test the whole slot a tile sits in, not just its square.
     for (int i = 0; i < tileCount; i++) {
-      const Rect& t = tiles[i];
-      const int slotLeft = i == 0 ? 0 : (tiles[i - 1].x + tiles[i - 1].width + t.x) / 2;
-      const int slotRight = i == tileCount - 1 ? renderer.getScreenWidth() : (t.x + t.width + tiles[i + 1].x) / 2;
-      if (y >= t.y && y < t.y + t.height && x >= slotLeft && x < slotRight) {
+      if (contains(tileSlot(i), x, y)) {
         runTile(i);
         return;
       }
@@ -363,7 +524,9 @@ void FrontlightPanelActivity::loop() {
   }
 
   // Up/Down pick the row and Left/Right move its level, so the stock
-  // next/previous sets (which pair Down with Right) don't fit here.
+  // next/previous sets (which pair Down with Right) don't fit here. Same keys
+  // on a side card, where a row is a column: only a swipe opens one, so the
+  // keys there are at most a page-turner remote's.
   buttonNavigator.onRelease({MappedInputManager::Button::Down}, [this] {
     focusedRow = ButtonNavigator::nextIndex(focusedRow, rowCount());
     requestUpdate();
@@ -394,18 +557,26 @@ void FrontlightPanelActivity::drawRow(const int row) const {
   const RowLayout& r = rows[row];
   const uint8_t value = rowValue(row);
 
-  // Caption: name on the left, live percentage on the right. The focused row is
-  // bold so the Left/Right keys have a visible target; on a touch board there is
-  // no focus to show.
+  // Caption: name on the left, live percentage on the right; on a side card,
+  // the name over the percentage, both centred on the column. The focused row
+  // is bold so the Left/Right keys have a visible target; on a touch board
+  // there is no focus to show.
   const bool focused = !mappedInput.hasTouch() && row == focusedRow;
   const auto style = focused ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
-  const char* label = row == ROW_BRIGHTNESS ? tr(STR_BRIGHTNESS) : tr(STR_WARMTH);
-  renderer.drawText(UI_12_FONT_ID, r.minus.x, r.captionY, label, true, style);
+  const char* label = rowLabel(row);
   char pct[8];
   snprintf(pct, sizeof(pct), "%u%%", static_cast<unsigned>(value));
-  const Rect& end = r.toggle.width > 0 ? r.toggle : r.plus;
-  const int pctX = end.x + end.width - renderer.getTextWidth(UI_12_FONT_ID, pct, style);
-  renderer.drawText(UI_12_FONT_ID, pctX, r.captionY, pct, true, style);
+  const Rect& c = r.caption;
+  const int pctWidth = renderer.getTextWidth(UI_12_FONT_ID, pct, style);
+  if (vertical()) {
+    const int labelX = c.x + (c.width - renderer.getTextWidth(SMALL_FONT_ID, label, style)) / 2;
+    renderer.drawText(SMALL_FONT_ID, labelX, c.y, label, true, style);
+    renderer.drawText(UI_12_FONT_ID, c.x + (c.width - pctWidth) / 2, c.y + renderer.getLineHeight(SMALL_FONT_ID), pct,
+                      true, style);
+  } else {
+    renderer.drawText(UI_12_FONT_ID, c.x, c.y, label, true, style);
+    renderer.drawText(UI_12_FONT_ID, c.x + c.width - pctWidth, c.y, pct, true, style);
+  }
 
   // -/+ steppers: outlined buttons with a drawn glyph, so no font has to carry them.
   const auto drawStepper = [this](const Rect& b, const bool plus) {
@@ -418,17 +589,27 @@ void FrontlightPanelActivity::drawRow(const int row) const {
   drawStepper(r.minus, false);
   drawStepper(r.plus, true);
 
-  // Track: an outlined capsule filled from the left up to the value. The fill
-  // always keeps its round end (0% is a circle at the left), so a low level
-  // never collapses into a sliver. An unlit light greys the brightness fill so
-  // the level it will come back on at still reads.
+  // Track: an outlined capsule filled from the left (from the bottom, on a
+  // side card) up to the value. The fill always keeps its round end (0% is a
+  // circle at the start), so a low level never collapses into a sliver. An
+  // unlit light greys the brightness fill so the level it will come back on at
+  // still reads.
   const Rect& t = r.track;
-  const int radius = t.height / 2;
-  renderer.drawRoundedRect(t.x, t.y, t.width, t.height, OUTLINE, radius, true);
-  const int fillWidth = t.height + (t.width - t.height) * value / 100;
   const Color fill = (row == ROW_BRIGHTNESS && !lightOn) ? Color::LightGray : Color::Black;
-  renderer.fillRoundedRect(t.x, t.y, fillWidth, t.height, radius, fill);
-  renderer.drawRoundedRect(t.x, t.y, fillWidth, t.height, OUTLINE, radius, true);
+  if (vertical()) {
+    const int radius = t.width / 2;
+    renderer.drawRoundedRect(t.x, t.y, t.width, t.height, OUTLINE, radius, true);
+    const int fillHeight = t.width + (t.height - t.width) * value / 100;
+    const int fillY = t.y + t.height - fillHeight;
+    renderer.fillRoundedRect(t.x, fillY, t.width, fillHeight, radius, fill);
+    renderer.drawRoundedRect(t.x, fillY, t.width, fillHeight, OUTLINE, radius, true);
+  } else {
+    const int radius = t.height / 2;
+    renderer.drawRoundedRect(t.x, t.y, t.width, t.height, OUTLINE, radius, true);
+    const int fillWidth = t.height + (t.width - t.height) * value / 100;
+    renderer.fillRoundedRect(t.x, t.y, fillWidth, t.height, radius, fill);
+    renderer.drawRoundedRect(t.x, t.y, fillWidth, t.height, OUTLINE, radius, true);
+  }
 
   // On/Off: filled while lit, outlined while off.
   if (r.toggle.width > 0) {
@@ -452,7 +633,7 @@ void FrontlightPanelActivity::drawTiles() const {
     const Rect& b = tiles[i];
     const bool on = tileOn(i);
     // Filled while on (dark mode, touch page turns, Bluetooth), outlined
-    // otherwise; Refresh and Rotate are actions, so always outlined.
+    // otherwise; the rest are actions, so always outlined.
     if (on) {
       renderer.fillRoundedRect(b.x, b.y, b.width, b.height, BUTTON_RADIUS, Color::Black);
     } else {
@@ -499,6 +680,9 @@ void FrontlightPanelActivity::drawTiles() const {
       case TILE_TOUCH:
         drawQuickIcon(renderer, QuickPointer32, TILE_ICON, ix, iy, ink);
         break;
+      case TILE_FONT_LAYOUT:
+        drawQuickIcon(renderer, QuickCaseSensitive32, TILE_ICON, ix, iy, ink);
+        break;
       case TILE_BLUETOOTH:
         drawQuickIcon(renderer, on ? QuickBluetooth32 : QuickBluetoothOff32, TILE_ICON, ix, iy, ink);
         break;
@@ -511,27 +695,59 @@ void FrontlightPanelActivity::drawTiles() const {
 void FrontlightPanelActivity::render(RenderLock&&) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int width = renderer.getScreenWidth();
+  const int height = renderer.getScreenHeight();
 
-  // The card. Everything below panelBottom is left as the screen underneath.
-  renderer.fillRect(0, 0, width, panelBottom, false);
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, width, metrics.homeTopPadding - metrics.topPadding}, nullptr);
+  // The card. Everything outside it is left as the screen underneath.
+  renderer.fillRect(card.x, card.y, card.width, card.height, false);
+  if (anchor == PanelAnchor::Top) {
+    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, width, metrics.homeTopPadding - metrics.topPadding}, nullptr);
+  }
 
   for (int row = 0; row < sliderCount(); row++) drawRow(row);
   drawTiles();
 
-  renderer.fillRect(0, panelBottom - BOTTOM_RULE, width, BOTTOM_RULE, true);
-  renderer.fillRoundedRect((width - GRABBER_WIDTH) / 2, panelBottom - BOTTOM_RULE - GRABBER_MARGIN - GRABBER_HEIGHT,
-                           GRABBER_WIDTH, GRABBER_HEIGHT, GRABBER_HEIGHT / 2, Color::Black);
+  // A rule along every card edge that faces the page, and the grabber in the
+  // band on the inner edge.
+  const int cardRight = card.x + card.width;
+  const int cardBottom = card.y + card.height;
+  switch (anchor) {
+    case PanelAnchor::Top:
+      renderer.fillRect(card.x, cardBottom - BOTTOM_RULE, card.width, BOTTOM_RULE, true);
+      renderer.fillRoundedRect(card.x + (card.width - GRABBER_WIDTH) / 2,
+                               cardBottom - BOTTOM_RULE - GRABBER_MARGIN - GRABBER_HEIGHT, GRABBER_WIDTH,
+                               GRABBER_HEIGHT, GRABBER_HEIGHT / 2, Color::Black);
+      break;
+    case PanelAnchor::Bottom:
+      renderer.fillRect(card.x, card.y, card.width, BOTTOM_RULE, true);
+      renderer.fillRoundedRect(card.x + (card.width - GRABBER_WIDTH) / 2, card.y + BOTTOM_RULE + GRABBER_MARGIN,
+                               GRABBER_WIDTH, GRABBER_HEIGHT, GRABBER_HEIGHT / 2, Color::Black);
+      break;
+    case PanelAnchor::Left:
+    case PanelAnchor::Right: {
+      const bool fromLeft = anchor == PanelAnchor::Left;
+      const int innerRuleX = fromLeft ? cardRight - BOTTOM_RULE : card.x;
+      renderer.fillRect(innerRuleX, card.y, BOTTOM_RULE, card.height, true);
+      if (card.y > 0) renderer.fillRect(card.x, card.y, card.width, BOTTOM_RULE, true);
+      if (cardBottom < height) renderer.fillRect(card.x, cardBottom - BOTTOM_RULE, card.width, BOTTOM_RULE, true);
+      const int grabberX =
+          fromLeft ? cardRight - BOTTOM_RULE - GRABBER_MARGIN - GRABBER_HEIGHT : card.x + BOTTOM_RULE + GRABBER_MARGIN;
+      renderer.fillRoundedRect(grabberX, card.y + (card.height - GRABBER_WIDTH) / 2, GRABBER_HEIGHT, GRABBER_WIDTH,
+                               GRABBER_HEIGHT / 2, Color::Black);
+      break;
+    }
+  }
 
-  // The frame beneath is already in dark-mode polarity, so only the card needs
-  // flipping to match it.
-  if (SETTINGS.darkMode) renderer.invertRect(0, 0, width, panelBottom);
   // Dark mode was switched from here: bring the page beneath into the new
   // polarity too (the activity underneath repaints it properly on pop).
+  // Inverting the whole frame and then the card again leaves the card as drawn.
   if (invertBeneath) {
-    renderer.invertRect(0, panelBottom, width, renderer.getScreenHeight() - panelBottom);
+    renderer.invertRect(0, 0, width, height);
+    renderer.invertRect(card.x, card.y, card.width, card.height);
     invertBeneath = false;
   }
+  // The frame beneath is already in dark-mode polarity, so only the card needs
+  // flipping to match it.
+  if (SETTINGS.darkMode) renderer.invertRect(card.x, card.y, card.width, card.height);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }
 

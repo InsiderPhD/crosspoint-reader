@@ -72,6 +72,10 @@ struct ThemeMetrics {
   // the Library's group views directly) for a theme that draws them as its
   // own rows. Off everywhere else: the stock menus have no room for three more.
   bool homeGroupShelves;
+  // Library leaves the home menu and becomes one more slot at the end of the
+  // cover strip (index recentBooks.size()), for a theme that draws it as a
+  // stand-in book (Lyra Carousel). Frees a tile in a crowded icon row.
+  bool homeLibraryCover;
 
   int buttonHintsHeight;
   int sideButtonHintsWidth;
@@ -122,8 +126,25 @@ enum UIIcon {
   Authors,
   Series,
   Tags,
+  // Section icons for the hub lists (Settings, Statistics, Clippings).
+  Cog,
+  Moon,
+  Refresh,
+  Pointer,
+  Monitor,
+  Clock,
+  Radar,
+  Timeline,
+  Calendar,
+  Orbit,
+  Hourglass,
+  BookA,
   None,  // Render nothing — the row reserves icon space but draws blank.
 };
+
+// Glyphs for drawOverlayButton(): floating controls over full-screen content. The chevrons
+// follow Lucide's chevron-* icons: two 45-degree arms, twice as wide as tall.
+enum class OverlayGlyph : uint8_t { Close, Plus, Minus, ChevronUp, ChevronDown, ChevronLeft, ChevronRight };
 
 enum class KeyboardKeyType { Normal, Shift, Mode, Space, Del, Ok, Disabled };
 
@@ -135,6 +156,16 @@ enum class StatusBarSide : uint8_t { Bottom, Top };
 // Default theme implementation (Classic Theme)
 // Additional themes can inherit from this and override methods as needed
 
+// Large UI build (-DCROSSPOINT_UI_FONT_LARGE=1, set in [base] for every board): main.cpp binds
+// every UI font ID one size up (8/10/12pt -> 10/12/14pt, about 1.2x), so the
+// row heights and offsets that are sized to the text scale by the same 6/5.
+#ifndef CROSSPOINT_UI_FONT_LARGE
+#define CROSSPOINT_UI_FONT_LARGE 0
+#endif
+constexpr int uiFontScaled(const int v) { return CROSSPOINT_UI_FONT_LARGE ? (v * 6 + 2) / 5 : v; }
+// Subtitle line of a two-line list row, below the row's top edge.
+constexpr int LIST_SUBTITLE_OFFSET_Y = uiFontScaled(30);
+
 namespace BaseMetrics {
 constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .batteryHeight = 12,
@@ -143,9 +174,9 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .headerHeight = 45,
                                  .verticalSpacing = 10,
                                  .contentSidePadding = 20,
-                                 .listRowHeight = 30,
-                                 .listWithSubtitleRowHeight = 65,
-                                 .menuRowHeight = 45,
+                                 .listRowHeight = uiFontScaled(30),
+                                 .listWithSubtitleRowHeight = uiFontScaled(65),
+                                 .menuRowHeight = uiFontScaled(45),
                                  .menuSpacing = 8,
                                  .tabSpacing = 10,
                                  .tabBarHeight = 50,
@@ -161,12 +192,13 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .homeLiveClock = false,
                                  .homeHideButtonHints = false,
                                  .homeGroupShelves = false,
+                                 .homeLibraryCover = false,
 #if FREEINK_CAP_TOUCH
                                  // X4 Pro has no front buttons, so this strip holds the tappable
                                  // action bar instead of four button labels (see ActionBar.h).
                                  // A touch target wants more than the 40px a label needed.
                                  // Gesture mode reclaims the strip via noActionBarValues below.
-                                 .buttonHintsHeight = 44,
+                                 .buttonHintsHeight = 56,
 #else
                                  .buttonHintsHeight = 40,
 #endif
@@ -220,7 +252,8 @@ class BaseTheme {
     int pageStart;      // first visible item index
     int contentHeight;  // rect.height minus the page-indicator strip
   };
-  ListGeometry listGeometry(const Rect& rect, int selectedIndex, bool hasSubtitle) const;
+  // largeText: rows drawn in the 12pt UI font, a quarter taller (Settings).
+  ListGeometry listGeometry(const Rect& rect, int selectedIndex, bool hasSubtitle, bool largeText = false) const;
 
   // --- The page counter -------------------------------------------------
   //
@@ -260,7 +293,8 @@ class BaseTheme {
   // Item index under a logical-frame point (Full Touch tap dispatch), or -1 on
   // a miss. rect/selectedIndex/hasSubtitle MUST match the concurrent drawList
   // call — they determine the visible page and the row height.
-  int hitTestList(const Rect& rect, int itemCount, int selectedIndex, bool hasSubtitle, int lx, int ly) const;
+  int hitTestList(const Rect& rect, int itemCount, int selectedIndex, bool hasSubtitle, int lx, int ly,
+                  bool largeText = false) const;
 
   // Tab index under the point for the ribbon drawTabBar painted, or -1. Takes
   // the live TabInfo vector because cell widths depend on selection state
@@ -323,6 +357,11 @@ class BaseTheme {
   // rotated 90° (sideways), drawn on the left edge. Used by list screens where a Power
   // short-press opens the sort menu. No-op for empty labels.
   virtual void drawPowerButtonHint(GfxRenderer& renderer, const char* label) const;
+  // A floating control drawn over full-screen content (the picture viewer's close, zoom and
+  // pan buttons): white rounded box, black outline, a stroked glyph centred in it. Only fills and
+  // lines, so it draws the same in each grayscale plane pass as in the B/W one. The caller
+  // owns the hit-testing.
+  virtual void drawOverlayButton(const GfxRenderer& renderer, const Rect& rect, OverlayGlyph glyph) const;
   // pageIndicatorOverride: what to print in the page-counter strip instead of
   // this list's own "page of pages" (see drawPageIndicatorText). nullptr = the
   // computed count, "" = draw nothing there.
@@ -332,7 +371,7 @@ class BaseTheme {
                         const std::function<UIIcon(int index)>& rowIcon = nullptr,
                         const std::function<std::string(int index)>& rowValue = nullptr, bool highlightValue = false,
                         const std::function<bool(int index)>& rowDimmed = nullptr,
-                        const char* pageIndicatorOverride = nullptr) const;
+                        const char* pageIndicatorOverride = nullptr, bool largeText = false) const;
   // powerButtonHintLabel: when non-null, the caller also draws the side Power-button hint with this
   // label (e.g. "Sort"). On the X3 that hint box sits in the top-right corner where the battery
   // renders, so the theme shifts the battery clear of the box (sized to this label). Null = no hint.

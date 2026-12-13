@@ -44,6 +44,9 @@ constexpr char kFirmwareAssetName[] = "x4c_firmware.bin";
 // No release ships this asset yet, so OTA reports NO_UPDATE rather than ever
 // offering an X3/X4 or X4 Pro image to this board.
 constexpr char kFirmwareAssetName[] = "picco_firmware.bin";
+#elif FREEINK_DEVICE_EEGO_A4
+// As the Picco: no release ships this asset yet, so OTA reports NO_UPDATE.
+constexpr char kFirmwareAssetName[] = "eego_a4_firmware.bin";
 #else
 constexpr char kFirmwareAssetName[] = "firmware.bin";
 #endif

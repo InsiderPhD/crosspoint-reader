@@ -192,7 +192,7 @@ void BaseTheme::drawButtonHints(GfxRenderer& renderer, const char* btn1, const c
   // bar is drawn exactly when screens are reserving room for it. The two differ
   // only between toggling Full Touch and the UITheme::reload() on leaving
   // Settings; taking the cached one keeps paint and layout in lockstep there.
-  ActionBar::draw(renderer, UITheme::getInstance().getMetrics().buttonHintsHeight, UI_10_FONT_ID, /*rounded=*/false,
+  ActionBar::draw(renderer, UITheme::getInstance().getMetrics().buttonHintsHeight, UI_12_FONT_ID, /*rounded=*/false,
                   btn1, btn2, allSlots ? btn3 : "", allSlots ? btn4 : "");
   return;
 #endif
@@ -259,6 +259,23 @@ void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
       renderer.drawTextRotated90CW(SMALL_FONT_ID, textX, textY, bottomBtn);
     }
   } else {
+#if FREEINK_DEVICE_EEGO_A4
+    // EEGO A4: both keys on the portrait-right edge, but high and apart -- boxes at
+    // y=76 and y=220, tuned on a unit against the hint grid. Separate boxes.
+    constexpr int boxYs[] = {76, 260 - buttonHeight / 2};
+    const char* a4Labels[] = {topBtn, bottomBtn};
+    const int a4X = screenWidth - buttonMargin - buttonWidth;
+    for (int i = 0; i < 2; i++) {
+      if (a4Labels[i] == nullptr || a4Labels[i][0] == '\0') continue;
+      renderer.fillRect(a4X, boxYs[i], buttonWidth, buttonHeight, false);
+      renderer.drawRect(a4X, boxYs[i], buttonWidth, buttonHeight);
+      const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, a4Labels[i]);
+      const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
+      renderer.drawTextRotated90CW(SMALL_FONT_ID, a4X + (buttonWidth - textHeight) / 2,
+                                   boxYs[i] + (buttonHeight + textWidth) / 2, a4Labels[i]);
+    }
+    return;
+#endif
     // X4 layout: Both buttons stacked on right side
     constexpr int topButtonY = 345;
     const char* labels[] = {topBtn, bottomBtn};
@@ -301,6 +318,66 @@ void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   }
 }
 
+void BaseTheme::drawOverlayButton(const GfxRenderer& renderer, const Rect& rect, const OverlayGlyph glyph) const {
+  constexpr int cornerRadius = 8;
+  constexpr int borderWidth = 2;
+  constexpr int strokeWidth = 3;
+  renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, cornerRadius, Color::White);
+  renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, borderWidth, cornerRadius, true);
+
+  // The glyph spans the middle ~40-50% of the box. The bars are fills: drawLine's lineWidth only
+  // thickens along y, which would leave the Plus's vertical bar one pixel wide.
+  const int cx = rect.x + rect.width / 2;
+  const int cy = rect.y + rect.height / 2;
+  const int half = std::min(rect.width, rect.height) / 5;
+  // A 45-degree stroke, thickened across the axis it does not run along: diagonalWidth pixels
+  // that way is ~strokeWidth across the stroke. Centred on the ideal line.
+  constexpr int diagonalWidth = strokeWidth + 1;
+  const auto diagonal = [&](const int x1, const int y1, const int x2, const int y2, const bool thickenAlongX) {
+    for (int i = 0; i < diagonalWidth; i++) {
+      const int o = i - (diagonalWidth - 1) / 2;
+      if (thickenAlongX) {
+        renderer.drawLine(x1 + o, y1, x2 + o, y2, true);
+      } else {
+        renderer.drawLine(x1, y1 + o, x2, y2 + o, true);
+      }
+    }
+  };
+  // Each chevron arm reaches `arm` along the chevron's length and arm / 2 either side of the
+  // centre across it: 2 * arm by arm, half the box as in Lucide's 24-unit grid (12 x 6 units).
+  // Even, so the arms are exactly 45 degrees.
+  const int arm = std::min(rect.width, rect.height) / 8 * 2;
+  switch (glyph) {
+    case OverlayGlyph::Close:
+      diagonal(cx - half, cy - half, cx + half, cy + half, false);
+      diagonal(cx - half, cy + half, cx + half, cy - half, false);
+      break;
+    case OverlayGlyph::Plus:
+      renderer.fillRect(cx - half, cy - strokeWidth / 2, 2 * half + 1, strokeWidth, true);
+      renderer.fillRect(cx - strokeWidth / 2, cy - half, strokeWidth, 2 * half + 1, true);
+      break;
+    case OverlayGlyph::Minus:
+      renderer.fillRect(cx - half, cy - strokeWidth / 2, 2 * half + 1, strokeWidth, true);
+      break;
+    case OverlayGlyph::ChevronUp:
+      diagonal(cx - arm, cy + arm / 2, cx, cy - arm / 2, false);
+      diagonal(cx, cy - arm / 2, cx + arm, cy + arm / 2, false);
+      break;
+    case OverlayGlyph::ChevronDown:
+      diagonal(cx - arm, cy - arm / 2, cx, cy + arm / 2, false);
+      diagonal(cx, cy + arm / 2, cx + arm, cy - arm / 2, false);
+      break;
+    case OverlayGlyph::ChevronLeft:
+      diagonal(cx + arm / 2, cy - arm, cx - arm / 2, cy, true);
+      diagonal(cx - arm / 2, cy, cx + arm / 2, cy + arm, true);
+      break;
+    case OverlayGlyph::ChevronRight:
+      diagonal(cx - arm / 2, cy - arm, cx + arm / 2, cy, true);
+      diagonal(cx + arm / 2, cy, cx - arm / 2, cy + arm, true);
+      break;
+  }
+}
+
 void BaseTheme::drawPowerButtonHint(GfxRenderer& renderer, const char* label) const {
   if (label == nullptr || label[0] == '\0') return;
 
@@ -316,13 +393,18 @@ void BaseTheme::drawPowerButtonHint(GfxRenderer& renderer, const char* label) co
   const int textWidth = renderer.getTextWidth(UI_10_FONT_ID, label);
   const int textHeight = renderer.getTextHeight(UI_10_FONT_ID);
 
-  if (gpio.deviceIsX3()) {
+  if (gpio.powerKeyOnTopEdge()) {
     // X3's Power button is on the top edge: a horizontal box there with a normal (right-side-up)
     // label. Same physical spot as the inverted version, but drawn normally so the text isn't
     // flipped (mirrored coordinates land it on the same top-edge corner).
+    // EEGO A4: also on the top edge, left-aligned at x=380 rather than in the corner.
     const int boxW = textWidth + 14;
     const int boxH = 40;  // match the 40px thickness of the other hint boxes
+#if FREEINK_DEVICE_EEGO_A4
+    const int bx = std::min(380, screenWidth - 4 - boxW);  // left edge at x=380, kept on screen
+#else
     const int bx = screenWidth - buttonMargin - boxW;
+#endif
     const int by = buttonMargin;
     renderer.fillRect(bx, by, boxW, boxH, false);
     renderer.drawRect(bx, by, boxW, boxH);
@@ -395,9 +477,13 @@ void BaseTheme::drawPageIndicatorText(const GfxRenderer& renderer, const Rect& r
                     text, true);
 }
 
-BaseTheme::ListGeometry BaseTheme::listGeometry(const Rect& rect, int selectedIndex, bool hasSubtitle) const {
+BaseTheme::ListGeometry BaseTheme::listGeometry(const Rect& rect, int selectedIndex, bool hasSubtitle,
+                                                bool largeText) const {
   const ThemeMetrics& m = themeMetrics();
-  const int rowHeight = hasSubtitle ? m.listWithSubtitleRowHeight : m.listRowHeight;
+  int rowHeight = hasSubtitle ? m.listWithSubtitleRowHeight : m.listRowHeight;
+  // 12pt rows are a quarter taller than 10pt ones, the ratio of the two fonts.
+  // (A large-font build already scales the whole table, so the request is moot.)
+  if (largeText && !hasSubtitle && !CROSSPOINT_UI_FONT_LARGE) rowHeight = rowHeight * 5 / 4;
   // Rows lay out above the page-counter strip, in every theme and on every
   // screen -- that is what keeps the counter in one fixed place.
   const int contentHeight = contentHeightWithoutIndicator(rect);
@@ -410,14 +496,15 @@ BaseTheme::ListGeometry BaseTheme::listGeometry(const Rect& rect, int selectedIn
   return {rowHeight, pageItems, pageStart, contentHeight};
 }
 
-int BaseTheme::hitTestList(const Rect& rect, int itemCount, int selectedIndex, bool hasSubtitle, int lx, int ly) const {
+int BaseTheme::hitTestList(const Rect& rect, int itemCount, int selectedIndex, bool hasSubtitle, int lx, int ly,
+                           bool largeText) const {
   if (itemCount <= 0) {
     return -1;
   }
   if (lx < rect.x || lx >= rect.x + rect.width) {
     return -1;
   }
-  const ListGeometry geo = listGeometry(rect, selectedIndex, hasSubtitle);
+  const ListGeometry geo = listGeometry(rect, selectedIndex, hasSubtitle, largeText);
   // The dead strip between the last full row and rect's bottom edge is a miss.
   if (ly < rect.y || ly >= rect.y + geo.pageItems * geo.rowHeight) {
     return -1;
@@ -551,8 +638,12 @@ void BaseTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
                          const std::function<std::string(int index)>& rowSubtitle,
                          const std::function<UIIcon(int index)>& rowIcon,
                          const std::function<std::string(int index)>& rowValue, bool highlightValue,
-                         const std::function<bool(int index)>& rowDimmed, const char* pageIndicatorOverride) const {
-  const ListGeometry geo = listGeometry(rect, selectedIndex, rowSubtitle != nullptr);
+                         const std::function<bool(int index)>& rowDimmed, const char* pageIndicatorOverride,
+                         bool largeText) const {
+  largeText = largeText && !CROSSPOINT_UI_FONT_LARGE;  // every list is already a size up there
+  const ListGeometry geo = listGeometry(rect, selectedIndex, rowSubtitle != nullptr, largeText);
+  // Values share the title's size on a large-text list.
+  const int valueFont = (largeText && rowSubtitle == nullptr) ? UI_12_FONT_ID : UI_10_FONT_ID;
   const int rowHeight = geo.rowHeight;
   const int pageItems = geo.pageItems;
 
@@ -605,7 +696,7 @@ void BaseTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
     if (rowValue != nullptr) {
       valueText = rowValue(i);
       if (!valueText.empty()) {
-        valueTextWidth = renderer.getTextWidth(UI_10_FONT_ID, valueText.c_str());
+        valueTextWidth = renderer.getTextWidth(valueFont, valueText.c_str());
       }
     }
     const int valueReservation = valueTextWidth > 0 ? valueTextWidth + BaseMetrics::values.contentSidePadding : 0;
@@ -613,7 +704,7 @@ void BaseTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
 
     // Draw name
     auto itemName = rowTitle(i);
-    auto font = (rowSubtitle != nullptr) ? UI_12_FONT_ID : UI_10_FONT_ID;
+    auto font = (rowSubtitle != nullptr || largeText) ? UI_12_FONT_ID : UI_10_FONT_ID;
     auto item = renderer.truncatedText(font, itemName.c_str(), textWidth);
     renderer.drawText(font, rect.x + BaseMetrics::values.contentSidePadding, itemY, item.c_str(), i != selectedIndex);
 
@@ -631,15 +722,14 @@ void BaseTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
       // Draw subtitle
       std::string subtitleText = rowSubtitle(i);
       auto subtitle = renderer.truncatedText(UI_10_FONT_ID, subtitleText.c_str(), textWidth);
-      renderer.drawText(UI_10_FONT_ID, rect.x + BaseMetrics::values.contentSidePadding, itemY + 30, subtitle.c_str(),
-                        i != selectedIndex);
+      renderer.drawText(UI_10_FONT_ID, rect.x + BaseMetrics::values.contentSidePadding, itemY + LIST_SUBTITLE_OFFSET_Y,
+                        subtitle.c_str(), i != selectedIndex);
     }
 
     if (valueTextWidth > 0) {
       // Draw value right-aligned, vertically centred in the row
-      const int valueY =
-          rowSubtitle != nullptr ? itemY + (rowHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2 : itemY;
-      renderer.drawText(UI_10_FONT_ID, rect.x + contentWidth - BaseMetrics::values.contentSidePadding - valueTextWidth,
+      const int valueY = rowSubtitle != nullptr ? itemY + (rowHeight - renderer.getLineHeight(valueFont)) / 2 : itemY;
+      renderer.drawText(valueFont, rect.x + contentWidth - BaseMetrics::values.contentSidePadding - valueTextWidth,
                         valueY, valueText.c_str(), i != selectedIndex);
     }
   }
@@ -779,8 +869,13 @@ int BaseTheme::drawHeaderStatusBar(const GfxRenderer& renderer, const Rect rect,
     return n > 1 ? total + elementGap * (n - 1) : total;
   };
 
-  const int leftEdge = rect.x + UITheme::getInstance().getMetrics().contentSidePadding;
-  const int rightEdge = rect.x + rect.width - rightInset - rightClearance;
+  // Rounded panel corners (EEGO A4) clip whatever sits in them: keep both
+  // clusters at least the corner clearance in from the screen edges.
+  int cornerTop, cornerBottom;
+  renderer.getOrientedCornerClearance(&cornerTop, &cornerBottom);
+  const int leftEdge = std::max(rect.x + UITheme::getInstance().getMetrics().contentSidePadding, cornerTop);
+  const int rightEdge =
+      std::min(rect.x + rect.width - rightInset, renderer.getScreenWidth() - cornerTop) - rightClearance;
   const int leftW = zoneWidth(CPS::SB_POS_LEFT);
   const int rightW = zoneWidth(CPS::SB_POS_RIGHT);
   const int leftEnd = leftEdge + leftW;
@@ -1246,7 +1341,7 @@ void BaseTheme::drawStatusBarSide(GfxRenderer& renderer, const StatusBarSide dra
   // orientation. Anchor it at the usual bottom inset; the body text's reserve
   // (computeOrientedMargins) is untouched, so pagination and the section cache
   // key don't change -- the bar just moves down into its own gap.
-  orientedMarginBottom = std::min(orientedMarginBottom, GfxRenderer::VIEWABLE_MARGIN_BOTTOM);
+  orientedMarginBottom = std::min(orientedMarginBottom, renderer.getViewableMarginBottom());
 
   const int screenWidth = renderer.getScreenWidth();
   const int screenHeight = renderer.getScreenHeight();
@@ -1436,8 +1531,14 @@ void BaseTheme::drawStatusBarSide(GfxRenderer& renderer, const StatusBarSide dra
     }
   };
 
-  const int leftEdge = metrics.statusBarHorizontalMargin + orientedMarginLeft + 1;
-  const int rightEdge = screenWidth - metrics.statusBarHorizontalMargin - orientedMarginRight;
+  // Rounded panel corners (EEGO A4) clip whatever sits in them: keep the bar's
+  // elements at least the corner clearance in from the screen edges.
+  int cornerTop, cornerBottom;
+  renderer.getOrientedCornerClearance(&cornerTop, &cornerBottom);
+  const int cornerClearance = drawAtTop ? cornerTop : cornerBottom;
+  const int leftEdge = std::max(metrics.statusBarHorizontalMargin + orientedMarginLeft + 1, cornerClearance);
+  const int rightEdge =
+      std::min(screenWidth - metrics.statusBarHorizontalMargin - orientedMarginRight, screenWidth - cornerClearance);
   const int innerWidth = rightEdge - leftEdge;
 
   // --- Center Status Bar: every placed element in one centred row ---

@@ -243,7 +243,8 @@ bool XtcReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION ac
     case A::READER_ACTION_LIGHT_PANEL:
 #if FREEINK_CAP_FRONTLIGHT
       if (CrossPointSettings::isUnavailableReaderAction(action)) return false;
-      startActivityForResult(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput),
+      startActivityForResult(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput, /*readerActions=*/false,
+                                                                       panelAnchorForSwipe(dispatchingSwipe)),
                              [this](const ActivityResult&) { requestUpdate(); });
 #endif
       return false;
@@ -435,6 +436,22 @@ void XtcReaderActivity::loop() {
       if (holdZone == MappedInputManager::TapZone::Left) holdSetting = SETTINGS.readerHoldLeft;
       if (holdZone == MappedInputManager::TapZone::Right) holdSetting = SETTINGS.readerHoldRight;
       executeReaderAction(static_cast<CrossPointSettings::READER_ACTION>(holdSetting));
+      return;
+    }
+  }
+
+  // ── Bound swipes and edge swipes (Reader Controls) ──────────────────────
+  // Only bound swipes arrive here; an unbound one was injected as its usual
+  // button and was handled above.
+  {
+    const uint8_t swipe = mappedInput.wasReaderSwipe();
+    if (swipe < CrossPointSettings::READER_SWIPE_COUNT) {
+      const uint8_t action = SETTINGS.effectiveReaderSwipeAction(swipe);
+      if (!ReaderUtils::pageTurnTapPaused(action)) {
+        dispatchingSwipe = swipe;
+        executeReaderAction(static_cast<CrossPointSettings::READER_ACTION>(action));
+        dispatchingSwipe = CrossPointSettings::READER_SWIPE_COUNT;
+      }
       return;
     }
   }

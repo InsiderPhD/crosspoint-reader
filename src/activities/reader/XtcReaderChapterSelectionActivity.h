@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "../Activity.h"
+#include "components/themes/BaseTheme.h"
 #include "util/ButtonNavigator.h"
 #include "util/HeldButtonGuard.h"
 
@@ -25,7 +26,7 @@ class XtcReaderChapterSelectionActivity final : public Activity {
 
   // Row pitch; row i spans [listTopY() + i*ROW_H, + ROW_H). Shared by render()
   // and the Full Touch tap hit-testing in loop().
-  static constexpr int ROW_H = 30;
+  static constexpr int ROW_H = uiFontScaled(34);  // was 30: a larger tap target
   int listTopY() const;
 
   // The Confirm action for the selected chapter, also fired by a Full Touch tap

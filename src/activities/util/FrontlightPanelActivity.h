@@ -2,6 +2,35 @@
 
 #include <HalFrontlight.h>
 
+#include <cstdint>
+
+#include "CrossPointSettings.h"
+
+// The screen edge the light panel's card hangs from. Declared on every build
+// (no frontlight fence) so the readers can name it unconditionally.
+enum class PanelAnchor : uint8_t { Top, Bottom, Left, Right };
+
+// The edge a swipe came FROM, for a panel opened by a Reader Controls swipe
+// (CrossPointSettings::READER_SWIPE): an edge pull anchors to its own edge, a
+// plain swipe to the edge it started towards the far side from (swipe up = from
+// the bottom). Anything else, including no swipe at all, keeps the top.
+constexpr PanelAnchor panelAnchorForSwipe(const uint8_t swipe) {
+  using S = CrossPointSettings;
+  switch (swipe) {
+    case S::READER_SWIPE_EDGE_BOTTOM:
+    case S::READER_SWIPE_UP:
+      return PanelAnchor::Bottom;
+    case S::READER_SWIPE_EDGE_LEFT:
+    case S::READER_SWIPE_RIGHT:
+      return PanelAnchor::Left;
+    case S::READER_SWIPE_EDGE_RIGHT:
+    case S::READER_SWIPE_LEFT:
+      return PanelAnchor::Right;
+    default:
+      return PanelAnchor::Top;
+  }
+}
+
 #if FREEINK_CAP_FRONTLIGHT
 
 #include <GfxRenderer.h>
@@ -15,33 +44,45 @@
 class MappedInputManager;
 
 /**
- * Light panel: a card hanging from the top of the screen with a brightness and a
+ * Light panel ("Control Center"): a card hanging from one screen edge (the top
+ * unless a Reader Controls swipe from another edge opened it) with a brightness and a
  * warmth slider, -/+ steppers, an on/off button and a row of quick-action tiles
- * (dark mode, full refresh, rotate, touch page turns, Bluetooth). Mirrors the layout of upstream
- * CrossPoint's control center so people moving between firmwares find the light
- * where they expect it, but drawn with our own renderer/GUI calls and our
- * brightness model (0 = off, frontlightLastBrightness = the level to come back to).
+ * (dark mode, full refresh, rotate, touch page turns, Font & Layout,
+ * Bluetooth). Mirrors the layout of upstream CrossPoint's control center so
+ * people moving between firmwares find the light where they expect it, but
+ * drawn with our own renderer/GUI calls and our brightness model (0 = off,
+ * frontlightLastBrightness = the level to come back to).
+ *
+ * A card on the left or right edge is a narrow sheet: the sliders run
+ * vertically (filling upwards, + above the track and - below it, On/Off under
+ * brightness) side by side, with the tiles in a three-column grid beneath them
+ * (beside them when the screen is too short to stack the two, i.e. landscape).
  *
  * Drawn over whatever the framebuffer already holds (the page or screen beneath),
  * so it never clears the screen; the activity underneath repaints on pop.
  *
- * Opened by READER_ACTION_LIGHT_PANEL and by a tap on the status bar of Home,
- * the file browser, the library and Settings. Never by a swipe.
+ * Opened by READER_ACTION_LIGHT_PANEL (bound by default to the reader's
+ * top-edge swipe, see CrossPointSettings::READER_SWIPE) and by a tap on the
+ * status bar of Home, the file browser, the library and Settings.
  *
  * The light follows every change live; settings are written once, on exit, and
  * only if something changed.
  *
- * Rotate and Bluetooth need the EPUB reader (a re-layout; the heap release BLE
- * needs), so when it opens the panel with readerActions set those tiles close
- * the panel and hand the action back as a ReaderActionResult for its
- * executeReaderAction(). Everywhere else (Home, the browsers, Settings, XTC)
- * Rotate only changes the saved reading orientation and the Bluetooth tile is
- * not shown, since BLE runs only inside the reader.
+ * Rotate, Font & Layout and Bluetooth need the EPUB reader (a re-layout; the
+ * laid-out chapter dropped for the editor; the heap release BLE needs), so when
+ * it opens the panel with readerActions set those tiles close the panel and
+ * hand the action back as a ReaderActionResult for its executeReaderAction().
+ * Everywhere else (Home, the browsers, Settings, XTC) Rotate only changes the
+ * saved reading orientation and the Bluetooth tile is not shown, since BLE runs
+ * only inside the reader. Font & Layout opens the global editor straight from
+ * the panel there, except over an XTC book (pre-rendered pages, nothing to
+ * edit), where the tile is not shown.
  */
 class FrontlightPanelActivity final : public Activity {
  public:
-  FrontlightPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const bool readerActions = false)
-      : Activity("FrontlightPanel", renderer, mappedInput), readerActions(readerActions) {}
+  FrontlightPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const bool readerActions = false,
+                          const PanelAnchor anchor = PanelAnchor::Top)
+      : Activity("FrontlightPanel", renderer, mappedInput), readerActions(readerActions), anchor(anchor) {}
 
   void onEnter() override;
   void onExit() override;
@@ -57,28 +98,45 @@ class FrontlightPanelActivity final : public Activity {
 
  private:
   enum Row : int8_t { ROW_BRIGHTNESS = 0, ROW_WARMTH = 1 };
-  // Quick-action tiles, left to right. TILE_BLUETOOTH is last so dropping it
-  // outside the reader just shortens the row.
-  enum Tile : int8_t { TILE_DARK = 0, TILE_REFRESH, TILE_ROTATE, TILE_TOUCH, TILE_BLUETOOTH, TILE_MAX };
+  // Quick-action tiles, left to right. The two that are not always offered
+  // come last, so dropping them just shortens the row: Bluetooth outside the
+  // EPUB reader, Font & Layout as well over an XTC book.
+  enum Tile : int8_t {
+    TILE_DARK = 0,
+    TILE_REFRESH,
+    TILE_ROTATE,
+    TILE_TOUCH,
+    TILE_FONT_LAYOUT,
+    TILE_BLUETOOTH,
+    TILE_MAX
+  };
 
   // One slider row's geometry, laid out once in onEnter() (orientation cannot
   // change while the panel is up) and shared by render() and hit-testing.
+  // On a side card a "row" is a column.
   struct RowLayout {
-    int captionY = 0;
+    Rect caption;  // band the name and percentage are drawn in
     Rect minus;
     Rect track;
     Rect plus;
     Rect toggle;  // width 0 on rows without one
   };
 
+  // Side cards (left/right edge): vertical sliders and a grid of tiles.
+  bool vertical() const { return anchor == PanelAnchor::Left || anchor == PanelAnchor::Right; }
   void layout();
+  void layoutBand();  // top and bottom cards
+  void layoutSide();  // left and right cards
+  const char* rowLabel(int row) const;
+  // The whole touch target of a tile: its slot along the strip, or its grid cell.
+  Rect tileSlot(int tile) const;
   // Slider rows; the tile row comes after them, at index sliderCount().
   int sliderCount() const { return hasWarmthRow ? 2 : 1; }
   int tileRow() const { return sliderCount(); }
   int rowCount() const { return sliderCount() + 1; }
   uint8_t rowValue(int row) const { return row == ROW_BRIGHTNESS ? brightness : warmth; }
   void setRowValue(int row, int value);
-  int valueAtX(int row, int x) const;
+  int valueAt(int row, int x, int y) const;
   void applyLight() const;
   void toggleLight();
   void toggleDarkMode();
@@ -91,9 +149,12 @@ class FrontlightPanelActivity final : public Activity {
   ButtonNavigator buttonNavigator;
   RowLayout rows[2];     // filled by layout()
   Rect tiles[TILE_MAX];  // filled by layout()
-  int tileCount = 0;     // TILE_MAX with readerActions, one fewer (no Bluetooth) without
+  int tileCount = 0;     // tiles offered here, set in onEnter() (see Tile)
   const bool readerActions;
-  int panelBottom = 0;
+  const PanelAnchor anchor;
+  // The card, in logical screen coordinates; everything outside it is the
+  // screen beneath. Filled by layout().
+  Rect card;
   bool hasWarmthRow = false;
 
   uint8_t brightness = 0;  // 1-100: the level the light is (or will be) on at

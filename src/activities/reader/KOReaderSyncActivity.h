@@ -53,6 +53,10 @@ class KOReaderSyncActivity final : public Activity {
   void render(RenderLock&&) override;
   bool preventAutoSleep() override { return state == CONNECTING || state == SYNCING; }
   bool isReaderActivity() const override { return true; }
+  // Full Touch: the Apply / Upload choice hit-tests its rows (two-tap, or one
+  // with Yolo Selection) instead of letting a tap anywhere run the highlighted
+  // one. Every other state keeps tap-anywhere-is-Confirm.
+  bool handlesDirectTouch() const override { return state == SHOWING_RESULT; }
 
  private:
   enum State {
@@ -91,6 +95,13 @@ class KOReaderSyncActivity final : public Activity {
 
   // Selection in result screen (0=Apply, 1=Upload)
   int selectedOption = 0;
+  // Result-screen option rows, shared by render() and the Full Touch hit-test
+  // so the two cannot drift. Row i spans OPTION_Y - 2 + i * OPTION_H.
+  static constexpr int OPTION_Y = 350;
+  static constexpr int OPTION_H = 30;
+  static constexpr int OPTION_COUNT = 2;
+  // Runs the highlighted result-screen option (Confirm, or an activating tap).
+  void applySelectedOption();
 
   // Tracks whether this session activated WiFi. Set in onEnter past the credentials
   // check; checked in onExit to decide whether to silent-reboot. Can't rely on

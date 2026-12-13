@@ -21,3 +21,6 @@
 #include <builtinFonts/ubuntu_10_regular.h>
 #include <builtinFonts/ubuntu_12_bold.h>
 #include <builtinFonts/ubuntu_12_regular.h>
+// Ubuntu 14: the 12pt slot of a -DCROSSPOINT_UI_FONT_LARGE=1 build (the default, see [base]).
+#include <builtinFonts/ubuntu_14_bold.h>
+#include <builtinFonts/ubuntu_14_regular.h>

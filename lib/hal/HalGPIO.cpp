@@ -326,6 +326,8 @@ bool HalGPIO::hasHomeKey() const { return BoardConfig::hasHomeKey(); }
 
 bool HalGPIO::wasTouchTap(float& nx, float& ny) const { return inputMgr.wasTouchTap(nx, ny); }
 
+bool HalGPIO::wasStationaryTouchTap() const { return inputMgr.wasStationaryTouchTap(); }
+
 bool HalGPIO::wasTouchPressedAt(float& nx, float& ny) const { return inputMgr.wasTouchPressedAt(nx, ny); }
 
 bool HalGPIO::wasSwipe(float& nxStart, float& nyStart, float& nxEnd, float& nyEnd) const {
@@ -333,6 +335,11 @@ bool HalGPIO::wasSwipe(float& nxStart, float& nyStart, float& nxEnd, float& nyEn
 }
 
 bool HalGPIO::wasTouchLongPress(float& nx, float& ny) const { return inputMgr.wasTouchLongPress(nx, ny); }
+
+bool HalGPIO::wasPinch(float& scale, float& nxCenter, float& nyCenter) const {
+  unsigned long durationMs = 0;
+  return inputMgr.wasMultiTouchPinch(scale, nxCenter, nyCenter, durationMs);
+}
 
 bool HalGPIO::wasHomeKeyTapped() const { return inputMgr.wasHomeKeyTapped(); }
 
@@ -347,6 +354,10 @@ bool HalGPIO::isToggleSwitchOn() const { return inputMgr.isToggleSwitchOn(); }
 bool HalGPIO::prepareForDeepSleep() { return inputMgr.prepareForDeepSleep(); }
 
 bool HalGPIO::isTouchHeldAt(float& nx, float& ny) const { return inputMgr.isTouchHeldAt(nx, ny); }
+
+bool HalGPIO::isTouchTapCandidate(float& nx, float& ny, unsigned long& heldMs) const {
+  return inputMgr.isTouchTapCandidate(nx, ny, heldMs);
+}
 
 bool HalGPIO::wasTouchActivity() const { return inputMgr.wasTouchActivity(); }
 
@@ -602,7 +613,9 @@ void HalGPIO::startDeepSleep() {
   // not and must use the RTC ext1 path. The X4 Pro's power button (GPIO3) is
   // RTC-capable, which ext1 requires.
 #if CONFIG_IDF_TARGET_ESP32S3
-  esp_sleep_enable_ext1_wakeup(1ULL << InputManager::POWER_BUTTON_PIN, ESP_EXT1_WAKEUP_ANY_LOW);
+  esp_sleep_enable_ext1_wakeup(1ULL << InputManager::POWER_BUTTON_PIN, BoardConfig::ACTIVE.input.powerActiveHigh
+                                                                           ? ESP_EXT1_WAKEUP_ANY_HIGH
+                                                                           : ESP_EXT1_WAKEUP_ANY_LOW);
 #else
   esp_deep_sleep_enable_gpio_wakeup(1ULL << InputManager::POWER_BUTTON_PIN, ESP_GPIO_WAKEUP_GPIO_LOW);
 #endif

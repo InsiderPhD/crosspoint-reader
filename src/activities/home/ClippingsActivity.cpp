@@ -38,7 +38,8 @@ void ClippingsActivity::onEnter() {
   Activity::onEnter();
   // Entered from a Home press: its Back may still be held / about to release.
   waitForBackRelease = mappedInput.isPressed(MappedInputManager::Button::Back);
-  tab = TAB_BOOKS;
+  openSection = ROOT;
+  rootSelectedIndex = 0;
   selectedIndex = 0;
   loadBooks();
   requestUpdate();
@@ -57,7 +58,14 @@ void ClippingsActivity::onExit() {
 }
 
 int ClippingsActivity::itemCount() const {
-  return tab == TAB_BOOKS ? static_cast<int>(books.size()) : static_cast<int>(vocab.size());
+  switch (openSection) {
+    case SECTION_BOOKS:
+      return static_cast<int>(books.size());
+    case SECTION_VOCAB:
+      return static_cast<int>(vocab.size());
+    default:
+      return SECTION_COUNT;  // the root lists the sections
+  }
 }
 
 void ClippingsActivity::loadBooks() {
@@ -66,7 +74,7 @@ void ClippingsActivity::loadBooks() {
   ClippingStore::getAllClippedBooks(books);
   std::sort(books.begin(), books.end(),
             [](const ClippedBookEntry& a, const ClippedBookEntry& b) { return a.bookTitle < b.bookTitle; });
-  if (tab == TAB_BOOKS && selectedIndex >= static_cast<int>(books.size())) {
+  if (openSection == SECTION_BOOKS && selectedIndex >= static_cast<int>(books.size())) {
     selectedIndex = std::max(0, static_cast<int>(books.size()) - 1);
   }
 }
@@ -78,18 +86,26 @@ void ClippingsActivity::loadVocab() {
   vocabLoaded = true;
 }
 
-void ClippingsActivity::switchTab(const Tab next) {
-  if (next == tab) return;
-  tab = next;
+void ClippingsActivity::openSectionAt(const int section) {
+  if (section < 0 || section >= SECTION_COUNT) return;
+  openSection = section;
   selectedIndex = 0;
   deleteHoldTriggered = false;
-  // Loaded lazily: a reader who never opens the tab never pays for the buffer.
-  if (tab == TAB_VOCAB && !vocabLoaded) loadVocab();
+  // Loaded lazily: a reader who never opens the section never pays for the buffer.
+  if (openSection == SECTION_VOCAB && !vocabLoaded) loadVocab();
+  requestUpdate();
+}
+
+void ClippingsActivity::closeSection() {
+  rootSelectedIndex = openSection;
+  openSection = ROOT;
+  selectedIndex = 0;
+  deleteHoldTriggered = false;
   requestUpdate();
 }
 
 void ClippingsActivity::activateSelected() {
-  if (tab == TAB_BOOKS) {
+  if (openSection == SECTION_BOOKS) {
     openSelectedBook();
   } else {
     openSelectedWord();
@@ -202,24 +218,18 @@ void ClippingsActivity::loop() {
     waitForBackRelease = false;
   }
 
+  // A section returns to the section list; the list goes Home.
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    onGoHome();
+    if (openSection == ROOT) {
+      onGoHome();
+    } else {
+      closeSection();
+    }
     return;
   }
 
-  // Left/Right switch tabs here (Up/Down move through the list), so they are
-  // handled before the ButtonNavigator, which would otherwise treat them as
-  // previous/next too.
-  if (mappedInput.wasReleased(MappedInputManager::Button::Left)) {
-    switchTab(tab == TAB_BOOKS ? TAB_VOCAB : TAB_BOOKS);
-    return;
-  }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
-    switchTab(tab == TAB_BOOKS ? TAB_VOCAB : TAB_BOOKS);
-    return;
-  }
-  if (mappedInput.isPressed(MappedInputManager::Button::Left) ||
-      mappedInput.isPressed(MappedInputManager::Button::Right)) {
+  if (openSection == ROOT) {
+    loopRoot();
     return;
   }
 
@@ -227,21 +237,12 @@ void ClippingsActivity::loop() {
   if (CrossPointSettings::FULL_TOUCH_UI) {
     int lx, ly;
     // Long tap on a word row: the hold-Confirm delete.
-    if (tab == TAB_VOCAB && !vocab.starts.empty() && mappedInput.wasTouchLongPressPoint(lx, ly)) {
+    if (openSection == SECTION_VOCAB && !vocab.starts.empty() && mappedInput.wasTouchLongPressPoint(lx, ly)) {
       const int row = GUI.hitTestList(listRect(), itemCount(), selectedIndex, /*hasSubtitle=*/true, lx, ly);
       if (row >= 0) {
         selectedIndex = row;
         mappedInput.suppressTouchContact();
         deleteSelectedWord();
-        return;
-      }
-    }
-    if (mappedInput.wasTapPoint(lx, ly)) {
-      std::vector<TabInfo> tabs;
-      buildTabs(tabs);
-      const int tabIndex = GUI.hitTestTabBar(renderer, tabBarRect(), tabs, lx, ly);
-      if (tabIndex >= 0) {
-        switchTab(static_cast<Tab>(tabIndex));
         return;
       }
     }
@@ -267,7 +268,7 @@ void ClippingsActivity::loop() {
 
   // Vocabulary: hold Confirm to delete the selected word, as in the per-book
   // clipping list. Fires while held; the latch eats the release.
-  if (tab == TAB_VOCAB && mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
+  if (openSection == SECTION_VOCAB && mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
       mappedInput.getHeldTime() >= VOCAB_DELETE_HOLD_MS && !deleteHoldTriggered) {
     deleteHoldTriggered = true;
     deleteSelectedWord();
@@ -306,21 +307,46 @@ void ClippingsActivity::loop() {
   });
 }
 
-void ClippingsActivity::buildTabs(std::vector<TabInfo>& tabs) const {
-  tabs.reserve(TAB_COUNT);
-  tabs.push_back({tr(STR_CLIPPINGS_BOOKS_TAB), tab == TAB_BOOKS});
-  tabs.push_back({tr(STR_VOCABULARY), tab == TAB_VOCAB});
-}
+namespace {
+// Root row labels, indexed by Section.
+constexpr StrId SECTION_NAMES[] = {StrId::STR_CLIPPINGS_BOOKS_TAB, StrId::STR_VOCABULARY};
+constexpr StrId SECTION_DESCRIPTIONS[] = {StrId::STR_CLIPPINGS_BOOKS_DESC, StrId::STR_VOCABULARY_DESC};
+constexpr UIIcon SECTION_ICONS[] = {UIIcon::Clippings, UIIcon::BookA};
+}  // namespace
 
-Rect ClippingsActivity::tabBarRect() const {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  return Rect{0, metrics.topPadding + metrics.headerHeight, renderer.getScreenWidth(), metrics.tabBarHeight};
+// The section list: the same controls as the Settings root.
+void ClippingsActivity::loopRoot() {
+  int tappedIndex;
+  switch (TouchListNav::tapRow(mappedInput, listRect(), SECTION_COUNT, rootSelectedIndex, /*hasSubtitle=*/true,
+                               tappedIndex)) {
+    case TouchListNav::TapResult::SelectionMoved:
+      rootSelectedIndex = tappedIndex;
+      requestUpdate();
+      return;
+    case TouchListNav::TapResult::Activated:
+      openSectionAt(tappedIndex);
+      return;
+    case TouchListNav::TapResult::None:
+      break;
+  }
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    openSectionAt(rootSelectedIndex);
+    return;
+  }
+  buttonNavigator.onNextRelease([this] {
+    rootSelectedIndex = ButtonNavigator::nextIndex(rootSelectedIndex, SECTION_COUNT);
+    requestUpdate();
+  });
+  buttonNavigator.onPreviousRelease([this] {
+    rootSelectedIndex = ButtonNavigator::previousIndex(rootSelectedIndex, SECTION_COUNT);
+    requestUpdate();
+  });
 }
 
 // Shared by render() and loop()'s tap hit-testing so the two can never disagree.
 Rect ClippingsActivity::listRect() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing;
+  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
   const int contentHeight =
       renderer.getScreenHeight() - contentTop - metrics.buttonHintsHeight - metrics.verticalSpacing * 2;
   return Rect{0, contentTop, renderer.getScreenWidth(), contentHeight};
@@ -331,21 +357,28 @@ void ClippingsActivity::render(RenderLock&&) {
 
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto pageWidth = renderer.getScreenWidth();
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_CLIPPINGS));
-
-  std::vector<TabInfo> tabs;
-  buildTabs(tabs);
-  // The ribbon is never the focus here (Left/Right switch it directly).
-  GUI.drawTabBar(renderer, tabBarRect(), tabs, false);
+  const Rect headerRect{0, metrics.topPadding, pageWidth, metrics.headerHeight};
 
   const int count = itemCount();
-  if (count == 0) {
+  if (openSection == ROOT) {
+    GUI.drawHeader(renderer, headerRect, tr(STR_CLIPPINGS));
+    GUI.drawList(
+        renderer, listRect(), SECTION_COUNT, rootSelectedIndex,
+        [](const int index) { return std::string(I18N.get(SECTION_NAMES[index])); },
+        [](const int index) { return std::string(I18N.get(SECTION_DESCRIPTIONS[index])); },
+        [](const int index) { return SECTION_ICONS[index]; });
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  } else if (count == 0) {
+    GUI.drawHeader(renderer, headerRect, I18N.get(SECTION_NAMES[openSection]));
     const Rect r = listRect();
-    renderer.drawCenteredText(UI_10_FONT_ID, r.y + 20, tab == TAB_BOOKS ? tr(STR_NO_CLIPPINGS) : tr(STR_NO_VOCABULARY));
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "<", ">");
+    renderer.drawCenteredText(UI_10_FONT_ID, r.y + 20,
+                              openSection == SECTION_BOOKS ? tr(STR_NO_CLIPPINGS) : tr(STR_NO_VOCABULARY));
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   } else {
-    if (tab == TAB_BOOKS) {
+    GUI.drawHeader(renderer, headerRect, I18N.get(SECTION_NAMES[openSection]));
+    if (openSection == SECTION_BOOKS) {
       GUI.drawList(
           renderer, listRect(), count, selectedIndex, [this](const int index) { return books[index].bookTitle; },
           [this](const int index) { return books[index].bookAuthor; }, nullptr,
@@ -358,7 +391,7 @@ void ClippingsActivity::render(RenderLock&&) {
           [this](const int index) { return vocab.wordAt(vocabIndexForRow(index)); },
           [this](const int index) { return vocab.bookAt(vocabIndexForRow(index)); }, nullptr, nullptr, false);
     }
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), "<", ">");
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   }
 

@@ -46,6 +46,10 @@ class BookFusionSyncActivity final : public Activity {
   bool isReaderActivity() const override { return true; }
   bool preventAutoSleep() override { return state == SYNCING; }
   bool skipLoopDelay() override { return state == SYNCING; }
+  // Full Touch: the direction rows hit-test (two-tap, or one with Yolo
+  // Selection) instead of a tap anywhere running the highlighted one. The
+  // result screens keep tap-anywhere-is-Confirm.
+  bool handlesDirectTouch() const override { return state == CHOOSING; }
 
  private:
   enum State { SYNCING, CHOOSING, RESULT_OK, RESULT_FAILED };
@@ -90,6 +94,17 @@ class BookFusionSyncActivity final : public Activity {
   enum Option : int { OPT_APPLY_REMOTE = 0, OPT_UPLOAD_LOCAL = 1, OPT_HIGHLIGHTS_ONLY = 2 };
   static constexpr int OPTION_COUNT = 3;
   int selectedOption = OPT_APPLY_REMOTE;
+  // Where render() last drew each CHOOSING row (height 0: not drawn), for the
+  // Full Touch hit-test. The layout depends on the cards above, so it is
+  // recorded rather than recomputed.
+  int16_t optionRowX = 0;
+  int16_t optionRowW = 0;
+  int16_t optionRowY[OPTION_COUNT] = {};
+  int16_t optionRowH[OPTION_COUNT] = {};
+  // Runs the highlighted CHOOSING row (Confirm, or an activating tap).
+  void runSelectedOption();
+  // The drawn CHOOSING row under a logical point, or -1.
+  int optionAt(int lx, int ly) const;
   bool canApplyRemote = false;  // false when BookFusion has no position yet
   // The fetched remote position. PULL records it as the sync baseline at once;
   // ASK holds it here until the user actually applies it.

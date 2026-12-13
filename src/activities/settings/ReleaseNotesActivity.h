@@ -6,9 +6,9 @@
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 
-// What's New / Release Notes: the ReleaseNotes items as a scrolling page.
-// Opened once after an update (Home, first visit) and from Settings > System
-// > Release Notes. Leaving it marks the current notes as seen.
+// Feature Guide: the ReleaseNotes items as a scrolling page. Opened once
+// (Home, first visit after the guide changes) and from Settings > System >
+// Feature Guide. Leaving it marks the current guide as seen.
 //
 // Heap: the wrapped lines (~60 short strings, ~3KB) are built once in
 // onEnter for the current orientation and freed with the activity; the note
@@ -34,4 +34,7 @@ class ReleaseNotesActivity final : public Activity {
   int linesPerPage = 1;
 
   void close();
+  // Move one screenful; false (and no repaint) when already at that end.
+  bool pageForward();
+  bool pageBack();
 };

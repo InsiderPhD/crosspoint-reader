@@ -22,6 +22,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/HardcoverSync.h"
+#include "util/TouchListNav.h"
 #include "util/WifiTimeSync.h"
 
 namespace {
@@ -414,8 +415,8 @@ void KOReaderSyncActivity::render(RenderLock&&) {
              localProgress.percentage * 100);
     renderer.drawText(UI_10_FONT_ID, 20, 320, localPageStr);
 
-    const int optionY = 350;
-    const int optionHeight = 30;
+    const int optionY = OPTION_Y;
+    const int optionHeight = OPTION_H;
 
     // Apply option
     if (selectedOption == 0) {
@@ -476,6 +477,17 @@ void KOReaderSyncActivity::render(RenderLock&&) {
   }
 }
 
+void KOReaderSyncActivity::applySelectedOption() {
+  if (selectedOption == 0) {
+    // Wifi will be turned off in onExit()
+    setResult(SyncResult{remotePosition.spineIndex, remotePosition.pageNumber});
+    finish();
+  } else if (selectedOption == 1) {
+    // Upload local progress
+    performUpload();
+  }
+}
+
 void KOReaderSyncActivity::loop() {
   if (state == NO_CREDENTIALS || state == SYNC_FAILED || state == UPLOAD_COMPLETE || state == ALREADY_SYNCED) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
@@ -491,23 +503,38 @@ void KOReaderSyncActivity::loop() {
     // Navigate options
     if (mappedInput.wasReleased(MappedInputManager::Button::Up) ||
         mappedInput.wasReleased(MappedInputManager::Button::Left)) {
-      selectedOption = (selectedOption + 1) % 2;  // Wrap around among 2 options
+      selectedOption = (selectedOption + 1) % OPTION_COUNT;  // Wrap around among 2 options
       requestUpdate();
     } else if (mappedInput.wasReleased(MappedInputManager::Button::Down) ||
                mappedInput.wasReleased(MappedInputManager::Button::Right)) {
-      selectedOption = (selectedOption + 1) % 2;  // Wrap around among 2 options
+      selectedOption = (selectedOption + 1) % OPTION_COUNT;  // Wrap around among 2 options
       requestUpdate();
     }
 
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      if (selectedOption == 0) {
-        // Wifi will be turned off in onExit()
-        setResult(SyncResult{remotePosition.spineIndex, remotePosition.pageNumber});
-        finish();
-      } else if (selectedOption == 1) {
-        // Upload local progress
-        performUpload();
+#if FREEINK_CAP_TOUCH
+    // Full Touch: tap the option row itself (see handlesDirectTouch()).
+    if (CrossPointSettings::FULL_TOUCH_UI) {
+      int lx = 0, ly = 0;
+      const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+      const int top = OPTION_Y - 2;
+      const int option = (ly - top) / OPTION_H;
+      if (contact != TouchListNav::Contact::None && ly >= top && option >= 0 && option < OPTION_COUNT) {
+        const bool activate = TouchListNav::tapActivates(mappedInput, contact, option, selectedOption);
+        const bool moved = option != selectedOption;
+        selectedOption = option;
+        if (activate) {
+          applySelectedOption();
+        } else if (moved) {
+          requestUpdate();
+        }
+        return;
       }
+      // Dead space (the progress summary): no action.
+    }
+#endif
+
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      applySelectedOption();
     }
 
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {

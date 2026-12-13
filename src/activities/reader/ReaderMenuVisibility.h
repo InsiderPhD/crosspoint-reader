@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iterator>
 
+#include "CrossPointSettings.h"
 #include "EpubReaderMenuActivity.h"
 
 // Which rows the reader menu is allowed to show. The user picks per row in
@@ -75,6 +76,20 @@ inline constexpr Row kRows[] = {
 };
 
 inline constexpr size_t kRowCount = std::size(kRows);
+
+// CrossPointSettings::READER_MENU_VISIBLE_DEFAULT names these rows by bit
+// number (the settings header can't include this one); keep the two in step.
+constexpr bool defaultHides(const MenuAction action) {
+  for (const Row& row : kRows) {
+    if (row.action == action) return (CrossPointSettings::READER_MENU_VISIBLE_DEFAULT & (1u << row.bit)) == 0;
+  }
+  return false;
+}
+static_assert(defaultHides(MenuAction::FOOTNOTES) && defaultHides(MenuAction::BUTTON_HINTS) &&
+                  defaultHides(MenuAction::FRONTLIGHT_BRIGHTNESS) && defaultHides(MenuAction::FRONTLIGHT_WARMTH) &&
+                  defaultHides(MenuAction::DISPLAY_QR) && defaultHides(MenuAction::NEARBY_POSITION_SYNC) &&
+                  defaultHides(MenuAction::BOOK_SETTINGS) && defaultHides(MenuAction::GO_TO_PAGE),
+              "READER_MENU_VISIBLE_DEFAULT bits drifted from kRows");
 
 // True when this device/build could ever show the row (see Availability).
 bool isAvailable(const Row& row);

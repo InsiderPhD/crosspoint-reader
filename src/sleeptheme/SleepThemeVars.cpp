@@ -415,6 +415,10 @@ void text(const Id id, char* out, const size_t outSize) {
       copyText("X4 Pro", out, outSize);
 #elif FREEINK_DEVICE_PICCO
       copyText("Picco", out, outSize);
+#elif FREEINK_DEVICE_X4CLASSIC
+      copyText("X4C", out, outSize);
+#elif FREEINK_DEVICE_EEGO_A4
+      copyText("EEGO A4", out, outSize);
 #else
       copyText(gpio.deviceIsX3() ? "X3" : "X4", out, outSize);
 #endif

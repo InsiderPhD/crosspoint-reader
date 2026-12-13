@@ -79,17 +79,19 @@ void EpubReaderFootnotesActivity::loop() {
   // the tapped item is scrollOffset (as of the last render) plus the row.
   if (CrossPointSettings::FULL_TOUCH_UI && !footnotes.empty()) {
     int lx, ly;
-    if (mappedInput.wasTapPoint(lx, ly)) {
+    const TouchListNav::Contact contact = TouchListNav::touchContact(mappedInput, lx, ly);
+    if (contact != TouchListNav::Contact::None) {
       const int top = listTopY();
       const int row = (ly - top) / ROW_H;
       if (ly >= top && row >= 0 && row < visibleRows()) {
         const int itemIndex = scrollOffset + row;
         if (itemIndex < static_cast<int>(footnotes.size())) {
-          const bool activate = TouchListNav::tapActivates(itemIndex, selectedIndex);
+          const bool activate = TouchListNav::tapActivates(mappedInput, contact, itemIndex, selectedIndex);
+          const bool moved = itemIndex != selectedIndex;
           selectedIndex = itemIndex;
           if (activate) {
             activateSelectedFootnote();
-          } else {
+          } else if (moved) {
             requestUpdate();
           }
           return;

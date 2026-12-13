@@ -5,8 +5,12 @@
 // ESP-IDF resets the ceiling on some stop/start cycles, so a single call at
 // boot would not stick. The first run records the radio's own ceiling so the
 // "Default" choice can restore it after a lower one; a preference can only
-// lower the board/radio ceiling, never raise it. Adapted from CrossInk
+// lower the board/radio ceiling, never raise it. A board profile's
+// wifiMaxTxPower (BoardConfig.h) caps every choice, "Default" included: the
+// EEGO A4 needs its stock 15 dBm limit or association times out while scans
+// still work. Adapted from CrossInk
 // 2c0d70567e (HalWifi.cpp). Not built for the simulator (build_src_filter).
+#include <BoardConfig.h>
 #include <Logging.h>
 #include <esp_wifi.h>
 
@@ -18,10 +22,16 @@ namespace {
 // quarter-dBm the radio reported before this firmware touched it; -1 = not yet read.
 int8_t defaultTransmitPower = -1;
 
-// The configured ceiling in quarter-dBm; 0 = leave the driver's default.
+// The configured ceiling in quarter-dBm, capped by the board profile; 0 = leave
+// the driver's default.
 uint8_t requestedTransmitPower() {
   const uint8_t index = SETTINGS.wifiTransmitPower;
-  return index < CrossPointSettings::WIFI_TX_POWER_COUNT ? CrossPointSettings::WIFI_TX_POWER_LEVELS[index] : 0;
+  const uint8_t user =
+      index < CrossPointSettings::WIFI_TX_POWER_COUNT ? CrossPointSettings::WIFI_TX_POWER_LEVELS[index] : 0;
+  const uint8_t board = BoardConfig::ACTIVE.wifiMaxTxPower;
+  if (board == 0) return user;
+  if (user == 0) return board;
+  return std::min(user, board);
 }
 }  // namespace
 
@@ -53,6 +63,6 @@ extern "C" esp_err_t __wrap_esp_wifi_start() {
     LOG_ERR("WIFI", "Could not apply transmit power limit %d: %d", (int)limit, (int)applied);
     return ESP_OK;
   }
-  LOG_INF("WIFI", "Transmit power limit: %d quarter-dBm%s", (int)limit, requested == 0 ? " (default)" : "");
+  LOG_INF("WIFI", "Transmit power limit: %d quarter-dBm%s", (int)limit, requested == 0 ? " (radio default)" : "");
   return ESP_OK;
 }

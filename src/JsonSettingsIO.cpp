@@ -32,6 +32,10 @@ constexpr const char* kComboButtonsKeys[CrossPointSettings::READER_COMBO_SLOTS] 
     "readerCombo0Buttons", "readerCombo1Buttons", "readerCombo2Buttons", "readerCombo3Buttons"};
 constexpr const char* kComboActionKeys[CrossPointSettings::READER_COMBO_SLOTS] = {
     "readerCombo0Action", "readerCombo1Action", "readerCombo2Action", "readerCombo3Action"};
+// Reader swipe bindings, in CrossPointSettings::READER_SWIPE order.
+constexpr const char* kReaderSwipeKeys[CrossPointSettings::READER_SWIPE_COUNT] = {
+    "readerSwipeLeft",     "readerSwipeRight",     "readerSwipeUp",      "readerSwipeDown",
+    "readerEdgeSwipeLeft", "readerEdgeSwipeRight", "readerEdgeSwipeTop", "readerEdgeSwipeBottom"};
 // Frontlight schedule slots, one key per field per slot, same reasoning.
 constexpr uint8_t kFlSchedSlots = CrossPointSettings::FRONTLIGHT_SCHEDULE_SLOTS;
 constexpr const char* kFlSchedEnabledKeys[kFlSchedSlots] = {"frontlightSched0Enabled", "frontlightSched1Enabled",
@@ -336,6 +340,9 @@ void JsonSettingsIO::serializeSettings(const CrossPointSettings& s, JsonDocument
   doc["statusBarHeaderBatteryStyle"] = s.statusBarHeaderBatteryStyle;
   doc["hideBatteryPercentage"] = s.legacyHideBatteryPercentage();
   doc["showClockOutsideReader"] = s.legacyShowClockOutsideReader();
+  for (uint8_t swipe = 0; swipe < CrossPointSettings::READER_SWIPE_COUNT; swipe++) {
+    doc[kReaderSwipeKeys[swipe]] = s.readerSwipeAction[swipe];
+  }
   for (uint8_t slot = 0; slot < CrossPointSettings::READER_COMBO_SLOTS; slot++) {
     doc[kComboButtonsKeys[slot]] = s.readerComboButtons[slot];
     doc[kComboActionKeys[slot]] = s.readerComboAction[slot];
@@ -547,16 +554,22 @@ bool JsonSettingsIO::loadSettings(CrossPointSettings& s, const JsonDocument& doc
                                    S::READER_ACTION_CREATE_CLIPPING);
   s.readerHoldRight =
       clampAction(doc["readerHoldRight"] | (uint8_t)S::READER_ACTION_CREATE_CLIPPING, S::READER_ACTION_CREATE_CLIPPING);
-  s.readerHoldMode = clamp(doc["readerHoldMode"] | (uint8_t)S::READER_HOLD_SHORTCUT, S::READER_HOLD_MODE_COUNT,
-                           S::READER_HOLD_SHORTCUT);
+  s.readerHoldMode = clamp(doc["readerHoldMode"] | (uint8_t)S::READER_HOLD_LOOKUP_HIGHLIGHT, S::READER_HOLD_MODE_COUNT,
+                           S::READER_HOLD_LOOKUP_HIGHLIGHT);
   s.readerTapZoneLayout =
       clamp(doc["readerTapZoneLayout"] | (uint8_t)S::TAP_ZONES_SIDES, S::TAP_ZONE_LAYOUT_COUNT, S::TAP_ZONES_SIDES);
   s.readerShortPressHome =
-      clampAction(doc["readerShortPressHome"] | (uint8_t)S::READER_ACTION_GO_HOME, S::READER_ACTION_GO_HOME);
+      clampAction(doc["readerShortPressHome"] | (uint8_t)S::READER_ACTION_BOOKMARK, S::READER_ACTION_BOOKMARK);
   s.readerLongPressHome =
       clampAction(doc["readerLongPressHome"] | (uint8_t)S::READER_ACTION_OPEN_MENU, S::READER_ACTION_OPEN_MENU);
   s.readerDoubleTapHome =
       clampAction(doc["readerDoubleTapHome"] | (uint8_t)S::READER_ACTION_OPEN_MENU, S::READER_ACTION_OPEN_MENU);
+  for (uint8_t swipe = 0; swipe < S::READER_SWIPE_COUNT; swipe++) {
+    const uint8_t fallback = S::defaultReaderSwipeAction(swipe);
+    uint8_t action = clampAction(doc[kReaderSwipeKeys[swipe]] | fallback, fallback);
+    if (S::isRetiredReaderAction(action)) action = S::READER_ACTION_NONE;
+    s.readerSwipeAction[swipe] = action;
+  }
   s.readerSlideSwitch = doc["readerSlideSwitch"] | (uint8_t)S::READER_ACTION_TOGGLE_FRONTLIGHT;
   if (!S::isSwitchableReaderAction(s.readerSlideSwitch)) s.readerSlideSwitch = S::READER_ACTION_TOGGLE_FRONTLIGHT;
   // Range-checked where it is used (EpubReaderActivity::applySlideSwitch).

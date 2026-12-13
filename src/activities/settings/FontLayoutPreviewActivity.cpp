@@ -258,6 +258,7 @@ FontLayoutPreviewActivity::FontLayoutPreviewActivity(GfxRenderer& renderer, Mapp
 
 void FontLayoutPreviewActivity::onEnter() {
   Activity::onEnter();
+  heldGuard.arm(mappedInput);
   // An active SD font needs a file + glyph load before the first paint — show a
   // popup so the initial open isn't a frozen-looking screen. Built-ins are instant.
   if (SETTINGS.sdFontFamilyName[0] != '\0') {
@@ -290,6 +291,7 @@ void FontLayoutPreviewActivity::onExit() {
 }
 
 void FontLayoutPreviewActivity::loop() {
+  if (heldGuard.consume(mappedInput)) return;
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
     finish();
     return;
@@ -606,7 +608,8 @@ FontLayoutPreviewActivity::Layout FontLayoutPreviewActivity::layout() const {
 
   l.contentTop = topGutter + metrics.topPadding;
   const int contentBottom = pageHeight - bottomGutter - metrics.topPadding;
-  l.previewTop = l.contentTop + 26;
+  // Below the title line (26px at the stock 12pt title).
+  l.previewTop = l.contentTop + renderer.getLineHeight(UI_12_FONT_ID) + (CROSSPOINT_UI_FONT_LARGE ? 4 : -3);
 
   // Split the remaining content: preview on top (~48%), list below.
   const int available = contentBottom - l.previewTop;

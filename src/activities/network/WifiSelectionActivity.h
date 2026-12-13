@@ -80,6 +80,12 @@ class WifiSelectionActivity final : public Activity {
   bool autoRetryUsed = false;
   bool autoRetryAfterScan = false;
 
+  // A scan started right after a failed or timed-out connect can be refused
+  // while the station is still associating; restart it a bounded number of
+  // times before showing an empty list.
+  static constexpr uint8_t MAX_SCAN_RESTARTS = 3;
+  uint8_t scanRestarts = 0;
+
   // Save/forget prompt selection (0 = Yes, 1 = No)
   int savePromptSelection = 0;
   int forgetPromptSelection = 0;
@@ -101,6 +107,7 @@ class WifiSelectionActivity final : public Activity {
   void renderForgetPrompt() const;
 
   void startWifiScan();
+  void beginScan();
   void processWifiScanResults();
   void selectNetwork(int index);
   void attemptConnection();

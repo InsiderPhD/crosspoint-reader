@@ -163,6 +163,18 @@ EpdFont ui12RegularFont(&ubuntu_12_regular);
 EpdFont ui12BoldFont(&ubuntu_12_bold);
 EpdFontFamily ui12FontFamily(&ui12RegularFont, &ui12BoldFont);
 
+#ifndef CROSSPOINT_UI_FONT_LARGE
+#define CROSSPOINT_UI_FONT_LARGE 0
+#endif
+#if CROSSPOINT_UI_FONT_LARGE
+// Large UI build: every UI font ID is bound one size up (see setupDisplayAndFonts).
+// Flash-resident like the others; unreferenced, so not linked, on other builds.
+EpdFont ui14RegularFont(&ubuntu_14_regular);
+EpdFont ui14BoldFont(&ubuntu_14_bold);
+EpdFontFamily ui14FontFamily(&ui14RegularFont, &ui14BoldFont);
+EpdFontFamily smallLargeFontFamily(&ui10RegularFont);
+#endif
+
 // measurement of power button press duration calibration value
 unsigned long t1 = 0;
 unsigned long t2 = 0;
@@ -568,6 +580,11 @@ void enterDeepSleep(bool fromTimeout) {
   // TMA525C SET_POWER(SLEEP) and its pins pulled down; after the frontlight,
   // which shares its I2C bus.
   gpio.prepareForDeepSleep();
+#elif FREEINK_DEVICE_EEGO_A4
+  // GSLX680 sleep (0xE0 = 0x88), SDA/SCL floated and touch RST held low
+  // (freeink-sdk/docs/eego-a4-support.md, "Deep sleep"). After halFrontlight.off()
+  // above: the LM3630A shares that I2C bus.
+  gpio.prepareForDeepSleep();
 #endif
   putTiltSensorToSleepForDeepSleep();
   display.deepSleep();
@@ -622,9 +639,18 @@ void setupDisplayAndFonts(bool seamless = false) {
   renderer.insertFont(BOOKERLY_12_FONT_ID, bookerly12FontFamily.withPointSize(12));
   renderer.insertFont(BOOKERLY_14_FONT_ID, bookerly14FontFamily.withPointSize(14));
 #endif  // OMIT_FONTS
+#if CROSSPOINT_UI_FONT_LARGE
+  // One size up under the same IDs, so every screen follows without knowing:
+  // small 8pt -> 10pt, 10pt -> 12pt, 12pt -> 14pt. The themes' row heights are
+  // scaled to match (uiFontScaled in BaseTheme.h).
+  renderer.insertFont(UI_10_FONT_ID, ui12FontFamily);
+  renderer.insertFont(UI_12_FONT_ID, ui14FontFamily);
+  renderer.insertFont(SMALL_FONT_ID, smallLargeFontFamily);
+#else
   renderer.insertFont(UI_10_FONT_ID, ui10FontFamily);
   renderer.insertFont(UI_12_FONT_ID, ui12FontFamily);
   renderer.insertFont(SMALL_FONT_ID, smallFontFamily);
+#endif
   BOOT_PHASE("builtin fonts");
 
   // Discover and load SD card fonts
@@ -905,9 +931,12 @@ void setup() {
     case HalGPIO::WakeupReason::AfterUSBPower:
       // If USB power caused a cold boot, go back to sleep
       LOG_DBG("MAIN", "Wakeup reason: After USB Power");
-#if !FREEINK_DEVICE_PICCO
+#if !FREEINK_DEVICE_PICCO && !FREEINK_DEVICE_EEGO_A4
       powerManager.startDeepSleep(gpio);
 #endif
+      // EEGO A4: its post-flash reset reads as POWERON over native USB, so a
+      // flash would be taken for a USB-power cold boot and sleep (upstream
+      // CrossPoint main.cpp, AfterUSBPower).
       // Picco: chargeWhileAsleepIfPluggedIn() below, once the display is up,
       // keeps the sleep screen with a charge strip instead.
       break;
@@ -1516,6 +1545,7 @@ void loop() {
   mappedInputManager.setSwipesIgnored(activityManager.ownsSwipes());
   mappedInputManager.setConfirmSwipeIgnored(onReadingScreen);
   mappedInputManager.setPageSwipesIgnored(onReadingScreen && SETTINGS.disablePageTurnGestures);
+  mappedInputManager.setReaderSwipeBindings(onReadingScreen && activityManager.dispatchesReaderSwipes());
   // Only the reading screen has a double-tap action, so only it pays the
   // double-tap wait on a single tap -- and not even there with None bound.
   mappedInputManager.setHomeKeyDoubleTap(onReadingScreen &&
@@ -1731,6 +1761,18 @@ void loop() {
   // idle threshold mid-hold and the action it released into ran at 10 MHz.
   const bool userInputDetected =
       gpio.wasAnyPressed() || gpio.wasAnyReleased() || anyButtonHeld() || gpio.wasTouchActivity();
+
+#if FREEINK_DEVICE_EEGO_A4
+  // The A4's panel fuzzes and shows earlier screens when left powered, so it is
+  // powered down between frames on every screen, as its stock firmware and
+  // upstream CrossPoint (main.cpp idleDisplayWhileAwake) do. The driver times
+  // the power-off itself, 500 ms after the last refresh; this only gives it the
+  // chance, and never while the render task holds the panel.
+  {
+    RenderLock idleLock(RenderLock::Mode::Try);
+    if (idleLock.ownsLock()) display.controllerIdle();
+  }
+#endif
 
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();

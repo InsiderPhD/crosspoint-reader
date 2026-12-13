@@ -14,6 +14,7 @@
 #include "fontIds.h"
 #include "util/ButtonNavigator.h"
 #include "util/SyncBookLauncher.h"
+#include "util/TouchListNav.h"
 
 namespace {
 using Action = BookContextMenu::Action;
@@ -150,7 +151,18 @@ bool BookContextMenu::handleInput(ButtonNavigator& nav, const MappedInputManager
   // the host's longPressFlagSet_ gate, row-moves via awaitingRelease_ —
   // otherwise it fires as a stray Confirm after we've acted.
   int tapX, tapY;
-  if (popupRectValid_ && input.wasTapPoint(tapX, tapY)) {
+  const TouchListNav::Contact contact =
+      popupRectValid_ ? TouchListNav::touchContact(input, tapX, tapY) : TouchListNav::Contact::None;
+  if (contact == TouchListNav::Contact::Press) {
+    // Yolo Selection pressed-state feedback: highlight the row under the
+    // resting finger (the host redraws every pass). Nothing is injected for a
+    // press, so there is no release to swallow; the lift decides below.
+    const int row = (tapY - optionsTopY_) / OPTION_ROW_H;
+    const bool insidePopup = tapX >= popupX_ && tapX < popupX_ + popupW_ && tapY >= popupY_ && tapY < popupY_ + popupH_;
+    if (CrossPointSettings::FULL_TOUCH_UI && insidePopup && tapY >= optionsTopY_ && row >= 0 && row < actionCount) {
+      selectedIndex_ = row;
+    }
+  } else if (contact == TouchListNav::Contact::Tap) {
     const bool insidePopup = tapX >= popupX_ && tapX < popupX_ + popupW_ && tapY >= popupY_ && tapY < popupY_ + popupH_;
     if (!insidePopup) {
       if (outCancelled) *outCancelled = true;
@@ -162,11 +174,11 @@ bool BookContextMenu::handleInput(ButtonNavigator& nav, const MappedInputManager
     if (CrossPointSettings::FULL_TOUCH_UI) {
       const int row = (tapY - optionsTopY_) / OPTION_ROW_H;
       const bool onRow = tapY >= optionsTopY_ && row >= 0 && row < actionCount;
-      if (onRow && SETTINGS.yoloSelection) {
-        // Yolo Selection: highlight the tapped row and let the injected
-        // Confirm release below activate it on this one tap.
+      if (onRow && TouchListNav::tapActivates(input, contact, row, selectedIndex_)) {
+        // Highlight the tapped row (already there unless Yolo Selection) and
+        // let the injected Confirm release below activate it on this tap.
         selectedIndex_ = row;
-      } else if (onRow && row != selectedIndex_) {
+      } else if (onRow) {
         selectedIndex_ = row;
         awaitingRelease_ = true;  // swallow this tap's injected Confirm release
         return false;

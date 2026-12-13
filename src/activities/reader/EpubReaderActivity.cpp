@@ -889,6 +889,12 @@ void EpubReaderActivity::rememberBookOnceRendered(const bool renderLockHeld) {
 }
 
 void EpubReaderActivity::onExit() {
+  unsigned long tmT0 = millis(), tmLast = tmT0;  // GOHOME-TIMING
+  auto tm = [&](const char* step) {              // GOHOME-TIMING
+    const unsigned long now = millis();
+    LOG_INF("TIMING", "exit %-14s %4lu ms (total %lu)", step, now - tmLast, now - tmT0);
+    tmLast = now;
+  };
   Activity::onExit();
   clearQueuedPageTurns();
 #if CROSSPOINT_GRAY16_IMAGE
@@ -910,6 +916,7 @@ void EpubReaderActivity::onExit() {
   // Land any debounced position while epub is still alive. onExit() runs under
   // the ActivityManager's RenderLock, so the render task can't race this.
   flushProgress();
+  tm("flushProgress");
 
   // Reset orientation back to portrait for the rest of the UI
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
@@ -922,13 +929,18 @@ void EpubReaderActivity::onExit() {
   // lose this stat while the other (stats-store-backed) cards keep showing.
   APP_STATE.readerTimeLeftBookPath = epub ? epub->getPath() : "";
   APP_STATE.readerTimeLeftSeconds = computeBookTimeLeftSeconds();
+  tm("timeLeft");
   APP_STATE.saveToFile();
+  tm("appState");
   if (SETTINGS.readingSpeedSecondsPerPage > 0) {
     SETTINGS.saveToFile();
   }
+  tm("settings");
 
   recordStatsProgress();
+  tm("statsProgress");
   READING_STATS.endSession();
+  tm("endSession");
   CLIPPINGS.unload();
 
   // On Exit mode: snapshot the position while the book is still loaded, but
@@ -959,6 +971,7 @@ void EpubReaderActivity::onExit() {
   const std::string bookPath = epub ? epub->getPath() : "";
   section.reset();
   epub.reset();
+  tm("teardown");
 
   // Nothing of this book can be laid out any more: put the global reader
   // settings back in place of any per-book overrides.
@@ -985,11 +998,13 @@ void EpubReaderActivity::onExit() {
   if (auto* fcm = renderer.getFontCacheManager()) {
     fcm->releaseSdFontCaches();
   }
+  tm("syncFonts");
   LOG_INF("MEM", "reader exit: free=%u max_block=%u", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 
   // After everything else: the epub must be closed, and the push above writes sync
   // sidecars under the old path that the move then carries across.
   FinishedBookMover::moveIfFinished(bookPath);
+  tm("finishedMove");
 }
 
 void EpubReaderActivity::loop() {
@@ -1371,6 +1386,22 @@ void EpubReaderActivity::loop() {
     if (pageImageCount > 0 && mappedInput.wasTapPoint(tapX, tapY)) {
       const int hit = pageImageAt(tapX, tapY);
       if (hit >= 0 && openImageViewer(hit)) return;
+    }
+  }
+
+  // ── Bound swipes and edge swipes (Reader Controls) ──────────────────────
+  // Only bound swipes arrive here; an unbound one was injected as its usual
+  // button and was handled above.
+  {
+    const uint8_t swipe = mappedInput.wasReaderSwipe();
+    if (swipe < CrossPointSettings::READER_SWIPE_COUNT) {
+      const uint8_t action = SETTINGS.effectiveReaderSwipeAction(swipe);
+      if (!ReaderUtils::pageTurnTapPaused(action)) {
+        dispatchingSwipe = swipe;
+        executeReaderAction(static_cast<CrossPointSettings::READER_ACTION>(action));
+        dispatchingSwipe = CrossPointSettings::READER_SWIPE_COUNT;
+      }
+      return;
     }
   }
 
@@ -3360,7 +3391,7 @@ void EpubReaderActivity::computeOrientedMargins(int& orientedMarginTop, int& ori
   // portrait-bottom edge and the side boxes on the portrait-right edge (and portrait-left
   // on X3). Map those physical edges to the current reading orientation and pad there.
   // This shrinks the viewport, which is part of the section cache key, so toggling the
-  // hints reflows the chapter automatically.
+  // hints reflows the chapter automatically (unless the text margins already cover them).
   if (SETTINGS.showButtonHints != CrossPointSettings::BUTTON_HINTS_OFF) {
     const auto& metrics = UITheme::getInstance().getMetrics();
 #if FREEINK_CAP_TOUCH
@@ -3377,40 +3408,54 @@ void EpubReaderActivity::computeOrientedMargins(int& orientedMarginTop, int& ori
     // X3 and X4 Pro draw a side box on BOTH portrait edges (one key per side);
     // the X4 stacks both boxes on the portrait-right edge only.
     const bool splitSide = gpio.sideKeysAreLeftRight();
-    const bool x3 = gpio.deviceIsX3();
+    const bool powerOnTop = gpio.powerKeyOnTopEdge();  // X3, EEGO A4
+    // Collect each edge's hint strip first, then let it overlap the plain text margin
+    // there: a margin already wider than the hints holds them, no extra padding.
+    int hintTop = 0, hintRight = 0, hintBottom = 0, hintLeft = 0;
     switch (SETTINGS.orientation) {
       case CrossPointSettings::PORTRAIT:
-        orientedMarginBottom += frontReserve;
+        hintBottom += frontReserve;
         if (sideHints) {
-          orientedMarginRight += sideReserve;
-          if (splitSide) orientedMarginLeft += sideReserve;
+          hintRight += sideReserve;
+          if (splitSide) hintLeft += sideReserve;
         }
         break;
       case CrossPointSettings::INVERTED:
-        orientedMarginTop += frontReserve;
+        hintTop += frontReserve;
         if (sideHints) {
-          orientedMarginLeft += sideReserve;
-          if (splitSide) orientedMarginRight += sideReserve;
+          hintLeft += sideReserve;
+          if (splitSide) hintRight += sideReserve;
         }
         break;
       case CrossPointSettings::LANDSCAPE_CW:
-        orientedMarginLeft += frontReserve;
+        hintLeft += frontReserve;
         if (sideHints) {
-          orientedMarginBottom += sideReserve;
-          if (splitSide) orientedMarginTop += sideReserve;
+          hintBottom += sideReserve;
+          if (splitSide) hintTop += sideReserve;
         }
         break;
       case CrossPointSettings::LANDSCAPE_CCW:
-        orientedMarginRight += frontReserve - 10;  // trimmed: front bar sits flush to the right bezel
+        hintRight += frontReserve - 10;  // trimmed: front bar sits flush to the right bezel
         if (sideHints) {
-          orientedMarginTop += sideReserve;
-          if (splitSide) orientedMarginBottom += sideReserve - 12;  // trimmed: left-edge box reserve
-          // X3's Power-button hint maps to the left edge in landscape CCW. The X4 Pro's
-          // power hint stays on the portrait-right edge, covered by the base reserve.
-          if (x3) orientedMarginLeft += sideReserve;
+          hintTop += sideReserve;
+          if (splitSide) hintBottom += sideReserve - 12;  // trimmed: left-edge box reserve
+          // A top-edge Power-button hint (X3, EEGO A4) maps to the left edge in landscape
+          // CCW. The X4 Pro's power hint stays on the portrait-right edge, covered by the
+          // base reserve.
+          if (powerOnTop) hintLeft += sideReserve;
         }
         break;
     }
+    // Only the text-margin part of an edge can hold a hint. Left/right carry just the
+    // margin; top/bottom only when no status bar draws there (else the bar owns that
+    // strip, and the hint still stacks on top of it as before).
+    const int margin = SETTINGS.screenMargin;
+    const int topSlack = topStatusBarHeight == 0 ? margin : 0;
+    const int bottomSlack = (statusBarHeight == 0 && !automaticPageTurnActive) ? margin : 0;
+    orientedMarginTop += std::max(0, hintTop - topSlack);
+    orientedMarginRight += std::max(0, hintRight - margin);
+    orientedMarginBottom += std::max(0, hintBottom - bottomSlack);
+    orientedMarginLeft += std::max(0, hintLeft - margin);
   }
 }
 
@@ -5318,6 +5363,35 @@ void EpubReaderActivity::renderStatusBarTail(const bool hintsActive) const {
     // show the button-action hints.
     renderButtonHints();
   }
+
+#if CROSSPOINT_DEBUG_HINT_GRID
+  // TEMPORARY hint-placement aid ([env:eego_a4_grid]). Drawn in the PORTRAIT frame, the same
+  // one renderButtonHints() uses, so a coordinate read off this grid can go straight into
+  // drawSideButtonHints / drawPowerButtonHint. Lines every 50px, bold + labelled every 100px.
+  {
+    const auto origOrientation = renderer.getOrientation();
+    renderer.setOrientation(GfxRenderer::Orientation::Portrait);
+    const int w = renderer.getScreenWidth();
+    const int h = renderer.getScreenHeight();
+    char label[16];  // "768x552" fits; stack, no heap
+    for (int x = 0; x < w; x += 50) renderer.drawLine(x, 0, x, h - 1, (x % 100 == 0) ? 3 : 1, true);
+    for (int y = 0; y < h; y += 50) renderer.drawLine(0, y, w - 1, y, (y % 100 == 0) ? 3 : 1, true);
+    const int textH = renderer.getTextHeight(SMALL_FONT_ID);
+    for (int x = 100; x < w; x += 100) {
+      for (int y = 100; y < h; y += 100) {
+        snprintf(label, sizeof(label), "%d,%d", x, y);
+        const int tw = renderer.getTextWidth(SMALL_FONT_ID, label);
+        renderer.fillRect(x + 3, y + 3, tw + 4, textH + 4, false);
+        renderer.drawText(SMALL_FONT_ID, x + 5, y + 5, label);
+      }
+    }
+    snprintf(label, sizeof(label), "%dx%d", w, h);
+    const int tw = renderer.getTextWidth(SMALL_FONT_ID, label);
+    renderer.fillRect(w / 2 - tw / 2 - 4, 8, tw + 8, textH + 6, false);
+    renderer.drawText(SMALL_FONT_ID, w / 2 - tw / 2, 11, label);
+    renderer.setOrientation(origOrientation);
+  }
+#endif
 }
 
 void EpubReaderActivity::renderButtonHints() const {
@@ -5357,8 +5431,12 @@ void EpubReaderActivity::renderButtonHints() const {
 
   if (!frontOnly) {
     // Side Up/Down actions -> themed side hint boxes.
-    GUI.drawSideButtonHints(renderer, label(SETTINGS.readerShortPressSideUp, SETTINGS.readerLongPressSideUp),
-                            label(SETTINGS.readerShortPressSideDown, SETTINGS.readerLongPressSideDown));
+    // Side Up/Down actions fire on PageBack/PageForward, which trade physical
+    // keys in some orientations: keep each label on the key that fires it.
+    const char* sideUpLabel = label(SETTINGS.readerShortPressSideUp, SETTINGS.readerLongPressSideUp);
+    const char* sideDownLabel = label(SETTINGS.readerShortPressSideDown, SETTINGS.readerLongPressSideDown);
+    if (MappedInputManager::sidePageKeysFollowOrientation()) std::swap(sideUpLabel, sideDownLabel);
+    GUI.drawSideButtonHints(renderer, sideUpLabel, sideDownLabel);
 
     // Power button -> side-mounted hint. Short-press is configurable; long-press is fixed to Sleep.
     const char* powerLabel =
@@ -5640,6 +5718,23 @@ bool EpubReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION a
     case A::READER_ACTION_VIEW_IMAGES:
       return openImageViewer(0);
 
+    // Menu rows reached straight from the page. Same screens and result
+    // handling as the menu. A long press that runs one is still held: the
+    // bookmark and clipping lists already swallow a stale Confirm release, and
+    // the percent and Font & Layout screens arm a HeldButtonGuard.
+    case A::READER_ACTION_BOOKMARK_LIST:
+      onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction::BOOKMARKS);
+      return true;
+    case A::READER_ACTION_CLIPPING_LIST:
+      onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction::VIEW_CLIPPINGS);
+      return true;
+    case A::READER_ACTION_GO_TO_PERCENT:
+      onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction::GO_TO_PERCENT);
+      return true;
+    case A::READER_ACTION_FONT_LAYOUT:
+      onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction::FONT_LAYOUT);
+      return true;
+
     case A::READER_ACTION_FORCE_REFRESH: {
       RenderLock lock;
       renderer.displayBuffer(HalDisplay::FULL_REFRESH);
@@ -5740,7 +5835,8 @@ bool EpubReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION a
 #if FREEINK_CAP_FRONTLIGHT
       if (CrossPointSettings::isUnavailableReaderAction(action)) return false;
       // Its Rotate and Bluetooth tiles hand the action back to run here.
-      startActivityForResult(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput, /*readerActions=*/true),
+      startActivityForResult(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput, /*readerActions=*/true,
+                                                                       panelAnchorForSwipe(dispatchingSwipe)),
                              [this](const ActivityResult& result) {
                                if (const auto* picked = std::get_if<ReaderActionResult>(&result.data)) {
                                  executeReaderAction(static_cast<CrossPointSettings::READER_ACTION>(picked->action));
