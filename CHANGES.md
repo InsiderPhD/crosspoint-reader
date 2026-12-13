@@ -4,6 +4,71 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ---
 
+## 2.0.2-rc2 — Larger UI and the EEGO A4 (2026-12-13, pre-release)
+
+### Larger UI text on every board
+
+Every UI font is bound one size up under the same font IDs (8/10/12 pt become 10/12/14 pt; `-DCROSSPOINT_UI_FONT_LARGE=1` in `[base]`, `main.cpp` `setupDisplayAndFonts`), and the list, subtitle and menu row heights scale by the same 6/5 (`uiFontScaled` in `BaseTheme.h`). Ubuntu 14 pt regular and bold are new built-in fonts. Setting the flag to 0 restores the old sizes.
+
+### Settings, Statistics and Clippings open on a list of sections
+
+- **Settings** is a hub instead of a tab ribbon: Display, Sleep, Reader, Controls, Library, Network & Sync, Statistics, Date & Time, System and Dev (Dev Mode only), each with an icon and a one-line description. Open a section for its rows; Back returns to the list. The web settings page keeps its five categories (`SettingInfo::category`); only the device splits them further.
+- **Statistics** works the same way: Overview, Profile, Books, Week, Month, Rhythm, Sessions, Year and Library. Month has a day cursor (Left/Right a day, Up/Down a week, Confirm lists that day's books); Year shows one year's months as bars with a month cursor, and Confirm opens that month's calendar. On touch boards the month or year sits between ‹ › arrows.
+- **Clippings** lists Books and Vocabulary as sections.
+
+### Feature Guide replaces What's New
+
+Settings → System → **Feature Guide** is a short tour of what this fork adds and how to use it: BookFusion, Hardcover, Reader Controls, picture zoom, statistics, sleep themes and the Bluetooth page turner. It shows once on the first Home visit after this update (`RELEASE_NOTES_REVISION` 4 → 5; the `kpReleaseNotesSeen` state key is kept). Touch builds get their own wording for the controls and picture pages.
+
+### Control Center (boards with a light)
+
+The Light Panel is now the Control Center: brightness and warmth plus quick tiles for dark mode, full refresh, rotate, touch page turns, Font & Layout and Bluetooth (Bluetooth in the EPUB reader only; Font & Layout not over an XTC book). In a book it opens with a swipe down from the top edge; on Home, the file browser, the library and Settings a tap on the status bar opens it. Opened by a swipe from another edge it hangs from that edge, as a narrow sheet with vertical sliders on the left or right.
+
+### Reader swipes and four new reader actions (touch boards)
+
+Reader Controls can bind eight swipes: left, right, up, down, and a swipe starting at each screen edge (`readerSwipeLeft` … `readerEdgeSwipeBottom`). An unbound swipe keeps its usual meaning, and a binding to something the board lacks never swallows the swipe. Only the top-edge swipe is bound by default, to the Control Center. New actions for any button, tap zone or swipe: Bookmark list, Clipping list, Go to %, and Font & Layout (EPUB only).
+
+### Picture viewer on touch boards
+
+Drag to pan, pinch or double-tap to zoom, + / − buttons bottom right, an arrow pad bottom left (pans a third of a screen when zoomed, steps between pictures at fit size) and ✕ top left. While you are zooming or panning each view is one B/W decode and a fast refresh; the grayscale pass follows after 1.2 s of quiet. The JPEG and PNG decoders stop once they are below the screen and the PNG one skips off-screen columns, so a zoomed view decodes less of the file.
+
+### New defaults (fresh installs only)
+
+An existing `settings.json` keeps its values. Embedded Style is off. The reader status bar hides Chapter Title and Chapter Page Count. The reader menu hides Footnotes, Button Hints, Frontlight Brightness, Frontlight Warmth, Show Page QR, Nearby Position Sync, Book Settings and Go to Page (Show All brings them back). A short Power press in a book syncs the position instead of turning the page (the Picco still opens the menu). On touch boards Hold Action is Look Up & Highlight and a home pad tap adds a bookmark.
+
+### Home themes
+
+Lyra Carousel shows Library as the last cover in the carousel instead of a menu icon. The Dashboard theme drops the button hints strip on Home and gives the space to the page.
+
+### Downloads write to the card in larger blocks
+
+`HttpDownloader` batches the 2 KB transport chunks into multi-sector SD writes. Boards with PSRAM use one heap block for the transfer. The C3 has no heap to spare, so it takes up to 16 KB from the framebuffer arena the TLS session already runs in (`TlsFramebufferBorrow::acquireScratch`), after the handshake, and hands it back if the session asks; with no buffer the chunks go straight through as before. Each transfer logs a `Transfer:` line with the body rate and the card's share of the time. No speed figure is claimed here: compare those lines with `CROSSPOINT_DOWNLOAD_ARENA_WRITE_BUFFER=0`.
+
+### Touch and Wi-Fi fixes
+
+- The KOReader Apply / Upload choice and the BookFusion sync direction rows hit-test their rows on Full Touch boards instead of a tap anywhere running the highlighted one.
+- With Yolo Selection on, the cursor moves to a row once a finger has rested on it for 100 ms (`MappedInputManager::wasPressFeedbackPoint`), and only a stationary tap activates: a tap that rolled is treated as a first tap.
+- A Wi-Fi scan refused straight after a failed connect is retried a bounded number of times before an empty list is shown.
+- The Wi-Fi Transmit Power choice is capped by the board profile's limit.
+
+### New board: EEGO Reader A4 (experimental)
+
+`[env:eego_a4]` builds a separate image, `eego_a4_firmware.bin`, for the EEGO Reader A4: ESP32-S3 N16R8, UC8279C 768×552 panel, GSLX680 touch, PCF8563 RTC, SD on its own SPI bus, and an optional LM3630A frontlight probed at runtime so one image serves both variants. It runs the Full Touch UI (only Up, Down and Power are buttons). Board-specific work in this firmware: chrome stays clear of the panel's rounded corners and the bezel-hidden bottom rows (`HalDisplay::getCornerClearanceTop/Bottom`, `getBottomBezelInset`); button hints are placed for its keys; the active-high Power key wakes it from deep sleep (`HalPowerManager`); the touch controller is put to sleep with the device; Wi-Fi is capped at the stock 15 dBm. The SDK doc (`freeink-sdk/docs/eego-a4-support.md`) lists the pin map and says hardware validation is incomplete. OTA picks `eego_a4_firmware.bin` from this release on.
+
+### SDK
+
+`freeink-sdk` moves to Free-Ink main as of 2026-12-13 (62 commits: UC8179 / UC8279 refresh and gray-level work, windowed partial refresh, the EEGO A4 profile). On top of it, the LM3630A brightness slider runs geometrically from 5 mA full scale at 1% to the unchanged 17 mA at 100%, so the dim end is usable in a dark room, and `InputManager::wasStationaryTouchTap()` tells a deliberate tap from a finger roll.
+
+### Also in this build, new since 2.0.2-rc1
+
+- **BookFusion home theme** (UI Theme → BookFusion) in the style of the app's Bookshelf.
+- **Text Anti-Aliasing** is one choice: None / Default / 16-Level (16-Level where the panel draws it).
+- **Reading Guide Lines** (Settings → Reader): dotted rules under each line or in columns.
+- **Cover sidecars**: `Title.jpg` beside a book wins over the book's own cover, the web Files page can set one, and a packaged `META-INF/thumbnail.jpg` is used for thumbnails.
+- **Edit book metadata** from the web Files page (title, authors, series, tags, publisher, language, description).
+- **PDF books**: a `.pdf` opened from the file browser is converted once into a reflowable EPUB beside it (text only, `docs/pdf.md`). Table of contents entries jump to their headings and page numbers set close to the text are dropped.
+- **Vocabulary list**: Save to Vocabulary (Manual / Automatic) in the reader settings, listed in Clippings → Vocabulary, stored in `/.crosspoint/vocab.tsv`.
+
 ## 2.0.2-rc1 — Date Format and sleep theme fixes (2026-12-01, pre-release)
 
 ### Rate a finished book on Hardcover
