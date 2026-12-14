@@ -164,6 +164,7 @@ const Token& Lexer::peek(int ahead) {
 void Lexer::scan(Token& t) {
   t.text.clear();
   int c;
+  uint32_t skipped = 0;
   for (;;) {
     c = getc();
     if (c < 0) {
@@ -171,9 +172,14 @@ void Lexer::scan(Token& t) {
       t.offset = pos;
       return;
     }
+    if (skipped++ >= maxSkip) {
+      t.type = TokType::Error;
+      t.offset = pos;
+      return;
+    }
     if (isWhite(c)) continue;
     if (c == '%') {
-      while ((c = peekc()) >= 0 && c != '\n' && c != '\r') getc();
+      while ((c = peekc()) >= 0 && c != '\n' && c != '\r' && skipped++ < maxSkip) getc();
       continue;
     }
     break;
@@ -355,41 +361,134 @@ void Lexer::scanNumberOrKeyword(Token& t, int first) {
 
 // ---------------------------------------------------------------- Parser
 
-bool parseObject(Lexer& lex, Obj& out, int depth) {
+bool parseObject(Lexer& lex, Obj& out, int depth, const ParseFilter* filter) {
   Token t;
   if (!lex.next(t)) return false;
-  return parseObjectFrom(lex, t, out, depth);
+  return parseObjectFrom(lex, t, out, depth, filter);
 }
 
 namespace {
+bool isOpen(TokType t) { return t == TokType::ArrayOpen || t == TokType::DictOpen; }
+bool isClose(TokType t) { return t == TokType::ArrayClose || t == TokType::DictClose; }
+
+// Dictionary keys whose values nothing here reads and that run to thousands of items: the private
+// data applications leave on a page (Illustrator and InDesign write whole documents into it).
+bool isUnreadKey(const std::string& key) { return key == "PieceInfo"; }
+
+Obj makeTextWithin(Lexer& lex, ObjType type, const std::string& text) {
+  const uint32_t spill = text.size() > INLINE_TEXT_BYTES ? static_cast<uint32_t>(text.size()) : 0;
+  return lex.charge(PAYLOAD_BYTES + spill) ? Obj::makeText(type, text) : Obj();
+}
+
+// Whether the integer token just read starts a reference (`12 0 R`); consumes the rest of it.
+bool takeRefTail(Lexer& lex, const Token& first, uint16_t& gen) {
+  if (!lex.allowRefs || first.ival < 0) return false;
+  const Token& t1 = lex.peek(0);
+  if (t1.type != TokType::Int || t1.ival < 0 || t1.ival > 65535) return false;
+  gen = static_cast<uint16_t>(t1.ival);
+  const Token& t2 = lex.peek(1);
+  if (t2.type != TokType::Keyword || t2.text != "R") return false;
+  lex.drop();
+  lex.drop();
+  return true;
+}
+
+// Consumes the object that starts with `tok` without building it. Brackets are only counted, so
+// this needs no stack per level and no heap beyond the token.
+bool skipObject(Lexer& lex, Token& tok) {
+  if (tok.type == TokType::End || tok.type == TokType::Error || isClose(tok.type)) return false;
+  if (tok.type == TokType::Int) {
+    uint16_t gen;
+    takeRefTail(lex, tok, gen);
+    return true;
+  }
+  if (!isOpen(tok.type)) return true;
+  for (uint32_t open = 1; open > 0;) {
+    if (!lex.next(tok)) return false;
+    if (isOpen(tok.type)) {
+      open++;
+    } else if (isClose(tok.type)) {
+      open--;
+    }
+  }
+  return true;
+}
+
+// The lexer is just past `[`: passes the elements to `sink` one at a time, each built on its own
+// and dropped, so the array costs no more heap than its largest element.
+bool streamArray(Lexer& lex, ArraySink& sink, int depth) {
+  const uint32_t outerBudget = lex.budget;
+  Token tok;
+  bool nested = false;
+  bool ok = false;
+  for (;;) {
+    if (!lex.next(tok)) break;
+    if (isClose(tok.type)) {
+      if (!nested) {
+        ok = true;
+        break;
+      }
+      nested = false;
+      sink.endNested();
+      continue;
+    }
+    if (tok.type == TokType::ArrayOpen && !nested) {
+      nested = true;
+      continue;
+    }
+    Obj item;
+    lex.budget = MAX_OBJECT_BYTES;
+    if (!parseObjectFrom(lex, tok, item, depth + 2)) {
+      if (tok.type == TokType::Keyword) continue;
+      break;
+    }
+    sink.item(item, nested);
+  }
+  lex.budget = outerBudget;
+  return ok;
+}
+
 // One container level: a single Token and the item being parsed, so nested arrays/dicts cost
 // little stack per level.
-bool parseContainer(Lexer& lex, bool isArray, Obj& out, int depth) {
-  out = Obj::makeContainer(isArray ? ObjType::Array : ObjType::Dict);
-  const TokType close = isArray ? TokType::ArrayClose : TokType::DictClose;
-  const TokType wrongClose = isArray ? TokType::DictClose : TokType::ArrayClose;
+bool parseContainer(Lexer& lex, bool isArray, Obj& out, int depth, const ParseFilter* filter) {
+  out = lex.charge(PAYLOAD_BYTES) ? Obj::makeContainer(isArray ? ObjType::Array : ObjType::Dict) : Obj();
+  if (isArray && filter && !filter->key && filter->sink) return streamArray(lex, *filter->sink, depth);
   Token tok;
   for (;;) {
     if (!lex.next(tok)) return false;
-    if (tok.type == close || tok.type == wrongClose) return true;  // a mismatched close: recover
+    if (isClose(tok.type)) return true;  // also a mismatched close: recover
     Obj item;
     if (isArray) {
       if (!parseObjectFrom(lex, tok, item, depth + 1)) {
         if (tok.type == TokType::Keyword) continue;
         return false;
       }
-      if (out.payload && out.payload->items.size() < MAX_CONTAINER_ITEMS) out.payload->items.push_back(std::move(item));
+      if (out.payload && out.payload->items.size() < MAX_CONTAINER_ITEMS && lex.charge(ITEM_BYTES)) {
+        out.payload->items.push_back(std::move(item));
+      }
       continue;
     }
     if (tok.type != TokType::Name) continue;  // junk where a key belongs
-    Obj key = Obj::makeText(ObjType::Name, tok.text);
+    const bool filtered = filter && filter->key && tok.text == filter->key;
+    if (isUnreadKey(tok.text) || (filter && filter->onlyKey && !filtered)) {
+      if (!lex.next(tok)) return false;
+      if (tok.type == TokType::DictClose) return true;
+      if (!skipObject(lex, tok)) return false;
+      continue;
+    }
+    Obj key = makeTextWithin(lex, ObjType::Name, tok.text);
     if (!lex.next(tok)) return false;
     if (tok.type == TokType::DictClose) return true;
-    if (!parseObjectFrom(lex, tok, item, depth + 1)) {
+    if (filtered && filter->sink && tok.type == TokType::ArrayOpen) {
+      // Streamed: the key stays, with an empty array, so the caller can tell it was there.
+      if (!streamArray(lex, *filter->sink, depth)) return false;
+      item = lex.charge(PAYLOAD_BYTES) ? Obj::makeContainer(ObjType::Array) : Obj();
+    } else if (!parseObjectFrom(lex, tok, item, depth + 1)) {
       if (tok.type == TokType::Keyword) continue;
       return false;
     }
-    if (out.payload && out.payload->items.size() + 2 <= MAX_CONTAINER_ITEMS * 2) {
+    if (out.payload && !key.isNull() && out.payload->items.size() + 2 <= MAX_CONTAINER_ITEMS &&
+        lex.charge(2 * ITEM_BYTES)) {
       out.payload->items.push_back(std::move(key));
       out.payload->items.push_back(std::move(item));
     }
@@ -397,38 +496,28 @@ bool parseContainer(Lexer& lex, bool isArray, Obj& out, int depth) {
 }
 }  // namespace
 
-bool parseObjectFrom(Lexer& lex, Token& t, Obj& out, int depth) {
+bool parseObjectFrom(Lexer& lex, Token& t, Obj& out, int depth, const ParseFilter* filter) {
   out = Obj();
+  if (depth == 0) lex.budget = MAX_OBJECT_BYTES;
   switch (t.type) {
     case TokType::End:
     case TokType::Error:
     case TokType::ArrayClose:
     case TokType::DictClose:
       return false;
-    case TokType::Int:
-      if (lex.allowRefs && t.ival >= 0) {
-        const Token& t1 = lex.peek(0);
-        if (t1.type == TokType::Int && t1.ival >= 0 && t1.ival <= 65535) {
-          const auto gen = static_cast<uint16_t>(t1.ival);
-          const Token& t2 = lex.peek(1);
-          if (t2.type == TokType::Keyword && t2.text == "R") {
-            lex.drop();
-            lex.drop();
-            out = Obj::makeRef(t.ival, gen);
-            return true;
-          }
-        }
-      }
-      out = Obj::makeInt(t.ival);
+    case TokType::Int: {
+      uint16_t gen = 0;
+      out = takeRefTail(lex, t, gen) ? Obj::makeRef(t.ival, gen) : Obj::makeInt(t.ival);
       return true;
+    }
     case TokType::Real:
       out = Obj::makeReal(t.rval);
       return true;
     case TokType::Name:
-      out = Obj::makeText(ObjType::Name, t.text);
+      out = makeTextWithin(lex, ObjType::Name, t.text);
       return true;
     case TokType::String:
-      out = Obj::makeText(ObjType::String, t.text);
+      out = makeTextWithin(lex, ObjType::String, t.text);
       return true;
     case TokType::Keyword:
       if (t.text == "true" || t.text == "false") {
@@ -440,7 +529,7 @@ bool parseObjectFrom(Lexer& lex, Token& t, Obj& out, int depth) {
     case TokType::ArrayOpen:
     case TokType::DictOpen:
       if (depth >= MAX_NESTING) return false;
-      return parseContainer(lex, t.type == TokType::ArrayOpen, out, depth);
+      return parseContainer(lex, t.type == TokType::ArrayOpen, out, depth, filter);
   }
   return false;
 }

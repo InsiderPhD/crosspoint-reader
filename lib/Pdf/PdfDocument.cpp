@@ -13,9 +13,38 @@ constexpr uint32_t MAX_OBJECTS = 4000000;  // xref.bin would be 32 MB: refuse an
 constexpr int MAX_XREF_SECTIONS = 64;
 constexpr uint32_t MAX_PAGES = 50000;
 constexpr int MAX_LOAD_DEPTH = 8;  // /Length -> object stream -> /Length …
+// Whitespace allowed in front of a token of an object in the file: real files have a few bytes.
+constexpr uint32_t MAX_OBJECT_GAP = 4096;
 constexpr const char* XREF_FILE = "xref.bin";
 constexpr const char* PAGES_FILE = "pages.bin";
 constexpr const char* RECON_FILE = "recon.bin";
+
+// One window onto a long array of references or integers, read without building the array: a
+// flat page tree lists every page of the book in one /Kids array, and the xref stream of a file
+// saved many times lists a subsection per changed object in /Index. Built, either is 12 B an item.
+struct ArrayWindow final : ArraySink {
+  static constexpr uint32_t SIZE = 256;
+  explicit ArrayWindow(bool refs) : refs(refs) {}
+  const bool refs;     // collect references (their object numbers); otherwise numbers
+  uint32_t owner = 0;  // the object this was read from
+  uint32_t first = 0;  // index of values[0] among the array's items of that kind
+  uint32_t count = 0;  // entries of values in use
+  uint32_t total = 0;  // items of that kind the array has
+  uint32_t values[SIZE];
+
+  void begin(uint32_t from, uint32_t firstIndex) {
+    owner = from;
+    first = firstIndex;
+    count = total = 0;
+  }
+  bool holds(uint32_t index) const { return index >= first && index - first < count; }
+
+  void item(const Obj& value, bool nested) override {
+    if (nested || (refs ? !value.isRef() : !value.isNumber())) return;
+    if (total >= first && count < SIZE) values[count++] = static_cast<uint32_t>(refs ? value.i : value.integer(0));
+    total++;
+  }
+};
 
 void put32(uint8_t* p, uint32_t v) {
   for (int k = 0; k < 4; k++) p[k] = static_cast<uint8_t>(v >> (8 * k));
@@ -258,7 +287,12 @@ bool Document::applyClassicSection(uint32_t offset, XrefWriter* writer, Obj* tra
 bool Document::applyXrefStream(uint32_t offset, XrefWriter* writer, Obj* trailerOut) {
   Obj dict;
   StreamRef where;
-  if (!loadAt(offset, 0xFFFFFFFF, dict, &where) || !dict.isDict() || !where.valid) return false;
+  // /Index (first, count, first, count ...) is read through a window (1 KB, too large for the stack).
+  auto index = makeUniqueNoThrow<ArrayWindow>(false);
+  if (!index) return false;
+  const ParseFilter indexOf{"Index", index.get(), false};
+  index->begin(0, 0);
+  if (!loadAt(offset, 0xFFFFFFFF, dict, &where, &indexOf) || !dict.isDict() || !where.valid) return false;
   if (!dict.isDict() || (dict.get("Type") && !dict.get("Type")->isName("XRef"))) return false;
   if (writer) {
     const Obj* wArr = dict.get("W");
@@ -270,12 +304,23 @@ bool Document::applyXrefStream(uint32_t offset, XrefWriter* writer, Obj* trailer
     }
     auto s = openStream(dict, where);
     if (!s) return false;
-    const Obj* index = dict.get("Index");
+    const Obj* indexObj = dict.get("Index");
+    const bool indexed = indexObj && indexObj->isArray();
     const int32_t size = dict.get("Size") ? dict.get("Size")->integer(0) : 0;
-    const size_t ranges = index && index->isArray() ? index->size() / 2 : 1;
-    for (size_t rg = 0; rg < ranges; rg++) {
-      const int32_t first = index && index->isArray() ? index->at(rg * 2).integer(0) : 0;
-      const int32_t count = index && index->isArray() ? index->at(rg * 2 + 1).integer(0) : size;
+    const uint32_t ranges = indexed ? index->total / 2 : 1;
+    // Number `k` of /Index; past the window the dictionary is read again from there (the stream
+    // being decoded has its own reader).
+    auto indexAt = [&](uint32_t k) -> int32_t {
+      if (!index->holds(k)) {
+        Obj again;
+        index->begin(0, k & ~1u);
+        loadAt(offset, 0xFFFFFFFF, again, nullptr, &indexOf);
+      }
+      return index->holds(k) ? static_cast<int32_t>(index->values[k - index->first]) : 0;
+    };
+    for (uint32_t rg = 0; rg < ranges; rg++) {
+      const int32_t first = indexed ? indexAt(rg * 2) : 0;
+      const int32_t count = indexed ? indexAt(rg * 2 + 1) : size;
       for (int32_t k = 0; k < count; k++) {
         uint64_t f[3];
         for (int j = 0; j < 3; j++) {
@@ -429,7 +474,7 @@ bool Document::lookup(uint32_t num, XrefEntry& e) {
 
 // ---------------------------------------------------------------- objects
 
-bool Document::load(uint32_t num, Obj& out, StreamRef* stream) {
+bool Document::load(uint32_t num, Obj& out, StreamRef* stream, const ParseFilter* filter) {
   out = Obj();
   if (stream) *stream = StreamRef();
   XrefEntry e;
@@ -438,9 +483,9 @@ bool Document::load(uint32_t num, Obj& out, StreamRef* stream) {
   loadDepth++;
   bool ok;
   if (e.type == 1) {
-    ok = loadAt(e.offsetOrStream, num, out, stream);
+    ok = loadAt(e.offsetOrStream, num, out, stream, filter);
   } else {
-    ok = e.offsetOrStream != num && loadCompressed(e.offsetOrStream, e.genOrIndex, num, out);
+    ok = e.offsetOrStream != num && loadCompressed(e.offsetOrStream, e.genOrIndex, num, out, filter);
   }
   loadDepth--;
   return ok;
@@ -452,15 +497,16 @@ const Obj& Document::deref(const Obj& o, Obj& holder) {
   return holder;
 }
 
-bool Document::loadAt(uint32_t offset, uint32_t num, Obj& out, StreamRef* stream) {
+bool Document::loadAt(uint32_t offset, uint32_t num, Obj& out, StreamRef* stream, const ParseFilter* filter) {
   // On the recursive path (load -> /Length -> load …): keep this frame small.
   SmallFileReader r(pdfFile, offset, pdfFile.size());
   Lexer lex(r, offset);
+  lex.maxSkip = MAX_OBJECT_GAP;
   Token a, b, c;
   if (!lex.next(a) || !lex.next(b) || !lex.next(c)) return false;
   if (a.type != TokType::Int || b.type != TokType::Int || !isKeyword(c, "obj")) return false;
   if (num != 0xFFFFFFFF && static_cast<uint32_t>(a.ival) != num) return false;
-  if (!parseObject(lex, out)) return false;
+  if (!parseObject(lex, out, 0, filter)) return false;
   if (!out.isDict()) return true;
   const Token& next = lex.peek(0);
   if (!isKeyword(next, "stream")) return true;
@@ -592,7 +638,7 @@ bool Document::ensureObjectStream(uint32_t streamNum) {
   return true;
 }
 
-bool Document::loadCompressed(uint32_t streamNum, uint32_t index, uint32_t num, Obj& out) {
+bool Document::loadCompressed(uint32_t streamNum, uint32_t index, uint32_t num, Obj& out, const ParseFilter* filter) {
   if (!ensureObjectStream(streamNum) || index >= objStmCount) return false;
   uint32_t offset = 0;
   bool found = false;
@@ -616,7 +662,7 @@ bool Document::loadCompressed(uint32_t streamNum, uint32_t index, uint32_t num, 
   if (!found) return false;
   SmallFileReader r(*objStm, 8 + objStmFirst + offset, objStm->size());
   Lexer lex(r, 8 + objStmFirst + offset);
-  return parseObject(lex, out);
+  return parseObject(lex, out, 0, filter);
 }
 
 // ---------------------------------------------------------------- streams
@@ -718,32 +764,48 @@ Status Document::collectPages() {
   if (!out) return Status::Io;
 
   struct Frame {
-    std::vector<uint32_t> kids;
-    size_t next = 0;
-    uint32_t resources = 0;
+    uint32_t node;
+    uint32_t next;   // index of the next kid to visit
+    uint32_t total;  // kids the node has
+    uint32_t resources;
   };
   std::vector<Frame> stack;
   stack.reserve(8);
   uint32_t count = 0;
   uint32_t visited = 0;
+  // Two windows (2 KB, too large for the stack): `win` holds kids of the node on top of the stack,
+  // `probe` reads the node being visited, which is a page far more often than another /Pages node.
+  auto win = makeUniqueNoThrow<ArrayWindow>(true);
+  auto probe = makeUniqueNoThrow<ArrayWindow>(true);
+  if (!win || !probe) return Status::OutOfMemory;
 
-  // Visits one node: a page is written out, a /Pages node pushes a frame of its kids.
+  // Loads `num` with its kids from index `first` on into `w`.
+  auto readNode = [&](uint32_t num, uint32_t first, ArrayWindow& w, Obj& node) -> bool {
+    w.begin(num, first);
+    const ParseFilter kidsOf{"Kids", &w, false};
+    if (!load(num, node, nullptr, &kidsOf) || !node.isDict()) return false;
+    const Obj* kids = node.get("Kids");
+    if (kids && kids->isRef()) {
+      // The array as an object of its own.
+      Obj holder;
+      const ParseFilter whole{nullptr, &w, false};
+      load(static_cast<uint32_t>(kids->i), holder, nullptr, &whole);
+    }
+    return true;
+  };
+
+  // Visits one node: a page is written out, a /Pages node pushes a frame for its kids.
   auto visit = [&](uint32_t num, uint32_t inheritedRes) -> bool {
     if (++visited > MAX_PAGES * 2) return false;
     Obj node;
-    if (!load(num, node) || !node.isDict()) return true;  // a missing page: skip it
+    if (!readNode(num, 0, *probe, node)) return true;  // a missing page: skip it
     const uint32_t res = node.get("Resources") ? num : inheritedRes;
-    const Obj* kids = node.get("Kids");
+    const Obj* kids = node.get("Kids");  // streamed into the probe: an empty array, or a reference
     const Obj* type = node.get("Type");
-    if (kids && kids->isArray() && !(type && type->isName("Page"))) {
+    if (kids && (kids->isArray() || kids->isRef()) && !(type && type->isName("Page"))) {
       if (stack.size() >= 32) return true;
-      Frame f;
-      f.resources = res;
-      f.kids.reserve(kids->size());
-      for (size_t k = 0; k < kids->size(); k++) {
-        if (kids->at(k).isRef()) f.kids.push_back(static_cast<uint32_t>(kids->at(k).i));
-      }
-      stack.push_back(std::move(f));
+      stack.push_back({num, 0, probe->total, res});
+      win.swap(probe);
       return true;
     }
     if (count >= MAX_PAGES) return true;
@@ -758,12 +820,21 @@ Status Document::collectPages() {
   if (!visit(static_cast<uint32_t>(pagesRef->i), 0)) return Status::Io;
   while (!stack.empty()) {
     Frame& top = stack.back();
-    if (top.next >= top.kids.size()) {
+    if (top.next >= top.total) {
       stack.pop_back();
       continue;
     }
-    const uint32_t kid = top.kids[top.next++];
+    if (win->owner != top.node || !win->holds(top.next)) {
+      // Back from a child node, or past the end of the window: read this node's kids again.
+      Obj node;
+      if (!readNode(top.node, top.next, *win, node) || win->count == 0) {
+        stack.pop_back();
+        continue;
+      }
+    }
+    const uint32_t kid = win->values[top.next - win->first];
     const uint32_t res = top.resources;
+    top.next++;
     if (!visit(kid, res)) return Status::Io;
   }
   if (!out->close()) return Status::Io;

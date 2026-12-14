@@ -62,8 +62,27 @@ class TextExtractor {
   bool prepareScope(const Obj& resources, Scope& scope);
   Font* fontFor(const Obj& ref, Scope& scope);
   void run(ByteReader& content, Scope& scope, const Matrix& baseCtm);
-  void showText(const std::string& bytes, Font* font, std::string& runText, float& runStart, bool& started);
-  void emitRun(const std::string& text, float along0, float along1, float across, float size, uint8_t style);
+  // What one show operator (Tj / TJ) has drawn so far.
+  struct RunInk {
+    float along = 0;      // where the first visible character starts along the baseline
+    bool seen = false;    // a visible character was drawn
+    bool filler = false;  // a space set underneath the last visible glyph is being held back
+    float endE = 0;       // text-matrix position where the last visible glyph ends
+    float endF = 0;
+    bool ligature = false;  // that glyph stands for more than one letter ("fi", "Th")
+  };
+  // A run's extent along the baseline, in device units.
+  struct RunSpan {
+    float start;          // where the pen starts
+    float inkStart;       // where the first visible character starts
+    float inkEnd;         // where the last visible glyph ends (the pen's end without trailing spacing)
+    float end;            // where the pen ends
+    bool endsInLigature;  // the last visible glyph stands for more than one letter
+  };
+
+  void showText(const std::string& bytes, Font* font, std::string& runText, float& runStart, bool& started,
+                RunInk& ink);
+  void emitRun(const std::string& text, const RunSpan& span, float across, float size, uint8_t style);
   void finishLine();
 
   Document& doc;
@@ -82,6 +101,8 @@ class TextExtractor {
   TextLine line;
   bool lineOpen = false;
   uint8_t lineStyle = 0;
+  float lineInkEnd = 0;             // where the line's last visible glyph ends (line.x1 is where the pen ended)
+  bool lineEndsInLigature = false;  // and whether that glyph is a ligature
   size_t pageBytes = 0;
 };
 

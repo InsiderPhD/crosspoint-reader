@@ -152,14 +152,87 @@ long pageNumberValue(const std::string& core) {
   return v;
 }
 
-// Running-header key: lowercased text without digits.
+// A header's page number may be roman in the front matter ("xii PREFACE"). Lowercase only: an
+// upper-case "I" at the start of a line is a word.
+bool isRomanLower(const char c) { return c != '\0' && strchr("ivxlcdm", c) != nullptr; }
+
+// The number at one end of a header line, as the half-open range [from, to) of `plain`: a word
+// of its own, all digits or all lowercase roman numerals, with other text beside it. Returns
+// false when that end has none.
+bool folioToken(const std::string& plain, const bool atEnd, size_t& from, size_t& to) {
+  size_t b = 0, e = plain.size();
+  while (b < e && plain[b] == ' ') b++;
+  while (e > b && plain[e - 1] == ' ') e--;
+  if (atEnd) {
+    from = to = e;
+    while (from > b && plain[from - 1] != ' ') from--;
+    if (from == b) return false;  // the line's only word
+  } else {
+    from = to = b;
+    while (to < e && plain[to] != ' ') to++;
+    if (to == e) return false;
+  }
+  if (to - from > 7) return false;
+  bool digits = true, roman = true;
+  for (size_t i = from; i < to; i++) {
+    if (plain[i] < '0' || plain[i] > '9') digits = false;
+    if (!isRomanLower(plain[i])) roman = false;
+  }
+  return digits || roman;
+}
+
+// Running-header key: lowercased text without digits, spaces, or the page number a header
+// carries at either end ("x PREFACE" and "PREFACE xi" both give "preface"). Empty for a line
+// without letters.
 std::string headerKey(const std::string& plain) {
+  size_t skip[2][2] = {{0, 0}, {0, 0}};
+  for (int f = 0; f < 2; f++) {
+    size_t from, to;
+    if (folioToken(plain, f == 1, from, to)) {
+      skip[f][0] = from;
+      skip[f][1] = to;
+    }
+  }
   std::string k;
-  for (const char c : plain) {
+  size_t letters = 0;
+  for (size_t i = 0; i < plain.size(); i++) {
+    const char c = plain[i];
     if ((c >= '0' && c <= '9') || c == ' ') continue;
+    if ((i >= skip[0][0] && i < skip[0][1]) || (i >= skip[1][0] && i < skip[1][1])) continue;
+    // ASCII letters, and the lead byte of anything beyond Latin-1 punctuation (U+0080-00BF) and
+    // the dashes, quotes and symbols of U+2000-2FFF.
+    const auto u = static_cast<uint8_t>(c);
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (u >= 0xC3 && u != 0xE2)) letters++;
     k.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c));
   }
-  return k;
+  // What is left of "(2004): 1622-24." is punctuation, which every such line shares.
+  return letters >= 2 ? k : std::string();
+}
+
+// The page number a running header carries next to its text: "6 WRITING SCIENCE" gives 6 as
+// folio[0], "Writing in Science 7" gives 7 as folio[1], "PREFACE xi" gives 11; -1 where that
+// end is not a number of its own. A line that is only a number gives none (see pageNumberCore
+// for those).
+void headerFolios(const std::string& plain, long folio[2]) {
+  for (int f = 0; f < 2; f++) {
+    folio[f] = -1;
+    size_t from, to;
+    if (!folioToken(plain, f == 1, from, to)) continue;
+    long v = 0;
+    if (isRomanLower(plain[from])) {
+      long prev = 0;
+      for (size_t i = to; i > from; i--) {
+        static constexpr char LETTERS[] = "ivxlcdm";
+        static constexpr int VALUES[] = {1, 5, 10, 50, 100, 500, 1000};
+        const long d = VALUES[strchr(LETTERS, plain[i - 1]) - LETTERS];
+        v += d < prev ? -d : d;
+        prev = std::max(prev, d);
+      }
+    } else {
+      for (size_t i = from; i < to; i++) v = v * 10 + (plain[i] - '0');
+    }
+    folio[f] = v;
+  }
 }
 
 // One outline entry with a known page, placed during the reflow: the block it lands on gets
@@ -353,38 +426,155 @@ class OutlineReader {
   bool lookupNamed(const std::string& key, bool isName, Obj& found) {
     if (!catalog) return false;
     if (isName) {
+      // The PDF 1.1 form: one dictionary of every destination in the book. Only this key's value
+      // is built; the rest is skipped as it is read.
       Obj dh;
-      const Obj* d = catalog->get("Dests");
-      const Obj& dests = d ? doc.deref(*d, dh) : Obj::null();
-      if (const Obj* v = dests.get(key.c_str())) return copyResolved(*v, found);
+      const Obj* dests = catalog->get("Dests");
+      if (dests && dests->isRef()) {
+        const ParseFilter onlyThis{key.c_str(), nullptr, true};
+        dests = doc.load(static_cast<uint32_t>(dests->i), dh, nullptr, &onlyThis) ? &dh : nullptr;
+      }
+      if (const Obj* v = dests ? dests->get(key.c_str()) : nullptr) return copyResolved(*v, found);
     }
-    Obj nh, th;
+    Obj nh;
     const Obj* n = catalog->get("Names");
     const Obj& names = n ? doc.deref(*n, nh) : Obj::null();
     const Obj* t = names.get("Dests");
     if (!t) return false;
-    return nameTreeFind(doc.deref(*t, th), key, found, 0);
+    // Outline entries follow each other through the book and so, mostly, do their names: the
+    // leaf that held the last one usually holds this one too, which saves the walk down.
+    if (lastLeaf && nameTreeProbe(Obj::makeRef(static_cast<int32_t>(lastLeaf), 0), key, found, 12) == Probe::Found) {
+      return true;
+    }
+    return nameTreeProbe(*t, key, found, 0) == Probe::Found;
   }
 
-  bool nameTreeFind(const Obj& node, const std::string& key, Obj& found, int depth) {
-    if (depth > 12 || !node.isDict()) return false;
-    Obj nh;
-    const Obj* n = node.get("Names");
-    const Obj& names = n ? doc.deref(*n, nh) : Obj::null();
-    for (size_t k = 0; k + 1 < names.size(); k += 2) {
-      if (names.at(k).text() == key) return copyResolved(names.at(k + 1), found);
+  // Picks one key's value out of a name tree's /Names array (key, value, key, value ...) as the
+  // array is read, so a leaf with thousands of destinations is never built. The value is kept as
+  // copyResolved() needs it: a reference, or the first elements of the destination array.
+  class NameFinder final : public ArraySink {
+   public:
+    NameFinder(const std::string& key, Obj& value) : key(key), value(value) {}
+    bool found = false;
+
+    void item(const Obj& v, bool nested) override {
+      if (found) return;
+      if (nested) {
+        if (taking) append(v);
+        return;
+      }
+      if (!atValue) {
+        taking = v.text() == key;
+        atValue = true;
+        return;
+      }
+      atValue = false;
+      if (!taking) return;
+      keep(v);
+      found = true;
     }
+
+    void endNested() override {
+      if (found || !atValue) return;
+      atValue = false;  // the value was an array, now complete
+      found = taking;
+    }
+
+    // The same, for a /Names array that was built as a tree.
+    void feed(const Obj& names) {
+      for (size_t k = 0; k + 1 < names.size() && !found; k += 2) {
+        if (names.at(k).text() != key) continue;
+        keep(names.at(k + 1));
+        found = true;
+      }
+    }
+
+   private:
+    static Obj scalar(const Obj& v) {
+      if (v.isRef()) return Obj::makeRef(v.i, v.gen);
+      if (v.type == ObjType::Int) return Obj::makeInt(v.i);
+      if (v.type == ObjType::Real) return Obj::makeReal(v.r);
+      if (v.isName()) return Obj::makeText(ObjType::Name, v.text());
+      return Obj();
+    }
+    // A destination is [page /XYZ left top zoom] at its longest: 6 elements with /FitR.
+    void append(const Obj& v) {
+      if (!value.isArray()) value = Obj::makeContainer(ObjType::Array);
+      if (value.payload && value.payload->items.size() < 6) value.payload->items.push_back(scalar(v));
+    }
+    void keep(const Obj& v) {
+      const Obj* dest = v.isDict() ? v.get("D") : &v;
+      if (!dest) return;
+      if (!dest->isArray()) {
+        value = scalar(*dest);
+        return;
+      }
+      for (size_t k = 0; k < dest->size(); k++) append(dest->at(k));
+    }
+
+    const std::string& key;
+    Obj& value;
+    bool atValue = false;  // the next element is a value (the one before was a key)
+    bool taking = false;   // ... of the key looked for
+  };
+
+  enum class Probe : uint8_t { Before, After, Missing, Found };
+
+  // Looks `key` up in one node of a name tree: Found, or where the key lies relative to the
+  // node's /Limits (Missing: inside them, or the node has none, and the key is not there).
+  Probe nameTreeProbe(const Obj& nodeIn, const std::string& key, Obj& found, int depth) {
+    if (depth > 12) return Probe::Missing;
+    Obj value;
+    NameFinder finder(key, value);
+    Obj holder;
+    const Obj* node = &nodeIn;
+    if (nodeIn.isRef()) {
+      const ParseFilter namesOf{"Names", &finder, false};
+      if (!doc.load(static_cast<uint32_t>(nodeIn.i), holder, nullptr, &namesOf)) return Probe::Missing;
+      node = &holder;
+    }
+    if (!node->isDict()) return Probe::Missing;
+    if (const Obj* lim = node->get("Limits")) {
+      if (lim->size() == 2 && key < lim->at(0).text()) return Probe::Before;
+      if (lim->size() == 2 && key > lim->at(1).text()) return Probe::After;
+    }
+    if (const Obj* names = node->get("Names")) {
+      if (names->isRef()) {
+        // The array as an object of its own.
+        Obj unused;
+        const ParseFilter whole{nullptr, &finder, false};
+        doc.load(static_cast<uint32_t>(names->i), unused, nullptr, &whole);
+      } else {
+        finder.feed(*names);  // a direct node, built with its parent; empty when streamed
+      }
+    }
+    if (finder.found) {
+      if (nodeIn.isRef()) lastLeaf = static_cast<uint32_t>(nodeIn.i);
+      return copyResolved(value, found) ? Probe::Found : Probe::Missing;
+    }
+
     Obj kh;
-    const Obj* kids = node.get("Kids");
-    const Obj& arr = kids ? doc.deref(*kids, kh) : Obj::null();
-    for (size_t k = 0; k < arr.size(); k++) {
-      Obj kid;
-      const Obj& kd = doc.deref(arr.at(k), kid);
-      const Obj* lim = kd.get("Limits");
-      if (lim && lim->size() == 2 && (key < lim->at(0).text() || key > lim->at(1).text())) continue;
-      if (nameTreeFind(kd, key, found, depth + 1)) return true;
+    const Obj* kidsRef = node->get("Kids");
+    const Obj& kids = kidsRef ? doc.deref(*kidsRef, kh) : Obj::null();
+    // Kids are in key order: halve towards the one whose /Limits hold the key, which takes
+    // log2(n) node loads where trying them in turn takes n/2.
+    size_t lo = 0, hi = kids.size();
+    while (lo < hi) {
+      const size_t mid = lo + (hi - lo) / 2;
+      const Probe p = nameTreeProbe(kids.at(mid), key, found, depth + 1);
+      if (p == Probe::Found) return p;
+      if (p == Probe::Missing) break;
+      if (p == Probe::Before) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
     }
-    return false;
+    // Not where the order says it should be: a tree written out of order still has it somewhere.
+    for (size_t k = 0; k < kids.size(); k++) {
+      if (nameTreeProbe(kids.at(k), key, found, depth + 1) == Probe::Found) return Probe::Found;
+    }
+    return Probe::Missing;
   }
 
   // Destinations are arrays (or dicts with /D); copy what pageOfDest needs: [page top].
@@ -406,6 +596,7 @@ class OutlineReader {
 
   Document& doc;
   const Obj* catalog = nullptr;
+  uint32_t lastLeaf = 0;  // name tree node the last named destination was found in
   std::vector<uint64_t> index;
 };
 
@@ -473,11 +664,22 @@ PageStats statsOf(const std::vector<TextLine>& lines) {
   return st;
 }
 
-// The top-most (edge[0]) and bottom-most (edge[1]) lines when set apart from the rest by more
-// than the usual line spacing; -1 otherwise.
-void edgeLines(const std::vector<TextLine>& lines, const PageStats& st, int edge[2]) {
+// How far from the text, in line spacings, a page's top or bottom line has to stand to be
+// taken for something other than text: FAR_APART on its own account (a bare number is then a
+// page number), NEAR_APART given a second sign (a repeating text, a number that continues the
+// page numbering).
+constexpr float FAR_APART = 1.6f;
+constexpr float NEAR_APART = 1.15f;
+
+// Set smaller than the body text, as running headers and footers are and titles are not.
+bool isSmall(const TextLine& l, const PageStats& st) { return l.size < 0.92f * st.body; }
+
+// The top-most (edge[0]) and bottom-most (edge[1]) lines, -1 on a page with a single line;
+// apart[] is their distance from the next line, in line spacings.
+void edgeLines(const std::vector<TextLine>& lines, const PageStats& st, int edge[2], float apart[2]) {
   edge[0] = edge[1] = -1;
-  if (lines.size() < 2) return;
+  apart[0] = apart[1] = 0;
+  if (lines.size() < 2 || st.spacing <= 0) return;
   size_t top = 0, bottom = 0;
   for (size_t i = 1; i < lines.size(); i++) {
     if (lines[i].y > lines[top].y) top = i;
@@ -488,9 +690,13 @@ void edgeLines(const std::vector<TextLine>& lines, const PageStats& st, int edge
     if (i != top) belowTop = std::max(belowTop, lines[i].y);
     if (i != bottom) aboveBottom = std::min(aboveBottom, lines[i].y);
   }
-  const float apart = 1.6f * st.spacing;
-  if (lines[top].y - belowTop > apart) edge[0] = static_cast<int>(top);
-  if (aboveBottom - lines[bottom].y > apart && bottom != top) edge[1] = static_cast<int>(bottom);
+  const float gap[2] = {lines[top].y - belowTop, aboveBottom - lines[bottom].y};
+  const size_t index[2] = {top, bottom};
+  for (int e = 0; e < 2; e++) {
+    if (e == 1 && bottom == top) break;
+    apart[e] = gap[e] / st.spacing;
+    edge[e] = static_cast<int>(index[e]);
+  }
 }
 
 class Reflow {
@@ -525,24 +731,45 @@ class Reflow {
     pending.push_back(pageNumber);
   }
 
-  // Running headers/footers seen on sampled pages (see convertPdfToEpub).
-  void learnEdges(const std::vector<TextLine>& lines) {
+  // Running headers/footers seen on sampled pages (see convertPdfToEpub). The pages come in
+  // pairs of neighbours, numbered by `pair`: a text counts once for each pair it shows up in,
+  // so that it takes two places in the book, not two facing pages, to make it a header.
+  void learnEdges(const std::vector<TextLine>& lines, const uint8_t pair) {
     if (lines.size() < 3) return;
     const PageStats st = statsOf(lines);
     int edge[2];
-    edgeLines(lines, st, edge);
+    float apart[2];
+    edgeLines(lines, st, edge, apart);
     for (int e = 0; e < 2; e++) {
-      if (edge[e] < 0) continue;
-      const std::string key = headerKey(stripTags(lines[edge[e]].html));
+      if (edge[e] < 0 || apart[e] <= NEAR_APART) continue;
+      const TextLine& l = lines[edge[e]];
+      // Where the headers sit: a small line clear of the text, at the same height on several
+      // of the sampled pages. Not learnt for the bottom of the page: a footnote's last line is
+      // small too and ends where the text does.
+      if (e == 0 && isSmall(l, st)) {
+        HeadSlot* slot = nullptr;
+        for (auto& h : headSlots) {
+          if (!slot && h.count > 0 && std::fabs(h.y - l.y) < HEAD_SLOT_TOLERANCE) slot = &h;
+        }
+        for (auto& h : headSlots) {
+          if (!slot && h.count == 0) {
+            slot = &h;
+            h.y = l.y;
+          }
+        }
+        if (slot && slot->count < UINT8_MAX) slot->count++;
+      }
+      const std::string key = headerKey(stripTags(l.html));
       if (key.empty()) continue;
       bool seen = false;
       for (auto& k : sampled) {
-        if (k.key == key) {
-          k.count++;
+        if (k.key == key && sameSize(k.size, l.size)) {
+          if (k.pair != pair) k.count++;
+          k.pair = pair;
           seen = true;
         }
       }
-      if (!seen && sampled.size() < 16) sampled.push_back({key, 1});
+      if (!seen && sampled.size() < 16) sampled.push_back({key, 1, l.size, pair});
     }
   }
 
@@ -556,22 +783,63 @@ class Reflow {
     // stand apart from the body text.
     std::vector<uint8_t> keep(lines.size(), 1);
     int edge[2];
-    edgeLines(lines, st, edge);
+    float apart[2];
+    edgeLines(lines, st, edge, apart);
+    folioThisPage = false;
     for (int e = 0; e < 2; e++) {
       std::string key;
-      if (edge[e] >= 0) {
-        const TextLine& l = lines[edge[e]];
-        const std::string plain = stripTags(l.html);
+      const TextLine* const l = edge[e] >= 0 ? &lines[edge[e]] : nullptr;
+      if (l && apart[e] > NEAR_APART) {
+        const std::string plain = stripTags(l->html);
         key = headerKey(plain);
+        // The same text, set no larger: a book's title page and a chapter's opening show the
+        // running header's words too, set large, and keep them; the header under a chapter
+        // heading of the same words goes. Text seen only on the pages just before counts when
+        // both lines stand well clear of the body, or when this one is small and on the very
+        // same baseline: letters dated "March 3" and "March 15" at the top of two pages are
+        // not a header.
         bool known = false;
-        for (const auto& k : sampled) known = known || (k.count >= 2 && k.key == key);
-        if ((isPageNumberText(plain) && l.size < body * 1.3f) ||
-            (!key.empty() && (known || key == lastKeys[e][0] || key == lastKeys[e][1]))) {
+        for (const auto& k : sampled) known = known || (k.count >= 2 && k.key == key && notLarger(l->size, k.size));
+        bool recent = false;
+        for (const auto& last : lastEdges[e]) {
+          recent = recent || (key == last.key && notLarger(l->size, last.size) &&
+                              ((apart[e] > FAR_APART && last.far) ||
+                               (isSmall(*l, st) && std::fabs(l->y - last.y) < HEAD_SLOT_TOLERANCE)));
+        }
+        const bool repeats = !key.empty() && (known || recent);
+        // A header that carries the page number ("Chapter title   7"): the number continues a
+        // numbering that at least two pages have agreed on, and the line is set small or spread
+        // across the page, which a heading that happens to start with the right number
+        // ("2 Methods" on page 2) is not.
+        long folio[2];
+        headerFolios(plain, folio);
+        const bool headerLike = isSmall(*l, st) || l->x1 - l->x0 > 1.2f * static_cast<float>(l->chars) * l->size;
+        int continued = -1;
+        for (int f = 0; f < 2 && continued < 0; f++) {
+          if (folio[f] >= 0 && continuesNumbering(folio[f], 1)) continued = f;
+        }
+        if ((apart[e] > FAR_APART && isPageNumberText(plain) && l->size < body * 1.3f) || repeats ||
+            (continued >= 0 && headerLike && l->size < body * 1.3f)) {
           keep[edge[e]] = 0;
         }
+        noteFolio(folio, continued, !keep[edge[e]], headerLike);
       }
-      lastKeys[e][1] = std::move(lastKeys[e][0]);
-      lastKeys[e][0] = std::move(key);
+      // A small line where the sampled pages had their headers, however close to the text: a
+      // header whose text is new (the first page of a chapter's own header) or never repeats.
+      if (e == 0 && l && keep[edge[e]] && isSmall(*l, st)) {
+        bool headPlace = false;
+        for (const auto& h : headSlots) {
+          headPlace = headPlace || (h.count >= 3 && std::fabs(h.y - l->y) < HEAD_SLOT_TOLERANCE);
+        }
+        if (headPlace) {
+          keep[edge[e]] = 0;
+          long folio[2];
+          headerFolios(stripTags(l->html), folio);
+          noteFolio(folio, -1, true, true);
+        }
+      }
+      lastEdges[e][1] = std::move(lastEdges[e][0]);
+      lastEdges[e][0] = {std::move(key), l ? l->size : 0, l ? l->y : 0, apart[e] > FAR_APART};
     }
 
     dropPageNumbers(lines, st, keep);
@@ -658,7 +926,7 @@ class Reflow {
     size_t target;  // index into targets
   };
 
-  // Page numbers set too close to the text for edgeLines() to call them apart. A line that is
+  // Page numbers set closer to the text than FAR_APART. A line that is
   // only a page number (pageNumberCore) and one of the two top-most or bottom-most lines goes
   // when it is centred or at the right (a paragraph's last line starts at the left margin), or
   // when its value continues the numbering seen on an earlier page. Lines dropped already are
@@ -694,20 +962,69 @@ class Reflow {
       if (core.empty()) continue;
       const long value = pageNumberValue(core);
       const bool extreme = c < 2;
-      const bool inSequence = value >= 0 && lastNumber >= 0 && value > lastNumber &&
-                              static_cast<uint32_t>(value - lastNumber) == pageIndex - lastNumberPage;
+      const bool inSequence = value >= 0 && continuesNumbering(value, 0);
       const bool offLeft = l.x0 > st.left + 2.0f * st.body;
       if (!keep[idx] || inSequence || (extreme && offLeft)) {
         keep[idx] = 0;
       } else if (!extreme) {
         continue;  // an inner line that is a number: text, unless numbering vouches for it
       }
-      // Dropped, or the page's outermost number: either starts or continues the numbering.
-      if (value >= 0) {
-        lastNumber = value;
-        lastNumberPage = pageIndex;
+      // Dropped, or the page's outermost number: either starts or continues the numbering. A
+      // number that was kept does not speak over the one this page's header gave.
+      if (value >= 0 && (!keep[idx] || !folioThisPage)) noteNumber(value);
+    }
+  }
+
+  // What a header's number tells the page numbering. A dropped header gives this page's number:
+  // the one that continues the numbering, else the only one it has. A header-like line that was
+  // kept may still be the first header of a run, so its number is noted too: the next page's
+  // header then continues it and goes.
+  void noteFolio(const long folio[2], int continued, const bool dropped, const bool headerLike) {
+    if (continued < 0 && (folio[0] < 0) != (folio[1] < 0)) continued = folio[0] >= 0 ? 0 : 1;
+    if (continued < 0 || !(dropped || headerLike)) return;
+    noteNumber(folio[continued]);
+    if (dropped) folioThisPage = true;
+  }
+
+  // Whether `value` is the page number this page should carry, going by a number seen on an
+  // earlier page that itself continued at least `minRun` numbers before it. Two runs are
+  // followed: a chapter-opening page often shows the chapter's number where the page number
+  // would be, and that must not lose the run it interrupts.
+  bool continuesNumbering(long value, uint16_t minRun) const {
+    for (const auto& n : numbering) {
+      if (n.value >= 0 && n.run >= minRun && value > n.value &&
+          static_cast<uint32_t>(value - n.value) == pageIndex - n.page) {
+        return true;
       }
     }
+    return false;
+  }
+
+  // Record this page's number: it carries on the run it continues, else starts one in place of
+  // the run that has gone longest without a page (the shorter one, when both had one here).
+  void noteNumber(long value) {
+    Numbering* slot = nullptr;
+    for (auto& n : numbering) {
+      if (n.value >= 0 && value > n.value && static_cast<uint32_t>(value - n.value) == pageIndex - n.page) slot = &n;
+    }
+    if (slot) {
+      if (slot->run < UINT16_MAX) slot->run++;
+    } else {
+      Numbering& a = numbering[0];
+      Numbering& b = numbering[1];
+      if (a.value < 0) {
+        slot = &a;
+      } else if (b.value < 0) {
+        slot = &b;
+      } else if (a.page != b.page) {
+        slot = a.page < b.page ? &a : &b;
+      } else {
+        slot = a.run <= b.run ? &a : &b;
+      }
+      slot->run = 0;
+    }
+    slot->value = value;
+    slot->page = pageIndex;
   }
 
   // Pick the line each waiting outline entry heads: the first line at or below the
@@ -873,8 +1190,13 @@ class Reflow {
   std::vector<size_t> waiting;  // targets not yet placed on a line
   std::vector<Placed> placed;   // this page's placements, in line order
   uint16_t blockAnchor = NO_ANCHOR;
-  long lastNumber = -1;  // the last page number seen, and on which page (dropPageNumbers)
-  uint32_t lastNumberPage = 0;
+  struct Numbering {
+    long value = -1;  // a page number seen, and on which page (dropPageNumbers)
+    uint32_t page = 0;
+    uint16_t run = 0;  // pages in a row that continued it
+  };
+  Numbering numbering[2];
+  bool folioThisPage = false;  // this page's header gave its number
   std::string block;
   Kind blockKind = Kind::None;
   float blockSize = 0;
@@ -884,11 +1206,27 @@ class Reflow {
   uint32_t chapterCount = 0;
   uint32_t chapterBytes = 0;
   uint32_t headingCount = 0;
-  std::string lastKeys[2][2];  // [top/bottom line][this page / the page before]
+  struct LastEdge {
+    std::string key;
+    float size = 0;    // the font size the line was set in
+    float y = 0;       // its baseline
+    bool far = false;  // it stood well clear of the body
+  };
+  LastEdge lastEdges[2][2];  // [top/bottom line][this page / the page before]
   struct SampledKey {
     std::string key;
     uint32_t count;
+    float size;
+    uint8_t pair;  // the sample it was last seen in
   };
+  static bool sameSize(float a, float b) { return std::fabs(a - b) < 0.25f * std::min(a, b); }
+  static bool notLarger(float size, float than) { return size < 1.25f * than; }
+  struct HeadSlot {
+    float y = 0;        // baseline of a small top line on the sampled pages
+    uint8_t count = 0;  // how many of them had one there
+  };
+  static constexpr float HEAD_SLOT_TOLERANCE = 1.5f;  // points
+  HeadSlot headSlots[4];
   std::vector<SampledKey> sampled;
 };
 
@@ -1092,6 +1430,7 @@ ConvertResult convertPdfToEpub(RandomAccessFile& pdf, WritableFile& epub, Scratc
         targets.reserve(64);
         outlineEntries = outline.read(catalog, *toc, targets);
         toc->close();
+        targets.shrink_to_fit();  // kept to the end: give back what the growth left over
       }
     }
   }
@@ -1157,11 +1496,17 @@ ConvertResult convertPdfToEpub(RandomAccessFile& pdf, WritableFile& epub, Scratc
     Reflow& reflow = *reflowHolder;
     std::vector<TextLine> lines;
     // Learn running headers/footers from a few pages spread through the book, so they are
-    // recognised from the first page on.
+    // recognised from the first page on. Facing pages often carry different headers (book
+    // title / chapter title), so each sample is a pair of pages: four single pages can all
+    // land on the side whose text changes.
     if (result.pages >= 3) {
       for (uint32_t k = 1; k <= 4; k++) {
-        extractor->extractPage(result.pages * k / 5, lines);
-        reflow.learnEdges(lines);
+        const uint32_t page = result.pages * k / 5;
+        for (uint32_t side = 0; side < 2 && page + side < result.pages; side++) {
+          if (side == 1 && result.pages < 10) break;  // short document: its pages are the sample
+          extractor->extractPage(page + side, lines);
+          reflow.learnEdges(lines, static_cast<uint8_t>(k));
+        }
       }
     }
     for (uint32_t p = 0; p < result.pages; p++) {

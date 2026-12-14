@@ -10,8 +10,12 @@
 namespace pdf {
 
 namespace {
-constexpr size_t MAX_RANGES = 8192;
-constexpr size_t MAX_POOL = 8192;
+constexpr size_t MAX_RANGES = 8192;      // per table: 64 KB, for a font with thousands of unrelated glyphs
+constexpr size_t MAX_POOL = 8192;        // bytes of multi-character ToUnicode targets
+constexpr size_t MAX_CID_WIDTHS = 8192;  // listed widths of one composite font: 16 KB
+constexpr uint32_t MAX_CODE = 0xFFFF;
+
+uint16_t clampWidth(float v) { return static_cast<uint16_t>(v < 0 ? 0 : (v > 65535 ? 65535 : v)); }
 
 bool contains(const std::string& s, const char* needle) { return s.find(needle) != std::string::npos; }
 
@@ -85,6 +89,81 @@ uint32_t glyphNameToUnicode(const char* name) {
   return 0;
 }
 
+// Builds the width runs of a composite font from the elements of its /W array, which reads
+// `c [w1 w2 ...]` (consecutive codes from c) or `cFirst cLast w` (one width for the range).
+class Font::WidthSink final : public ArraySink {
+ public:
+  explicit WidthSink(Font& font) : font(font) {}
+
+  void item(const Obj& value, bool nested) override {
+    if (bad) return;
+    if (!value.isNumber()) {
+      bad = true;  // not a /W array after all: keep what was read so far
+      return;
+    }
+    if (nested) {
+      if (pending != 1) {
+        bad = true;
+        return;
+      }
+      listed(head[0] + listIndex++, clampWidth(value.number(0)));
+      return;
+    }
+    head[pending++] = value.number(0);
+    if (pending < 3) return;
+    pending = 0;
+    if (head[0] < 0 || head[0] > MAX_CODE || head[1] < head[0] || font.cidWidths.size() >= MAX_RANGES) return;
+    font.cidWidths.push_back({static_cast<uint16_t>(head[0]),
+                              static_cast<uint16_t>(head[1] > MAX_CODE ? MAX_CODE : head[1]), clampWidth(head[2])});
+  }
+
+  void endNested() override {
+    pending = 0;
+    listIndex = 0;
+  }
+
+  // The same, for an array that was built as a tree (a /W inside a direct font dictionary).
+  void feed(const Obj& array) {
+    for (size_t k = 0; k < array.size(); k++) {
+      const Obj& a = array.at(k);
+      if (!a.isArray()) {
+        item(a, false);
+        continue;
+      }
+      for (size_t j = 0; j < a.size(); j++) item(a.at(j), true);
+      endNested();
+    }
+  }
+
+ private:
+  // One width of a list: extends the run before it when the code follows on, so a list of n
+  // widths costs one 8-byte run and 2 bytes per width.
+  void listed(float codeIn, uint16_t width) {
+    auto& runs = font.cidWidths;
+    auto& pool = font.widths;
+    if (codeIn < 0 || codeIn > MAX_CODE || pool.size() >= MAX_CID_WIDTHS) return;
+    const auto code = static_cast<uint16_t>(codeIn);
+    if (!runs.empty()) {
+      Range& last = runs.back();
+      const uint32_t length = static_cast<uint32_t>(last.hi - last.lo) + 1;
+      if ((last.value & POOLED) && code == last.lo + length && (last.value & ~POOLED) + length == pool.size()) {
+        last.hi = code;
+        pool.push_back(width);
+        return;
+      }
+    }
+    if (runs.size() >= MAX_RANGES) return;
+    runs.push_back({code, code, POOLED | static_cast<uint32_t>(pool.size())});
+    pool.push_back(width);
+  }
+
+  Font& font;
+  float head[3] = {};  // the numbers before a list, or of a range
+  int pending = 0;
+  uint32_t listIndex = 0;
+  bool bad = false;
+};
+
 std::unique_ptr<Font> Font::load(Document& doc, const Obj& fontObj) {
   auto font = makeUniqueNoThrow<Font>();
   if (!font) return nullptr;
@@ -93,8 +172,7 @@ std::unique_ptr<Font> Font::load(Document& doc, const Obj& fontObj) {
   if (fontObj.isRef()) font->objNum = static_cast<uint32_t>(fontObj.i);
   if (!dict.isDict()) {
     font->estimateWidths = true;
-    font->simpleMap.assign(256, 0);
-    for (int c = 32; c < 256; c++) font->simpleMap[c] = static_cast<uint16_t>(glyphs::WIN_ANSI[c]);
+    font->baseMap = glyphs::WIN_ANSI;
     return font;
   }
 
@@ -115,12 +193,20 @@ std::unique_ptr<Font> Font::load(Document& doc, const Obj& fontObj) {
     const Obj* dfs = dict.get("DescendantFonts");
     const Obj& arr = dfs ? doc.deref(*dfs, dfsHolder) : Obj::null();
     if (arr.isArray() && arr.size() > 0) {
-      const Obj& c = doc.deref(arr.at(0), cidHolder);  // lives in cidHolder or dfsHolder/dict
-      if (c.isDict()) cidFont = &c;
+      WidthSink sink(*font);
+      const Obj& first = arr.at(0);
+      if (first.isRef()) {
+        // /W goes straight from the file into the font's tables: as a tree it is 12 B per glyph.
+        const ParseFilter widthsOf{"W", &sink, false};
+        if (!doc.load(static_cast<uint32_t>(first.i), cidHolder, nullptr, &widthsOf)) cidHolder = Obj();
+        if (cidHolder.isDict()) cidFont = &cidHolder;
+      } else if (first.isDict()) {
+        cidFont = &first;  // lives in dfsHolder or dict
+      }
+      if (cidFont) font->loadCidWidths(doc, *cidFont, sink);
     }
   }
   if (cidFont) {
-    font->loadCidWidths(doc, *cidFont);
     descRef = cidFont->get("FontDescriptor");
   } else if (!type0) {
     descRef = dict.get("FontDescriptor");
@@ -168,10 +254,7 @@ std::unique_ptr<Font> Font::load(Document& doc, const Obj& fontObj) {
     if (widths.isArray() && widths.size() > 0 && font->firstChar < 256) {
       const size_t n = std::min<size_t>(widths.size(), 256);
       font->widths.reserve(n);
-      for (size_t k = 0; k < n; k++) {
-        const float v = widths.at(k).number(0);
-        font->widths.push_back(static_cast<uint16_t>(v < 0 ? 0 : (v > 65535 ? 65535 : v)));
-      }
+      for (size_t k = 0; k < n; k++) font->widths.push_back(clampWidth(widths.at(k).number(0)));
     } else {
       font->estimateWidths = true;  // standard 14 fonts carry no widths
     }
@@ -185,16 +268,20 @@ std::unique_ptr<Font> Font::load(Document& doc, const Obj& fontObj) {
   return font;
 }
 
+size_t Font::bytes() const {
+  return sizeof(Font) + (widths.capacity() + simpleMap.capacity()) * sizeof(uint16_t) +
+         (cidWidths.capacity() + toUnicode.capacity()) * sizeof(Range) + pool.capacity();
+}
+
 void Font::loadSimpleEncoding(Document& doc, const Obj& fontDict, bool symbolic, bool trueType) {
-  simpleMap.assign(256, 0);
   const uint16_t* base = trueType ? glyphs::WIN_ANSI : glyphs::STANDARD;
   Obj eh;
   const Obj* encRef = fontDict.get("Encoding");
   const Obj& enc = encRef ? doc.deref(*encRef, eh) : Obj::null();
   const Obj* baseName = enc.isName() ? &enc : (enc.isDict() ? enc.get("BaseEncoding") : nullptr);
-  bool identity = symbolic && !baseName;
+  // A symbolic font without a base encoding: codes are taken as they are (Windows-1252).
+  if (symbolic && !baseName) base = glyphs::WIN_ANSI;
   if (baseName && baseName->isName()) {
-    identity = false;
     if (baseName->isName("WinAnsiEncoding")) {
       base = glyphs::WIN_ANSI;
     } else if (baseName->isName("MacRomanEncoding")) {
@@ -203,9 +290,7 @@ void Font::loadSimpleEncoding(Document& doc, const Obj& fontDict, bool symbolic,
       base = glyphs::STANDARD;
     }
   }
-  for (int c = 0; c < 256; c++) {
-    simpleMap[c] = identity ? static_cast<uint16_t>(c >= 32 ? glyphs::WIN_ANSI[c] : 0) : base[c];
-  }
+  baseMap = base;
   if (enc.isDict()) {
     Obj dh;
     const Obj* d = enc.get("Differences");
@@ -218,7 +303,12 @@ void Font::loadSimpleEncoding(Document& doc, const Obj& fontDict, bool symbolic,
       } else if (item.isName()) {
         if (code >= 0 && code < 256) {
           const uint32_t u = glyphNameToUnicode(item.text().c_str());
-          if (u && u <= 0xFFFF) simpleMap[code] = static_cast<uint16_t>(u);
+          if (u && u <= 0xFFFF && u != (simpleMap.empty() ? base[code] : simpleMap[code])) {
+            // The first code that differs from the base encoding: only now does the font need a
+            // table of its own (512 B; most /Differences arrays restate the base encoding).
+            if (simpleMap.empty()) simpleMap.assign(base, base + 256);
+            simpleMap[code] = static_cast<uint16_t>(u);
+          }
         }
         code++;
       }
@@ -226,31 +316,24 @@ void Font::loadSimpleEncoding(Document& doc, const Obj& fontDict, bool symbolic,
   }
 }
 
-void Font::loadCidWidths(Document& doc, const Obj& cidFont) {
+void Font::loadCidWidths(Document& doc, const Obj& cidFont, WidthSink& sink) {
   if (cidFont.get("DW")) defaultWidth = cidFont.get("DW")->number(1000);
-  Obj wh;
-  const Obj* w = cidFont.get("W");
-  const Obj& arr = w ? doc.deref(*w, wh) : Obj::null();
-  cidWidths.reserve(std::min<size_t>(arr.size(), 512));
-  for (size_t k = 0; k < arr.size() && cidWidths.size() < MAX_RANGES;) {
-    const Obj& a = arr.at(k);
-    const Obj& b = arr.at(k + 1);
-    if (!a.isNumber()) break;
-    const uint32_t first = static_cast<uint32_t>(a.integer(0));
-    if (b.isArray()) {
-      for (size_t j = 0; j < b.size() && cidWidths.size() < MAX_RANGES; j++) {
-        cidWidths.push_back({first + static_cast<uint32_t>(j), first + static_cast<uint32_t>(j),
-                             static_cast<uint32_t>(b.at(j).number(0))});
-      }
-      k += 2;
+  // 64 runs and 256 widths (1 KB together) hold most subset fonts without a regrowth.
+  cidWidths.reserve(64);
+  widths.reserve(256);
+  if (const Obj* w = cidFont.get("W")) {
+    if (w->isRef()) {
+      // The array as an object of its own.
+      Obj holder;
+      const ParseFilter whole{nullptr, &sink, false};
+      doc.load(static_cast<uint32_t>(w->i), holder, nullptr, &whole);
     } else {
-      const Obj& c = arr.at(k + 2);
-      if (!b.isNumber() || !c.isNumber()) break;
-      cidWidths.push_back({first, static_cast<uint32_t>(b.integer(0)), static_cast<uint32_t>(c.number(0))});
-      k += 3;
+      sink.feed(*w);  // empty when the loader already streamed it
     }
   }
-  std::sort(cidWidths.begin(), cidWidths.end(), [](const Range& x, const Range& y) { return x.lo < y.lo; });
+  std::stable_sort(cidWidths.begin(), cidWidths.end(), [](const Range& x, const Range& y) { return x.lo < y.lo; });
+  cidWidths.shrink_to_fit();
+  widths.shrink_to_fit();
 }
 
 void Font::loadToUnicode(Document& doc, const Obj& ref) {
@@ -264,23 +347,27 @@ void Font::loadToUnicode(Document& doc, const Obj& ref) {
   bool sawCodespace = false;
   toUnicode.reserve(64);
   enum class Mode : uint8_t { None, Codespace, Char, Range } mode = Mode::None;
+  // Codes are at most two bytes long (nextCode), so a mapping for a longer one is never looked up.
+  auto addRange = [&](uint32_t lo, uint32_t hi, uint32_t value) {
+    if (lo > MAX_CODE || toUnicode.size() >= MAX_RANGES) return;
+    toUnicode.push_back({static_cast<uint16_t>(lo), static_cast<uint16_t>(hi > MAX_CODE ? MAX_CODE : hi), value});
+  };
   auto addMapping = [&](uint32_t lo, uint32_t hi, const std::string& dst) {
-    if (toUnicode.size() >= MAX_RANGES) return;
     uint32_t cps[8];
     int n;
     utf16ToCodepoints(dst, cps, n, 8);
     if (n == 0) return;
     if (n == 1) {
-      toUnicode.push_back({lo, hi, cps[0]});
+      addRange(lo, hi, cps[0]);
       return;
     }
     // Multi-character targets (ligatures): one pool entry per code.
     for (uint32_t c = lo; c <= hi && c - lo < 256; c++) {
-      if (pool.size() + 32 > MAX_POOL) return;
+      if (pool.size() + 32 > MAX_POOL || toUnicode.size() >= MAX_RANGES) return;
       const uint32_t off = static_cast<uint32_t>(pool.size());
       for (int k = 0; k < n; k++) appendUtf8(pool, cps[k] + (k == n - 1 ? c - lo : 0));
       pool.push_back('\0');
-      toUnicode.push_back({c, c, 0x80000000u | off});
+      addRange(c, c, POOLED | off);
     }
   };
   while (lex.next(t)) {
@@ -311,7 +398,7 @@ void Font::loadToUnicode(Document& doc, const Obj& ref) {
         addMapping(src, src, dst.text);
       } else if (dst.type == TokType::Name) {
         const uint32_t u = glyphNameToUnicode(dst.text.c_str());
-        if (u) toUnicode.push_back({src, src, u});
+        if (u) addRange(src, src, u);
       }
       continue;
     }
@@ -329,7 +416,7 @@ void Font::loadToUnicode(Document& doc, const Obj& ref) {
         int n;
         utf16ToCodepoints(dst.text, cps, n, 8);
         if (n == 1) {
-          toUnicode.push_back({lo, hi, cps[0]});
+          addRange(lo, hi, cps[0]);
         } else if (n > 1) {
           addMapping(lo, hi, dst.text);
         }
@@ -346,6 +433,25 @@ void Font::loadToUnicode(Document& doc, const Obj& ref) {
   }
   if (twoByte && sawCodespace && oneByteCodes) twoByte = false;
   std::stable_sort(toUnicode.begin(), toUnicode.end(), [](const Range& x, const Range& y) { return x.lo < y.lo; });
+  // Most maps list one code per entry (bfchar): join neighbours that continue each other, code and
+  // code point both, into one range. An alphabet in code order becomes a single entry.
+  size_t kept = 0;
+  for (size_t k = 0; k < toUnicode.size(); k++) {
+    const Range r = toUnicode[k];
+    if (kept > 0) {
+      Range& prev = toUnicode[kept - 1];
+      const uint32_t length = static_cast<uint32_t>(prev.hi - prev.lo) + 1;
+      if (!((prev.value | r.value) & POOLED) && r.lo == prev.lo + length && r.value == prev.value + length) {
+        prev.hi = r.hi;
+        continue;
+      }
+    }
+    toUnicode[kept++] = r;
+  }
+  toUnicode.resize(kept);
+  // Fonts stay cached across pages: give back what the growth left over.
+  toUnicode.shrink_to_fit();
+  pool.shrink_to_fit();
 }
 
 const Font::Range* Font::find(const std::vector<Range>& v, uint32_t code) {
@@ -370,15 +476,15 @@ int Font::nextCode(const uint8_t* p, const uint8_t* end, uint32_t& code) const {
 
 bool Font::appendText(uint32_t code, std::string& out) const {
   if (const Range* r = find(toUnicode, code)) {
-    if (r->value & 0x80000000u) {
-      out += pool.c_str() + (r->value & 0x7FFFFFFFu);
+    if (r->value & POOLED) {
+      out += pool.c_str() + (r->value & ~POOLED);
     } else {
       appendUtf8(out, r->value + (code - r->lo));
     }
     return true;
   }
-  if (!simpleMap.empty() && code < 256) {
-    uint32_t u = simpleMap[code];
+  if (baseMap && code < 256) {
+    uint32_t u = simpleMap.empty() ? baseMap[code] : simpleMap[code];
     if (u == 0 && code >= 32) return false;
     if (u >= 0xF020 && u <= 0xF0FF) u -= 0xF000;  // symbol-font private-use range
     if (u == 0) return false;
@@ -392,7 +498,13 @@ float Font::width(uint32_t code) const {
   float w = 0;
   if (!cidWidths.empty() || twoByte) {
     const Range* r = find(cidWidths, code);
-    w = r ? static_cast<float>(r->value) : defaultWidth;
+    if (!r) {
+      w = defaultWidth;
+    } else if (r->value & POOLED) {
+      w = widths[(r->value & ~POOLED) + (code - r->lo)];
+    } else {
+      w = static_cast<float>(r->value);
+    }
   } else if (code >= firstChar && code - firstChar < widths.size()) {
     w = widths[code - firstChar];
   } else if (estimateWidths) {

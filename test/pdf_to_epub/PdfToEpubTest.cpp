@@ -295,6 +295,19 @@ constexpr size_t PAINT_BYTES = 96 * 1024;
 // The C3's loop task has 8 KB; the caller needs some of it. 64-bit host frames are larger.
 constexpr size_t STACK_BUDGET = 6 * 1024;
 
+// The sanitized build does not measure the stack (ASAN's redzones inflate it). GCC announces
+// ASAN with a macro, clang with __has_feature.
+#if defined(__SANITIZE_ADDRESS__)
+#define PDF_TEST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define PDF_TEST_ASAN 1
+#endif
+#endif
+#ifndef PDF_TEST_ASAN
+#define PDF_TEST_ASAN 0
+#endif
+
 struct StackJob {
   pdf::RandomAccessFile* pdf;
   pdf::WritableFile* epub;
@@ -372,7 +385,7 @@ void runFixture(const std::string& dir, const std::string& name, const std::stri
     options.fallbackTitle = name.c_str();
     liveBytes = peakBytes = 0;
     counting = true;
-#if defined(__SANITIZE_ADDRESS__)
+#if PDF_TEST_ASAN
     result = pdf::convertPdfToEpub(pdfFile, epub, scratch, window, options);
 #else
     StackJob job{&pdfFile, &epub, &scratch, &window, &options, {}, 0};
@@ -402,6 +415,12 @@ void runFixture(const std::string& dir, const std::string& name, const std::stri
     return;
   }
   if (peak > 64 * 1024) fail(name, "peak heap above 64 KB");
+  for (const auto& e : expect) {
+    // maxread:N - at most N bytes read from the PDF (a damaged file must not be read over and over).
+    if (e.compare(0, 8, "maxread:") == 0 && io.readBytes > strtoul(e.c_str() + 8, nullptr, 10)) {
+      fail(name, "read more than " + e.substr(8) + " bytes of the PDF");
+    }
+  }
   if (result.status != pdf::Status::Ok) return;
 
   std::vector<ZipEntry> entries;

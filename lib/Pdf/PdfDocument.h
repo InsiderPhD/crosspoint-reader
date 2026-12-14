@@ -57,7 +57,8 @@ class Document {
 
   const Obj& trailer() const { return trailerDict; }
   // Loads indirect object `num`. `stream` (optional) receives the data range when it is a stream.
-  bool load(uint32_t num, Obj& out, StreamRef* stream = nullptr);
+  // `filter` (optional) keeps a value that is too large to build out of `out` (see ParseFilter).
+  bool load(uint32_t num, Obj& out, StreamRef* stream = nullptr, const ParseFilter* filter = nullptr);
   // Follows `o` if it is a reference (into `holder`); returns the direct object (Null when missing).
   const Obj& deref(const Obj& o, Obj& holder);
   // Loads `o` (a reference to a stream) and opens its decoded data. nullptr for unsupported
@@ -87,8 +88,8 @@ class Document {
   bool applyXrefStream(uint32_t offset, XrefWriter* writer, Obj* trailerOut);
   Status reconstruct();
   bool lookup(uint32_t num, XrefEntry& e);
-  bool loadAt(uint32_t offset, uint32_t num, Obj& out, StreamRef* stream);
-  bool loadCompressed(uint32_t streamNum, uint32_t index, uint32_t num, Obj& out);
+  bool loadAt(uint32_t offset, uint32_t num, Obj& out, StreamRef* stream, const ParseFilter* filter = nullptr);
+  bool loadCompressed(uint32_t streamNum, uint32_t index, uint32_t num, Obj& out, const ParseFilter* filter);
   bool ensureObjectStream(uint32_t streamNum);
   bool fixStreamLength(StreamRef& s);
   Status collectPages();

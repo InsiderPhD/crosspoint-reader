@@ -91,8 +91,37 @@ struct Token {
 };
 
 constexpr size_t MAX_STRING_BYTES = 32768;
-constexpr size_t MAX_CONTAINER_ITEMS = 32768;
 constexpr int MAX_NESTING = 16;  // real files nest 5-6 deep; each level costs stack
+// What one parsed object may take on the heap, counted as it costs on the device: an array that
+// never closes (a damaged file) or an unusually large dictionary is cut off here, since a failed
+// vector growth cannot be caught without exceptions. A page or font dictionary is 2-8 KB.
+constexpr uint32_t MAX_OBJECT_BYTES = 32768;
+// Items of one array or dictionary (key and value both count). A vector doubles as it grows and
+// holds the old block until the new one is filled: at this limit that is 12 KB next to 24 KB.
+constexpr size_t MAX_CONTAINER_ITEMS = 2048;
+constexpr uint32_t ITEM_BYTES = 12;       // one Obj
+constexpr uint32_t PAYLOAD_BYTES = 44;    // one Payload and its heap block header
+constexpr size_t INLINE_TEXT_BYTES = 15;  // text this short lives inside the Payload
+
+// Receives the elements of one array as they are parsed, for the arrays that are too large to hold
+// as a tree: /W of a composite font and /Kids of a flat page tree. Elements of an array nested one
+// level down arrive with `nested` set, followed by endNested(); deeper ones arrive built.
+// A sink must not load objects itself: the parse that calls it is still reading one.
+class ArraySink {
+ public:
+  virtual void item(const Obj& value, bool nested) = 0;
+  virtual void endNested() {}
+
+ protected:
+  ~ArraySink() = default;
+};
+
+// What a parse does with the outermost object instead of building all of it.
+struct ParseFilter {
+  const char* key = nullptr;  // the dictionary key `sink` and `onlyKey` are about; nullptr: the object itself
+  ArraySink* sink = nullptr;  // the array there goes to the sink and is left empty in the tree
+  bool onlyKey = false;       // the values of all other keys are skipped
+};
 
 class Lexer {
  public:
@@ -101,6 +130,18 @@ class Lexer {
   // Content streams have no indirect references; turning detection off stops `1 0 R`-style
   // look-ahead from reading past operators.
   bool allowRefs = true;
+  // Whitespace and comment bytes allowed in front of one token; past that the token is an Error.
+  // Unlimited by default. An object load sets it: an offset into a zero-filled stretch of a
+  // damaged file would otherwise be read through to wherever the zeros end.
+  uint32_t maxSkip = 0xFFFFFFFFu;
+  // Heap left for the object being parsed (see MAX_OBJECT_BYTES); the parser resets it per object.
+  uint32_t budget = MAX_OBJECT_BYTES;
+  // Takes `cost` from the budget; false (and nothing taken) when it does not fit.
+  bool charge(uint32_t cost) {
+    if (cost > budget) return false;
+    budget -= cost;
+    return true;
+  }
 
   // Next token. A peeked token is returned first.
   bool next(Token& out);
@@ -129,11 +170,13 @@ class Lexer {
   int queued = 0;
 };
 
-// Parses one object. Returns false on a syntax error or End. Allocation failures yield Null
-// values rather than errors, so a damaged dictionary degrades instead of aborting.
-bool parseObject(Lexer& lex, Obj& out, int depth = 0);
+// Parses one object. Returns false on a syntax error or End. Allocation failures, and values past
+// the object's heap budget, yield Null values rather than errors, so a damaged dictionary degrades
+// instead of aborting. Values of keys nothing reads and that can be very large (/PieceInfo) are
+// skipped at any depth. `filter` applies to the outermost object only.
+bool parseObject(Lexer& lex, Obj& out, int depth = 0, const ParseFilter* filter = nullptr);
 // Parses an object whose first token was already consumed into `first`.
-bool parseObjectFrom(Lexer& lex, Token& first, Obj& out, int depth = 0);
+bool parseObjectFrom(Lexer& lex, Token& first, Obj& out, int depth = 0, const ParseFilter* filter = nullptr);
 
 // Decodes a PDF text string (UTF-16BE with BOM, UTF-8 with BOM, else PDFDocEncoding) to UTF-8.
 std::string textStringToUtf8(const std::string& raw);

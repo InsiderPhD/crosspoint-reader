@@ -35,13 +35,17 @@ CXXFLAGS=(
   -I"$ROOT_DIR/lib/uzlib/src"
 )
 
+# Drop unreferenced code at link time: GNU ld and lld take --gc-sections, Apple's ld -dead_strip.
+GC_SECTIONS="-Wl,--gc-sections"
+if [ "$(uname -s)" = "Darwin" ]; then GC_SECTIONS="-Wl,-dead_strip"; fi
+
 # 1. Sanitized build: memory errors and undefined behaviour.
 c++ "${CXXFLAGS[@]}" -O1 -g -fsanitize=address,undefined "${SOURCES[@]}" "$BUILD_DIR/tinflate.o" \
-  -Wl,--gc-sections -o "$BINARY-asan"
+  "$GC_SECTIONS" -o "$BINARY-asan"
 echo "== sanitized"
 "$BINARY-asan" "$ROOT_DIR/test/pdf_to_epub/fixtures" "$BUILD_DIR" "$@"
 
 # 2. Plain build: also measures the conversion's stack high-water (ASAN hides it).
-c++ "${CXXFLAGS[@]}" -O2 "${SOURCES[@]}" "$BUILD_DIR/tinflate.o" -Wl,--gc-sections -o "$BINARY"
+c++ "${CXXFLAGS[@]}" -O2 "${SOURCES[@]}" "$BUILD_DIR/tinflate.o" "$GC_SECTIONS" -o "$BINARY"
 echo "== stack"
 "$BINARY" "$ROOT_DIR/test/pdf_to_epub/fixtures" "$BUILD_DIR" "$@"
