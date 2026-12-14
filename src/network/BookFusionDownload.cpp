@@ -1,6 +1,7 @@
 #include "BookFusionDownload.h"
 
 #include <Epub.h>
+#include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -21,6 +22,7 @@
 #include "activities/RenderLock.h"
 #include "activities/home/LibraryActivity.h"
 #include "activities/reader/EpubReaderUtils.h"
+#include "activities/reader/PdfConvertActivity.h"
 #include "activities/reader/TlsFramebufferBorrow.h"
 #include "network/BookFusionCoverCache.h"
 #include "util/StringUtils.h"
@@ -149,7 +151,44 @@ bool formatIsEpub(const BookFusionBook& book) {
   return strcasecmp(book.format, "epub") == 0;
 }
 
+bool formatIsPdf(const BookFusionBook& book) { return strcasecmp(book.format, "pdf") == 0; }
+
+std::string readerPath(const std::string& filename) {
+  return FsHelpers::hasPdfExtension(filename) ? PdfConvertActivity::epubPathFor(filename) : filename;
+}
+
 namespace {
+
+// A PDF starts with "%PDF-" (after at most 1 KB of junk, which readers accept) and ends with "%%EOF"
+// in its last 1 KB; a transfer that stopped early has no end marker. 32 B read at a time from the
+// stack, no heap.
+bool pdfLooksComplete(const char* path) {
+  FsFile f = Storage.open(path, O_RDONLY);
+  if (!f) {
+    LOG_ERR("BFB", "Cannot open %s", path);
+    return false;
+  }
+  const size_t size = f.fileSize();
+  auto find = [&f](const size_t from, const size_t to, const char* marker) {
+    const size_t len = strlen(marker);
+    char buf[32];
+    // Windows overlap by len - 1 bytes so a marker across a boundary is still seen.
+    for (size_t at = from; at + len <= to; at += sizeof(buf) - (len - 1)) {
+      const size_t take = std::min(sizeof(buf), to - at);
+      if (!f.seek(at) || f.read(buf, take) != static_cast<int>(take)) return false;
+      for (size_t i = 0; i + len <= take; i++) {
+        if (memcmp(buf + i, marker, len) == 0) return true;
+      }
+    }
+    return false;
+  };
+  const bool head = find(0, std::min<size_t>(size, 1024), "%PDF-");
+  const bool tail = head && find(size > 1024 ? size - 1024 : 0, size, "%%EOF");
+  f.close();
+  if (!head) LOG_ERR("BFB", "%s: no %%PDF- header", path);
+  if (head && !tail) LOG_ERR("BFB", "%s: no %%%%EOF in the last 1 KB", path);
+  return head && tail;
+}
 
 // Lower-cased format ("epub", "pdf"…), the file extension.
 void formatExtension(const BookFusionBook& book, char* ext, size_t len) {
@@ -197,6 +236,18 @@ bool linkedToOtherBook(const std::string& path, const uint32_t bookId) {
   return linked != 0 && linked != bookId;
 }
 
+// The same for the name a book will be read under: "Title.pdf" also takes
+// "Title.epub". That EPUB is the PDF's conversion only with the PDF beside it;
+// otherwise it is some other book (the EPUB edition of the same title, or one
+// copied to the card), which must neither open in place of the PDF nor be
+// deleted as a stale conversion (finishDownload). Either way: another name.
+bool nameTaken(const std::string& path, const uint32_t bookId) {
+  if (linkedToOtherBook(path, bookId)) return true;
+  const std::string reader = readerPath(path);
+  if (reader == path || !Storage.exists(reader.c_str())) return false;
+  return linkedToOtherBook(reader, bookId) || !Storage.exists(path.c_str());
+}
+
 }  // namespace
 
 std::string expectedFilename(const BookFusionBook& book) {
@@ -207,7 +258,7 @@ std::string localFilename(const BookFusionBook& book, bool& present) {
   const uint8_t folder = SETTINGS.bookfusionFolder;
   const uint8_t fileName = SETTINGS.bookfusionFileName;
   std::string path = filenameForLayout(book, folder, fileName, "");
-  if (linkedToOtherBook(path, book.id)) {
+  if (nameTaken(path, book.id)) {
     // Disambiguate with the id: "/Title (12345).epub".
     char suffix[16];
     snprintf(suffix, sizeof(suffix), " (%lu)", static_cast<unsigned long>(book.id));
@@ -222,7 +273,7 @@ std::string localFilename(const BookFusionBook& book, bool& present) {
     for (uint8_t n = 0; n < CrossPointSettings::BOOKFUSION_FILE_NAME_COUNT; n++) {
       if (f == folder && n == fileName) continue;
       std::string other = filenameForLayout(book, f, n, "");
-      if (Storage.exists(other.c_str()) && !linkedToOtherBook(other, book.id)) {
+      if (Storage.exists(other.c_str()) && !nameTaken(other, book.id)) {
         present = true;
         return other;
       }
@@ -325,7 +376,7 @@ bool prefetchCover(const BookFusionBook& book, const Epub& epub, const int cover
   return ok;
 }
 
-TransferResult downloadEpub(const BookFusionBook& book, const std::string& partPath, const std::string& filename,
+TransferResult downloadBook(const BookFusionBook& book, const std::string& partPath, const std::string& filename,
                             char* urlBuf, const size_t urlBufLen, const Hooks& hooks) {
   TransferResult result;
   // The Author/Title layout puts the book in a folder that may not exist yet.
@@ -389,10 +440,13 @@ TransferResult downloadEpub(const BookFusionBook& book, const std::string& partP
 
   // The transport says the body is complete; make sure the FILE is. An EPUB is
   // a ZIP, and a ZIP without its end-of-central-directory record is truncated
-  // whatever the server claimed. A failed check deletes the .part: BookFusion's
-  // endpoint ignores Range requests, so there is nothing to resume into.
-  if (result.dlResult == HttpDownloader::OK && !ZipFileCheck::looksComplete(partPath.c_str())) {
-    LOG_ERR("BFB", "%s is not a complete ZIP; discarding", partPath.c_str());
+  // whatever the server claimed; a PDF without its %%EOF likewise. A failed
+  // check deletes the .part: BookFusion's endpoint ignores Range requests, so
+  // there is nothing to resume into.
+  const bool pdf = FsHelpers::hasPdfExtension(filename);
+  if (result.dlResult == HttpDownloader::OK &&
+      !(pdf ? pdfLooksComplete(partPath.c_str()) : ZipFileCheck::looksComplete(partPath.c_str()))) {
+    LOG_ERR("BFB", "%s is not a complete %s; discarding", partPath.c_str(), pdf ? "PDF" : "ZIP");
     Storage.remove(partPath.c_str());
     result.dlResult = HttpDownloader::TRUNCATED_ERROR;
   }
@@ -406,12 +460,55 @@ TransferResult downloadEpub(const BookFusionBook& book, const std::string& partP
   return result;
 }
 
+namespace {
+
+// BookFusion's organisational metadata (categories / bookshelves / lists) is
+// not in the book, so the Book Details view has no other source for it. An
+// empty meta just clears any stale sidecar.
+void saveOrganisation(const BookFusionBook& book, const Epub& epub) {
+  BookFusionMeta bfMeta;
+  bfMeta.categories = book.categories;
+  bfMeta.bookshelves = book.bookshelves;
+  bfMeta.lists = book.lists;
+  BookFusionMetaStore::save(epub.getCachePath(), bfMeta);
+}
+
+// finishDownload for a PDF. The converted EPUB does not exist yet: the first
+// open converts it (PdfConvertActivity), into the cache dir `epub` names, where
+// the pre-fetched cover and the organisational metadata are already waiting.
+// The converted EPUB is not linked to the BookFusion book, so its position is
+// never pushed over the PDF's (whose positions are pages, not chapters).
+bool finishPdf(const BookFusionBook& book, const std::string& filename, const Epub& epub, const int coverHeight,
+               bool& coverOk, char* outThumbPath, const size_t outThumbPathLen, const Hooks& hooks) {
+  // A converted copy of an earlier download would open instead of this one.
+  // localFilename only picks a name whose EPUB, if any, sat beside this PDF
+  // (nameTaken); the sidecar check is repeated so no linked book is lost.
+  const std::string converted = readerPath(filename);
+  if (Storage.exists(converted.c_str()) && BookFusionBookIdStore::loadBookId(converted.c_str()) == 0) {
+    LOG_DBG("BFB", "Removing %s, converted from the previous download", converted.c_str());
+    Storage.remove(converted.c_str());
+  }
+  saveOrganisation(book, epub);
+  if (!coverOk) coverOk = fetchCover(book, epub, coverHeight, outThumbPath, outThumbPathLen, hooks);
+  if (!coverOk) LOG_ERR("BFB", "BookFusion API cover unavailable after all attempts (PDF: text-only)");
+  // Home lists it until it is opened; PdfConvertActivity then moves the entry to the EPUB.
+  RECENT_BOOKS.addBook(filename, book.title, book.authors, epub.getThumbBmpPath());
+  LibraryActivity::invalidateIndexCache();
+  LOG_DBG("BFB", "PDF download complete for book_id=%lu; converts on first open", static_cast<unsigned long>(book.id));
+  return true;
+}
+
+}  // namespace
+
 bool finishDownload(const BookFusionBook& book, const std::string& filename, Epub& epub, const int coverHeight,
                     bool& coverOk, char* outThumbPath, const size_t outThumbPathLen, const Hooks& hooks) {
   // Save sidecar so BookFusionSyncActivity can find the book_id for this file.
   BookFusionBookIdStore::saveBookId(filename.c_str(), book.id);
   // Lets "Regenerate cover" fetch it directly instead of searching the library.
   BookFusionBookIdStore::saveCoverUrl(filename.c_str(), book.coverUrl);
+
+  if (FsHelpers::hasPdfExtension(filename))
+    return finishPdf(book, filename, epub, coverHeight, coverOk, outThumbPath, outThumbPathLen, hooks);
 
   // Build metadata. The caller ran clearCache before the transfer, so any
   // pre-existing cache for this filename is gone; epub.load(true) rebuilds it
@@ -433,15 +530,8 @@ bool finishDownload(const BookFusionBook& book, const std::string& filename, Epu
   if (loadSuccess) {
     RECENT_BOOKS.addBook(filename, epub.getTitle(), epub.getAuthor(), epub.getThumbBmpPath());
 
-    // Persist BookFusion's organisational metadata (categories / bookshelves /
-    // lists) — these aren't embedded in the EPUB, so the Book Details view has
-    // no other source for them. Written after load() (which rebuilt the cache
-    // dir) so it survives; an empty meta just clears any stale sidecar.
-    BookFusionMeta bfMeta;
-    bfMeta.categories = book.categories;
-    bfMeta.bookshelves = book.bookshelves;
-    bfMeta.lists = book.lists;
-    BookFusionMetaStore::save(epub.getCachePath(), bfMeta);
+    // Written after load() (which rebuilt the cache dir) so it survives.
+    saveOrganisation(book, epub);
 
     // No EPUB-cover fallback: BookFusion-served EPUBs frequently carry broken
     // or unreliable cover images, so the only cover we trust is the API one.

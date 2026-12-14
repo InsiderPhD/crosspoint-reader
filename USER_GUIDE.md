@@ -471,7 +471,7 @@ KatiePoint supports two independent progress-sync systems.
 Links your [BookFusion](https://www.bookfusion.com/) cloud account.
 
 1. **Settings → System → BookFusion Sync** → link your account with the on-screen **device code** (OAuth).
-2. Browse your cloud library from **Home → File Transfer → BookFusion Library**, filtered by category (Currently Reading / Favorites / Plan to Read / Completed / All Books) or by your own bookshelves, and **download** EPUBs straight to the SD card. A tick marks books already on the device.
+2. Browse your cloud library from **Home → File Transfer → BookFusion Library**, filtered by category (Currently Reading / Favorites / Plan to Read / Completed / All Books) or by your own bookshelves, and **download** EPUBs and PDFs straight to the SD card. A tick marks books already on the device. A PDF is converted to an EPUB beside it the first time you open it (text only, see [PDF books](docs/pdf.md)); its reading position is not synced with BookFusion, since BookFusion keeps PDF positions as pages. Audio books are struck through and can't be downloaded.
 
    <p>
    <img src="docs/images/user-guide/bookfusion-shelves.png" alt="BookFusion library browser listing categories and bookshelves" width="300">

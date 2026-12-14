@@ -277,11 +277,11 @@ void BookFusionBrowserActivity::loadPage(int page) {
 void BookFusionBrowserActivity::startDownload(int bookIndex) {
   const auto& book = searchResult.books[bookIndex];
 
-  // BookFusion shelves can contain PDF and audio books alongside EPUBs. The
-  // browse list renders the non-EPUB rows with a strike-through; pressing
+  // BookFusion shelves can contain audio books alongside EPUBs and PDFs. The
+  // browse list renders the unsupported rows with a strike-through; pressing
   // Confirm on one of them lands here. Bail with a clear message rather than
   // burning bandwidth on a file the device can't open.
-  if (!BookFusionDownload::formatIsEpub(book)) {
+  if (!BookFusionDownload::formatIsSupported(book)) {
     {
       RenderLock lock(*this);
       state = ERROR;
@@ -358,7 +358,8 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
   // relative to the EPUB; landing it on disk first lets the Downloading card
   // show it above the title. Transient CDN failures get retried; the queued
   // "Connecting…" frame just paints after a lease releases.
-  Epub epub(filename, "/.crosspoint");
+  // A PDF's cover and metadata go to the EPUB it converts to (readerPath).
+  Epub epub(BookFusionDownload::readerPath(filename), "/.crosspoint");
   epub.clearCache();
   epub.setupCacheDir();
   const int coverHeight = UITheme::getInstance().getMetrics().homeCoverHeight;
@@ -366,7 +367,7 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
                                                       sizeof(downloadedCoverPath), hooks);
 
   const auto transfer =
-      BookFusionDownload::downloadEpub(book, partPath, filename, downloadUrl, sizeof(downloadUrl), hooks);
+      BookFusionDownload::downloadBook(book, partPath, filename, downloadUrl, sizeof(downloadUrl), hooks);
   if (transfer.urlError != BookFusionSyncClient::OK) {
     {
       RenderLock lock(*this);
@@ -666,8 +667,9 @@ void BookFusionBrowserActivity::loop() {
 void BookFusionBrowserActivity::activateSelectedBook() {
   if (selectedIndex < searchResult.count) {
     // Gate large image-heavy EPUBs behind a confirm screen — the API gives us
-    // download_size up front, so we can ask before spending the transfer. PDFs
-    // and other formats are rejected inside startDownload regardless.
+    // download_size up front, so we can ask before spending the transfer. A
+    // PDF is converted to text only, so its images cost nothing on the device;
+    // unsupported formats are rejected inside startDownload regardless.
     const auto& book = searchResult.books[selectedIndex];
     if (BookFusionDownload::formatIsEpub(book) && BookFusionDownload::isLarge(book)) {
       pendingDownloadIndex = selectedIndex;
@@ -970,7 +972,7 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
       [this](int index) { return downloadedFlags[index] ? UIIcon::Check : UIIcon::BookFusion; }, nullptr, false,
       nullptr, indicator);
 
-  // Overlay a strike-through on rows whose book isn't an EPUB so the user can
+  // Overlay a strike-through on rows whose format can't be read here (audio) so the user can
   // see the book exists but at a glance knows it can't be opened here. The rows
   // come from the theme's own geometry (so the overlay cannot page differently
   // from the list it marks up); only the in-row line offsets (title at itemY+7,
@@ -983,7 +985,7 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
     const int strikeLeft = metrics.contentSidePadding + 8;
     const int strikeRight = pageWidth - metrics.contentSidePadding - 8;
     for (int i = geo.pageStart; i < searchResult.count && i < geo.pageStart + geo.pageItems; ++i) {
-      if (BookFusionDownload::formatIsEpub(searchResult.books[i])) continue;
+      if (BookFusionDownload::formatIsSupported(searchResult.books[i])) continue;
       const int itemY = contentRect.y + (i % geo.pageItems) * geo.rowHeight;
       renderer.drawLine(strikeLeft, itemY + titleStrikeY, strikeRight, itemY + titleStrikeY, true);
       renderer.drawLine(strikeLeft, itemY + subtitleStrikeY, strikeRight, itemY + subtitleStrikeY, true);

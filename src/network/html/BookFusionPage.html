@@ -325,7 +325,7 @@
         }
         books.forEach((book, index) => {
           const row = document.createElement("div");
-          row.className = "book" + (book.epub ? "" : " unsupported");
+          row.className = "book" + (book.supported ? "" : " unsupported");
 
           if (book.cover) {
             const img = document.createElement("img");
@@ -363,7 +363,7 @@
           row.appendChild(bookActions(book, index, row));
           box.appendChild(row);
         });
-        // setBusy re-enables every control; keep non-EPUB rows locked.
+        // setBusy re-enables every control; keep unsupported rows locked.
         lockUnsupported();
       }
 
@@ -376,14 +376,17 @@
         return btn;
       }
 
-      // Download is always offered for EPUBs. Next to it: Unlink for a linked
-      // copy, a one-click Link for a file already under the download name, or
-      // a file picker for a book the reader got from somewhere else.
+      // Download is always offered for EPUBs and PDFs. Next to it: Unlink for a
+      // linked copy, a one-click Link for a file already under the download
+      // name, or a file picker for a book the reader got from somewhere else.
+      // A PDF is never linked by hand: the picker lists EPUBs, and the EPUB a
+      // PDF converts to stays unlinked so its position never overwrites the
+      // PDF's page on BookFusion.
       function bookActions(book, index, row) {
         const actions = document.createElement("div");
         actions.className = "book-actions";
-        if (!book.epub) {
-          const btn = actionButton("Not EPUB", false, () => {});
+        if (!book.supported) {
+          const btn = actionButton("Unsupported", false, () => {});
           btn.dataset.locked = "1";
           actions.appendChild(btn);
           return actions;
@@ -400,12 +403,18 @@
         }
         if (book.onCard && book.linked) {
           actions.appendChild(actionButton("Unlink", true, () => unlinkBook(book)));
+        } else if (isPdf(book)) {
+          // Download links it.
         } else if (book.onCard) {
           actions.appendChild(actionButton("Link", true, () => linkBook(book, book.path)));
         } else {
           actions.appendChild(actionButton("Link file…", true, () => togglePicker(book, row)));
         }
         return actions;
+      }
+
+      function isPdf(book) {
+        return (book.format || "").toLowerCase() === "pdf";
       }
 
       function basename(path) {
@@ -915,13 +924,15 @@
         if (!result) throw new Error("the reader stopped responding before it finished");
         if (!result.ok) throw new Error(result.error || "download failed");
         markDownloaded(book.id, result.path);
-        return "Saved to " + result.path + (result.cover ? "" : " (no cover)");
+        return "Saved to " + result.path + (result.cover ? "" : " (no cover)") +
+          (isPdf(book) ? "; converted to an EPUB when first opened on the reader" : "");
       }
 
       function download(index) {
         const book = state.books[index];
         if (!book) return;
-        if (book.size >= LARGE_BOOK_BYTES &&
+        // A PDF converts to text only, so its size says nothing about how it reads.
+        if (book.size >= LARGE_BOOK_BYTES && !isPdf(book) &&
             !confirm(book.title + " is " + formatSize(book.size) +
               ". Large, image-heavy books can be slow on the reader. Download anyway?")) {
           return;

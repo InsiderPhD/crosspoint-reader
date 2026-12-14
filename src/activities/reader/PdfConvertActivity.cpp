@@ -9,6 +9,7 @@
 #include <esp_task_wdt.h>
 
 #include "MappedInputManager.h"
+#include "RecentBooksStore.h"
 #include "components/UITheme.h"
 #include "pdf/PdfSdIo.h"
 
@@ -126,6 +127,9 @@ void PdfConvertActivity::convert() {
 
   if (result.status == pdf::Status::Ok) {
     if (Storage.rename(partPath.c_str(), epubPath.c_str())) {
+      // A PDF listed on Home before its first open (a BookFusion download) is the EPUB from now on;
+      // its cover path already points into the EPUB's cache. No entry: nothing changes.
+      RECENT_BOOKS.updatePath(pdfPath, epubPath, "", "");
       renderer.clearScreen();  // the framebuffer holds inflate history
       onSelectBook(epubPath);
       return;

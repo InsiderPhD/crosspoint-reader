@@ -199,7 +199,8 @@ void CrossPointWebServer::handleBookFusionShelves() {
 
 // GET /api/bookfusion/books?page=1&list=<filter>&shelf=<id>&q=<text>
 // -> {"page":1,"hasMore":bool,"total":N,"books":[{id,title,authors,format,
-//     size,cover,categories,bookshelves,lists,epub,onCard,path?,linked?}]}
+//     size,cover,categories,bookshelves,lists,supported,onCard,path?,linked?}]}
+// supported: EPUB or PDF (a PDF is converted to an EPUB on first open).
 // path (where the book is on the card) and linked (it carries this book's
 // BookFusion id) are present only when onCard.
 // list, shelf and q are alternatives, as on the device: q wins, then shelf.
@@ -274,7 +275,7 @@ void CrossPointWebServer::handleBookFusionBooks() {
     doc["categories"] = book.categories;
     doc["bookshelves"] = book.bookshelves;
     doc["lists"] = book.lists;
-    doc["epub"] = BookFusionDownload::formatIsEpub(book);
+    doc["supported"] = BookFusionDownload::formatIsSupported(book);  // EPUB or PDF
     doc["onCard"] = onCard;
     if (onCard) {
       doc["path"] = localPath;
@@ -327,8 +328,8 @@ void CrossPointWebServer::handleBookFusionDownload() {
     server->send(400, "application/json", "{\"ok\":false,\"error\":\"missing id or title\"}");
     return;
   }
-  if (!BookFusionDownload::formatIsEpub(*book)) {
-    server->send(400, "application/json", "{\"ok\":false,\"error\":\"only EPUB books can be downloaded\"}");
+  if (!BookFusionDownload::formatIsSupported(*book)) {
+    server->send(400, "application/json", "{\"ok\":false,\"error\":\"only EPUB and PDF books can be downloaded\"}");
     return;
   }
   // Pre-signed S3 URLs run past 2000 characters: 4 KB, heap for the same reason.
@@ -363,14 +364,15 @@ void CrossPointWebServer::handleBookFusionDownload() {
   };
 
   stream.stage("cover");
-  Epub epub(filename, "/.crosspoint");
+  // A PDF's cover and metadata go to the EPUB it converts to (readerPath).
+  Epub epub(BookFusionDownload::readerPath(filename), "/.crosspoint");
   epub.clearCache();
   epub.setupCacheDir();
   const int coverHeight = UITheme::getInstance().getMetrics().homeCoverHeight;
   char thumbPath[96] = {};
   bool coverOk = BookFusionDownload::prefetchCover(*book, epub, coverHeight, thumbPath, sizeof(thumbPath), hooks);
 
-  const auto transfer = BookFusionDownload::downloadEpub(*book, partPath, filename, urlBuf.get(),
+  const auto transfer = BookFusionDownload::downloadBook(*book, partPath, filename, urlBuf.get(),
                                                          BookFusionDownload::DOWNLOAD_URL_LEN, hooks);
   urlBuf.reset();
 

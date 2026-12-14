@@ -35,9 +35,17 @@ constexpr size_t DOWNLOAD_URL_LEN = 4096;
 // Fetch-and-convert attempts for the API cover before the EPUB transfer.
 constexpr int MAX_COVER_ATTEMPTS = 3;
 
-// Only EPUBs can be opened here; BookFusion also serves PDF and audio.
+// EPUBs are read as they are; PDFs are downloaded as .pdf and converted to an EPUB beside them on
+// first open (PdfConvertActivity, docs/pdf.md). BookFusion also serves audio, which is refused.
 bool formatIsEpub(const BookFusionBook& book);
+bool formatIsPdf(const BookFusionBook& book);
+inline bool formatIsSupported(const BookFusionBook& book) { return formatIsEpub(book) || formatIsPdf(book); }
 inline bool isLarge(const BookFusionBook& book) { return book.downloadSize >= LARGE_BOOK_WARN_BYTES; }
+
+// The EPUB the reader opens for a downloaded file: the file itself, or for "Book.pdf" the
+// "Book.epub" it is converted to. The book's cache (covers, BookFusion metadata) is that EPUB's,
+// so it is in place when the converted book first shows in the library.
+std::string readerPath(const std::string& filename);
 
 // Laid out by SETTINGS.bookfusionFolder ("/", "/Author/", "/BookFusion/" or "/BookFusion/Author/") and
 // SETTINGS.bookfusionFileName ("Title - Author.ext" or "Title.ext"), sanitized.
@@ -80,7 +88,7 @@ bool fetchCover(const BookFusionBook& book, const Epub& epub, int coverHeight, c
 bool prefetchCover(const BookFusionBook& book, const Epub& epub, int coverHeight, char* outThumbPath,
                    size_t outThumbPathLen, const Hooks& hooks);
 
-// Outcome of downloadEpub.
+// Outcome of downloadBook.
 struct TransferResult {
   // OK only when getDownloadUrl succeeded on every attempt that ran; anything
   // else aborted the transfer and dlResult is meaningless.
@@ -88,19 +96,22 @@ struct TransferResult {
   HttpDownloader::DownloadError dlResult = HttpDownloader::HTTP_ERROR;
 };
 
-// Fetch a fresh pre-signed URL and stream the EPUB into partPath, up to three
-// attempts (resuming the .part), then check it is a complete ZIP and rename it
-// to filename. urlBuf (DOWNLOAD_URL_LEN bytes) is caller-owned scratch: the
-// activity keeps it as a member, the web handler on the heap, rather than 4KB
-// on the stack here.
-TransferResult downloadEpub(const BookFusionBook& book, const std::string& partPath, const std::string& filename,
+// Fetch a fresh pre-signed URL and stream the book into partPath, up to three
+// attempts (resuming the .part), then check it is complete (an EPUB a ZIP with
+// its central directory, a PDF from %PDF- to %%EOF) and rename it to filename. urlBuf (DOWNLOAD_URL_LEN bytes) is
+// caller-owned scratch: the activity keeps it as a member, the web handler on the heap, rather than 4KB on the stack
+// here.
+TransferResult downloadBook(const BookFusionBook& book, const std::string& partPath, const std::string& filename,
                             char* urlBuf, size_t urlBufLen, const Hooks& hooks);
 
 // Everything after a successful transfer: sidecars, metadata cache, recent
 // books entry, BookFusion organisational metadata, a last cover attempt if
 // coverOk is false, and the user's BookFusion reading position. coverOk and
 // outThumbPath are updated if the late cover attempt succeeds. Returns whether
-// the EPUB metadata loaded; the book is on the card either way.
+// the EPUB metadata loaded; the book is on the card either way. `epub` is the
+// book at readerPath(filename). For a PDF there is no EPUB to load yet (it is
+// converted on first open) and no position to sync: the BookFusion position
+// of a PDF is not one of the converted EPUB's chapters. Returns true for it.
 bool finishDownload(const BookFusionBook& book, const std::string& filename, Epub& epub, int coverHeight, bool& coverOk,
                     char* outThumbPath, size_t outThumbPathLen, const Hooks& hooks);
 
