@@ -106,8 +106,13 @@ curl http://crosspoint.local/api/status
 | `uptime`   | number | Seconds since device boot                                 |
 | `device`   | string | Board name (`X3`, `X4`, or the S3 board's name)           |
 
-No `deviceId` is returned (upstream derives a per-plugin id from a device
-secret this firmware does not have), and `?plugin=` is ignored.
+On the boards with plugin support and with **Enable Plugins** on,
+`GET /api/status?plugin=<name>` (name up to 64 characters) also returns
+`deviceId`: 64 hex characters, the SHA-256 of a per-device secret and the
+lowercased plugin name, as upstream derives it. It is stable for one plugin on
+one device, differs between plugins, and reveals neither the secret nor the
+MAC address. The secret is 32 random bytes created on first use and kept in
+NVS (`devid` / `secret`); erasing NVS gives every plugin a new id.
 
 ---
 
@@ -598,10 +603,10 @@ is off. Full contract: [docs/sd-plugins.md](sd-plugins.md).
 | `GET /api/plugins` | discovered browser plugins `[{name, dir, title, mount}]` |
 | `GET /plugin?name=&file=` | a plugin's file; `ETag` (content MD5) + `Cache-Control: no-cache`, `304` on `If-None-Match` |
 | `GET /plugins-run` | headless page that runs plugin jobs |
-| `POST /api/relay` | outbound HTTP(S) on a plugin's behalf |
+| `POST /api/relay` | outbound HTTP(S) on a plugin's behalf; a response over the 32 KB cap answers `502 relay failed; large bodies need /api/fetch` |
 | `POST /api/fetch` | download a URL straight to SD |
 | `POST /api/crypto` | wolfCrypt primitives |
-| `POST /api/plugin-fs` | write a small file to SD |
+| `POST /api/plugin-fs` | write a small file to SD (up to 256 KB, sent as base64) |
 | `POST /api/plugin-jobs`, `GET /api/plugin-jobs/claim`, `POST /api/plugin-jobs/complete`, `GET /api/plugin-jobs/status` | plugin job queue |
 
 ---

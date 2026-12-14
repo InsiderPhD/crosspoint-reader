@@ -64,6 +64,10 @@ class GfxRenderer {
   // level for each 4-bit glyph coverage value (0 = white .. 15 = full coverage).
   uint16_t gray16Mask = gray16planes::bitPlaneMask(0);
   uint8_t gray16Level[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+  // The same for a 4-bit glyph whose values are coverage >> 4
+  // (EpdFontData::toneInTopBits): setGray16Levels copies gray16Level into it
+  // unless setGray16LevelsTopBits says otherwise.
+  uint8_t gray16LevelTopBits[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
   // The level for each 2-bit glyph tone (0 = white .. 3 = black); setGray16Levels
   // derives it from entries 0/5/10/15 unless setGray16Levels2Bit says otherwise.
   uint8_t gray16Level2Bit[4] = {0, 5, 10, 15};
@@ -306,8 +310,9 @@ class GfxRenderer {
 #if CROSSPOINT_VECTOR_FONTS
   const uint8_t* glyphActions8(RenderMode mode, bool state) const;
 #endif
+  // `toneInTopBits`: the font's EpdFontData::toneInTopBits, for a 4-bit glyph.
   void drawGlyphBitmap(const uint8_t* bitmap, int width, int height, const glyphBitmap::Frame& frame, uint8_t bits,
-                       RenderMode mode, bool state) const;
+                       RenderMode mode, bool state, bool toneInTopBits = false) const;
   void drawLine(int x1, int y1, int x2, int y2, bool state = true) const;
   void drawLine(int x1, int y1, int x2, int y2, int lineWidth, bool state) const;
   void drawArc(int maxRadius, int cx, int cy, int xDir, int yDir, int lineWidth, bool state) const;
@@ -431,9 +436,12 @@ class GfxRenderer {
   bool gray16ImagesDeferred() const { return gray16ImagesDeferred_; }
   // Level (0..15) for each 4-bit glyph coverage value; 2-bit glyphs take
   // entries 0/5/10/15 until setGray16Levels2Bit gives them their own, 1-bit
-  // glyphs 15.
+  // glyphs 15. A 4-bit glyph whose values are coverage >> 4
+  // (EpdFontData::toneInTopBits) takes the same table until
+  // setGray16LevelsTopBits gives it one built for those values.
   void setGray16Levels(const uint8_t levels[16]);
   void setGray16Levels2Bit(const uint8_t levels[4]);
+  void setGray16LevelsTopBits(const uint8_t levels[16]);
 #if CROSSPOINT_VECTOR_FONTS
   // Level (0..15) for each 8-bit glyph coverage value (TrueType glyphs kept at
   // 8 bpp, TtfEpdFont::setGray16Glyphs).

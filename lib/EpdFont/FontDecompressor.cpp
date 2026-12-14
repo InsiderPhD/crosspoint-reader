@@ -6,6 +6,14 @@
 
 #include <cstdlib>
 
+#include "GlyphRows.h"
+
+namespace {
+// Bits per pixel of a compressed font's glyphs: the converter compresses 2-bit
+// fonts and the 4-bit built-in reader fonts (fontconvert.py --4bit), never 1-bit.
+uint8_t glyphBits(const EpdFontData* fontData) { return fontData->is4Bit ? 4 : 2; }
+}  // namespace
+
 FontDecompressor::~FontDecompressor() { deinit(); }
 
 bool FontDecompressor::init() {
@@ -104,10 +112,11 @@ bool FontDecompressor::decompressGroup(const EpdFontData* fontData, uint16_t gro
 
 uint32_t FontDecompressor::getAlignedOffset(const EpdFontData* fontData, uint16_t groupIndex, uint32_t glyphIndex) {
   uint32_t offset = 0;
+  const uint8_t bits = glyphBits(fontData);
 
   auto accumGlyph = [&](const EpdGlyph& g) {
     if (g.width > 0 && g.height > 0) {
-      offset += ((g.width + 3) / 4) * g.height;
+      offset += glyphRows::alignedBytes(g.width, g.height, bits);
     }
   };
 
@@ -129,28 +138,9 @@ uint32_t FontDecompressor::getAlignedOffset(const EpdFontData* fontData, uint16_
   return offset;
 }
 
-void FontDecompressor::compactSingleGlyph(const uint8_t* alignedSrc, uint8_t* packedDst, uint8_t width,
-                                          uint8_t height) {
-  if (width == 0 || height == 0) return;
-  const uint32_t rowStride = (width + 3) / 4;
-  if (width % 4 == 0) {
-    memcpy(packedDst, alignedSrc, rowStride * height);
-    return;
-  }
-  uint8_t outByte = 0, outBits = 0;
-  uint32_t writeIdx = 0;
-  for (uint8_t y = 0; y < height; y++) {
-    for (uint8_t x = 0; x < width; x++) {
-      outByte = (outByte << 2) | ((alignedSrc[y * rowStride + x / 4] >> ((3 - (x % 4)) * 2)) & 0x3);
-      outBits += 2;
-      if (outBits == 8) {
-        packedDst[writeIdx++] = outByte;
-        outByte = 0;
-        outBits = 0;
-      }
-    }
-  }
-  if (outBits > 0) packedDst[writeIdx] = outByte << (8 - outBits);
+void FontDecompressor::compactSingleGlyph(const uint8_t* alignedSrc, uint8_t* packedDst, uint8_t width, uint8_t height,
+                                          uint8_t bits) {
+  glyphRows::compact(alignedSrc, packedDst, width, height, bits);
 }
 
 // --- getBitmap: page buffer → hot group → decompress ---
@@ -248,7 +238,7 @@ const uint8_t* FontDecompressor::getBitmap(const EpdFontData* fontData, const Ep
   }
 
   uint32_t alignedOff = getAlignedOffset(fontData, groupIndex, glyphIndex);
-  compactSingleGlyph(&hotGroup[alignedOff], hotGlyphBuf, glyph->width, glyph->height);
+  compactSingleGlyph(&hotGroup[alignedOff], hotGlyphBuf, glyph->width, glyph->height, glyphBits(fontData));
   stats.getBitmapTimeUs += micros() - tStart;
   return hotGlyphBuf;
 }
@@ -452,6 +442,7 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
   // Step 3b: Pre-scan to compute each needed glyph's byte-aligned offset within its group.
   // This avoids recomputing aligned offsets per group during extraction in step 4.
   uint32_t groupAlignedTracker[128] = {};  // running byte-aligned offset for each needed group
+  const uint8_t bits = glyphBits(fontData);
 
   if (fontData->glyphToGroup) {
     // Frequency-grouped: single O(totalGlyphs) pass through glyphToGroup
@@ -487,7 +478,7 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
       }
 
       if (glyph.width > 0 && glyph.height > 0) {
-        groupAlignedTracker[gpPos] += ((glyph.width + 3) / 4) * glyph.height;
+        groupAlignedTracker[gpPos] += glyphRows::alignedBytes(glyph.width, glyph.height, bits);
       }
     }
   } else {
@@ -513,7 +504,7 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
         }
 
         if (glyph.width > 0 && glyph.height > 0) {
-          alignedOff += ((glyph.width + 3) / 4) * glyph.height;
+          alignedOff += glyphRows::alignedBytes(glyph.width, glyph.height, bits);
         }
       }
     }
@@ -546,7 +537,8 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
       if (getGroupIndex(fontData, slot.glyphs[i].glyphIndex) != groupIdx) continue;
 
       const EpdGlyph& glyph = fontData->glyph[slot.glyphs[i].glyphIndex];
-      compactSingleGlyph(&tempBuf[slot.glyphs[i].alignedOffset], &slot.buffer[writeOffset], glyph.width, glyph.height);
+      compactSingleGlyph(&tempBuf[slot.glyphs[i].alignedOffset], &slot.buffer[writeOffset], glyph.width, glyph.height,
+                         bits);
       slot.glyphs[i].bufferOffset = writeOffset;
       writeOffset += glyph.dataLength;
     }

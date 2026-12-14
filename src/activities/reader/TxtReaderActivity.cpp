@@ -693,5 +693,10 @@ ScreenshotInfo TxtReaderActivity::getScreenshotInfo() const {
   info.totalPages = totalPages;
   info.progressPercent = totalPages > 0 ? static_cast<int>((currentPage + 1) * 100.0f / totalPages + 0.5f) : 0;
   if (info.progressPercent > 100) info.progressPercent = 100;
+  // Rounded down, 100 only on the last page (progressPercent rounds to nearest).
+  if (totalPages > 0) {
+    const int endPct = static_cast<int>((currentPage + 1) * 100LL / totalPages);
+    info.endProgressPercent = currentPage + 1 >= totalPages ? 100 : std::min(endPct, 99);
+  }
   return info;
 }

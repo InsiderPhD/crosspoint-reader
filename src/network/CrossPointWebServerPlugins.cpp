@@ -323,7 +323,12 @@ void CrossPointWebServer::handleRelay() {
   if (tooLarge) {
     LOG_ERR("WEB", "Relay response exceeds %u byte cap (url=%s); plugin should use /api/fetch",
             (unsigned)RELAY_BODY_LIMIT, url.c_str());
-    server->send(413, "application/json", "{\"error\":\"response too large, use /api/fetch\"}");
+    // Status and wording are upstream CrossPoint's, because plugins match on
+    // them to fall back to /api/fetch: the Plugin Hub looks for "/api/relay
+    // 502" or "large bodies need /api/fetch" before streaming its 38KB catalog
+    // to SD instead. This used to answer 413, which no plugin recognised, so
+    // the Hub's web page failed to list anything.
+    server->send(502, "application/json", "{\"error\":\"relay failed; large bodies need /api/fetch\"}");
     return;
   }
   if (status < 0) {
@@ -841,9 +846,13 @@ void CrossPointWebServer::handlePluginFs() {
   if (server->arg("enc") == "base64") {
     const size_t encLen = rawData.length();
     // Plugin files (config, token, rights, credential) are small; the cap also
-    // bounds the fallible resize below under -fno-exceptions.
+    // bounds the fallible resize below under -fno-exceptions. 256KB of file,
+    // upstream's limit for api.writeFile, so its base64 is a third longer.
+    // Both copies (the request String and `decoded`) come from PSRAM on the
+    // boards that build this file.
     static constexpr size_t kMaxPluginFile = 256 * 1024;
-    if (encLen > kMaxPluginFile) {
+    static constexpr size_t kMaxPluginFileBase64 = (kMaxPluginFile + 2) / 3 * 4;
+    if (encLen > kMaxPluginFileBase64) {
       server->send(413, "application/json", "{\"error\":\"too large\"}");
       return;
     }

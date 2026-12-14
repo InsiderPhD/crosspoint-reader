@@ -13,7 +13,8 @@ dictionary-download features stay on every board and are not affected.
 are not accepted as plugins: a folder whose name starts with `bookfusion` or
 `dictionar` (case-insensitive; the sd-plugins repository's `bookfusion` and
 `dictionaries` folders) is ignored by discovery, never served, and the plugin
-store cannot install it (`/api/plugin-fs` and `/api/fetch` answer 403). The
+store cannot install it (`/api/plugin-fs` and `/api/fetch` answer 403, and an
+on-device plugin store leaves those rows out of its list). The
 list is `PluginLocations::kNativeFeaturePrefixes`. Use the built-in BookFusion
 (File Transfer / Settings → System → BookFusion Sync) and the dictionary
 downloader (Settings → Dictionary) instead; two implementations of the same
@@ -62,6 +63,28 @@ still listed and can explain how to use it from the web UI. A README over
 pointing at the web Plugins tab. `title`/`description` are read from
 `manifest.json`, with `device.json` overriding when present.
 
+**The Plugin Hub.** Upstream's
+[Plugin Hub](https://github.com/crosspoint-reader/crosspoint-plugin-hub) is
+the plugin that lists, installs and updates the others, and its plugins are
+written against the contract in this document. While plugins are enabled and
+no `pluginhub` folder is installed, the picker's first row is **Plugin Hub**:
+Confirm asks, joins WiFi and downloads the Hub's four files (`manifest.json`,
+`device.json`, `plugin.js`, `README.md`) from the repository's `stable` branch
+into `/.crosspoint/plugins/pluginhub`. Holding Confirm on that row offers to
+hide it for good (`pluginHubPromptHidden` in the settings file). The web
+Plugins page shows an **Install Plugin Hub** card under the same condition,
+which has the device fetch the same files (`/api/fetch`).
+
+What does not carry over from the Hub's catalog:
+
+- `bookfusion` and `dictionaries`, refused as described above.
+- `protected-content` and `mec-livros`, which need the decrypt-on-read path
+  this fork does not carry (see "Not carried: protected content").
+- Plugins whose `device.json` uses sections this firmware (and upstream's)
+  does not read: `ui`, `cache`, `settings`, `native`, `dashboard`,
+  `local_library`, cursor paging, `auth.refresh`. They install, and whatever
+  part of them uses the documented schema works.
+
 **Uninstalling.** Holding Confirm for one second on a picker row (or a touch
 long-press on the row) asks to uninstall that plugin; confirming deletes its
 whole folder (`<root>/<name>`, only ever a direct child of a plugin root),
@@ -104,6 +127,19 @@ The host script itself (discovery, `plugin.js` loading, the `api` object and
 the job poller) is one shared asset, `GET /plugin-host.js` (also at
 `/js/plugin-host.js`, upstream's path): the Plugins page and `/plugins-run`
 load it, and a page a plugin brings can too.
+
+Error contract, shared with upstream's host so plugins can branch on it: a
+failed `api.relay`, `api.crypto`, `api.writeFile` or `api.fetchToSd` call
+throws an `Error` whose message is `<path> <status>: <detail>` (for example
+`/api/relay 502: relay failed; large bodies need /api/fetch`), with the HTTP
+status in `err.status` and the parsed JSON answer, when there was one, in
+`err.result`. A relay response over the 32 KB cap is that 502; the Plugin
+Hub reads it as "download this to SD with `api.fetchToSd` instead".
+`loadPlugins(mount, beforeLoad)` resolves `true` when the plugin list was
+read and `false` when it could not be.
+
+A plugin that needs a stable identifier for this device reads `deviceId`
+from `GET /api/status?plugin=<its name>` (see `webserver-endpoints.md`).
 
 Plugin files are served by `GET /plugin?name=&file=` with an `ETag` (MD5 of
 the file's content) and `Cache-Control: no-cache`: the browser keeps the file
@@ -331,7 +367,13 @@ Two browse formats:
     "sidecar": {                            // optional per-book metadata file
       "path": "{dest}.meta.json",             // the book metadata sidecar convention (see plugin-events.md)
       "body": "{\"book_id\":{id}}"
-    }
+    },
+    "bundle": {                             // optional: install several files per item
+      "base": "base",                       // item field: URL prefix the file names join
+      "files": "files",                     // item field: array of relative file names
+      "subdir": "{id}"                      // folder under dest_dir (default "{id}")
+    }                                       // replaces the single-file download; see
+                                            // "Bundle install" under Behavior
   },
 
   "auth": {                                 // optional on-device sign-in
@@ -457,6 +499,19 @@ Two browse formats:
   With `resolve_urls`, server-relative URLs resolve against the browse URL's
   origin. A `config.file` lets values like a server URL and credentials be
   user-entered (via a browser `plugin.js`) rather than baked into the manifest.
+- **Bundle install**: with `download.bundle`, Confirm downloads every file
+  the item lists into `dest_dir/<subdir>`. Each file arrives as `<name>.new`
+  and replaces the old one only after all of them have downloaded, so a
+  failed or cancelled update leaves the installed version as it was (at most
+  `.new` leftovers, overwritten by the next attempt). A file name with `..`,
+  a backslash, or a credential-file name is refused. When `dest_dir` is a
+  plugin root and `subdir` is `{id}`, the catalog is a plugin store: a plugin
+  already installed under another root is updated where it is, and names the
+  firmware refuses are not listed.
+- **Half-installed plugins**: a plugin folder holding a file named
+  `.installing` is skipped by discovery and never served. The Plugin Hub
+  writes that marker before the first file of an install or update and
+  removes it after the last; an on-device bundle install removes it too.
 - **After download**: the book's layout cache is invalidated and the optional
   sidecar is written. Downloading a book the Library lists (`.epub`, `.xtc`)
   also marks the Library index stale, so the book appears the next time the
@@ -617,9 +672,10 @@ browser-side.
 |---|---|
 | Outbound HTTP(S), any method (CORS-free) | `api.relay(method, url, headers, body)` |
 | Download a URL straight to SD | `api.fetchToSd(url, dest, headers, {method, body})` (options optional; `body` is a string up to 4 KB; with a method other than GET, or a non-empty body, the request is sent once with no resume, and on failure the thrown error carries the `/api/fetch` result in `err.result`) |
-| Write a small file to SD | `api.writeFile(path, base64)` |
+| Write a small file to SD (up to 256 KB) | `api.writeFile(path, base64)` |
 | The plugin's own folder (keep files beside yourself) | `api.dir` (`<root>/<name>`, from `/api/plugins`) |
 | Crypto (hash, HMAC, AES, RSA, PKCS#12) | `api.crypto(op, fields)` |
+| A per-plugin id for this device | `deviceId` from `/api/status?plugin=<name>` |
 | Create / delete / move SD files | same-origin `/mkdir`, `/delete`, `/move` |
 | On-device catalog/browse/download | `device.json` (this document) |
 | External app triggers an action | `api.registerAction(name, fn)` + `/api/plugin-jobs` |

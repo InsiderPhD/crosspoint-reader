@@ -892,6 +892,10 @@ class CrossPointSettings {
   // files. Exists on every build so settings.json round-trips; the UI only on
   // the boards that build plugins (CROSSPOINT_SD_PLUGINS).
   uint8_t pluginsEnabled = 0;
+  // 1 = the Plugins list no longer offers to install the Plugin Hub (the user
+  // held the row and hid it). Same key and meaning as upstream CrossPoint's;
+  // persisted on every build, with no Settings row of its own.
+  uint8_t pluginHubPromptHidden = 0;
   // Full Touch (X4 Pro): taps hit-test the drawn UI directly (tap a row to
   // select and activate it) and every screen draws the tappable action bar. No
   // longer a choice -- the X4 Pro has no front buttons, so it is always on

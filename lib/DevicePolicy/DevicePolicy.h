@@ -177,3 +177,26 @@
 #ifndef CROSSPOINT_EPUB_BLOCK_FONT_SIZES
 #define CROSSPOINT_EPUB_BLOCK_FONT_SIZES 1
 #endif
+
+// --- Built-in reader font in sixteen levels ------------------------------------
+//
+// The built-in Bookerly is a 2-bit font: four tones a pixel, which is all the
+// B/W and 4-tone text paths can show. On a 16-level text page it still has only
+// those four, so a diagonal stroke steps where a TrueType or 4-bit SD font is
+// smooth. A board with this on links the same fonts with 4-bit glyphs instead
+// (lib/EpdFont/builtinFonts/4bit/, fontconvert.py --4bit): the 16-level planes
+// draw all sixteen values, and every other path takes the top two bits, which
+// are exactly the 2-bit font (EpdFontData::toneInTopBits).
+//
+// It costs about 150 KB of flash (341 KB of glyph data against 191 KB) and
+// doubles the glyph bytes a page keeps decompressed, so it is on only where a
+// 16-level text path exists and RAM is not the constraint: the Picco. The X3
+// draws 16-level text too, but on the C3's heap; it keeps the 2-bit fonts, and
+// 4-bit SD fonts remain its route to sixteen levels.
+#ifndef CROSSPOINT_BUILTIN_FONTS_4BIT
+#if defined(FREEINK_DEVICE_PICCO) && FREEINK_DEVICE_PICCO
+#define CROSSPOINT_BUILTIN_FONTS_4BIT 1
+#else
+#define CROSSPOINT_BUILTIN_FONTS_4BIT 0
+#endif
+#endif

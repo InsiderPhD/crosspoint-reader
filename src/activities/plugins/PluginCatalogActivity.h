@@ -35,6 +35,9 @@ struct PluginRef {
   // device.json has browse.url: an openable catalog. An events-only
   // device.json (background plugin) opens its info screen instead.
   bool hasCatalog = false;
+  // Not a plugin on the card: the picker's "Plugin Hub" row, shown while the
+  // Hub is not installed. Opening it installs the Hub; a hold hides the row.
+  bool hubInstaller = false;
 };
 
 // Scans every plugin folder across the SD plugin roots. Called on demand
@@ -226,6 +229,10 @@ class PluginCatalogActivity final : public Activity {
   // A PluginInfoActivity (web-only plugin info, a list notice, item details)
   // is pushed on top; this screen's input is parked until it returns.
   bool infoOpen = false;
+  // The Plugin Hub is being installed from the picker's row: the catalog
+  // states (Wi-Fi check, downloading, done / error) run without a device.json,
+  // and every way out of them returns to the picker.
+  bool hubInstall = false;
   std::vector<Item> items;
   // Highlighted row of whichever list state is showing (picker rows, browse
   // lists, or pager rows + items while browsing).
@@ -334,6 +341,12 @@ class PluginCatalogActivity final : public Activity {
   bool handlePickerHold();
   // Asks, then deletes the picker row's plugin folder (upstream CrossPoint #4100).
   void confirmUninstallPlugin(int index);
+  // The picker's Plugin Hub row (upstream CrossPoint #3877): asks, joins Wi-Fi
+  // and installs the Hub's four files as a bundle; a hold on the row asks to
+  // hide it instead (pluginHubPromptHidden).
+  void confirmInstallPluginHub();
+  void confirmHidePluginHubRow();
+  void installPluginHub();
   // Row dispatch: pager rows page, picker rows pick, item rows open/download.
   void activateIndex(int index);
   void activateItem(int itemIndex);  // XML list: navigate into a folder, else details/download

@@ -77,6 +77,21 @@ inline constexpr const char* kNativeFeaturePrefixes[] = {"bookfusion", "dictiona
 // True when `name` is a plugin folder the native feature set supersedes.
 bool isNativeFeature(const char* name);
 
+// Upstream CrossPoint's Plugin Hub installer writes this file into the plugin
+// folder while it swaps new files in and removes it when done. A folder that
+// still holds it was interrupted mid-install: discovery skips it (it may mix
+// old and new files) until a reinstall completes and clears the marker. Honoured
+// here so a card that met that fate on upstream firmware behaves the same.
+inline constexpr const char* kInstallMarker = ".installing";
+
+// True when `dir` (no trailing slash) is one of the plugin roots.
+inline bool isPluginRoot(const std::string& dir) {
+  for (const char* root : kRoots) {
+    if (dir == root) return true;
+  }
+  return false;
+}
+
 // Scans every root. The earliest root containing a folder name claims it —
 // matching findPluginDir, which serves that folder's files — and folders with
 // none of the marker files are omitted. This is the single definition of

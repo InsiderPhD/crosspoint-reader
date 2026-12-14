@@ -5,9 +5,8 @@
 
 #include "BitMatrix8.h"
 
-// Byte-at-a-time glyph blitters for 1-bit and 2-bit packed glyphs. glyphBitmap::draw() (GlyphBitmap.h) hands a
-// glyph here when it is whole (no caller clip) and its pixels are 1 or 2 bits; 4-bit and 8-bit glyphs and
-// clipped glyphs keep the per-pixel path.
+// Byte-at-a-time glyph blitters for 1-bit, 2-bit and 4-bit packed glyphs. glyphBitmap::draw() (GlyphBitmap.h) hands
+// a glyph here when it is whole (no caller clip); 8-bit glyphs and clipped glyphs keep the per-pixel path.
 //
 // The per-pixel path costs one read-modify-write of a framebuffer byte per inked pixel. Here a glyph row is read
 // eight pixels at a time and merged into a physical row as one or two byte writes:
@@ -136,6 +135,28 @@ inline uint8_t pen1(const uint8_t ink, const uint8_t present, const uint16_t bit
   return f;
 }
 
+// Both pens' bytes for up to eight pixels of a 4-bit glyph from pixel `p` on (two pixels a byte, high nibble first,
+// rows packed tight so a row may start on either nibble): bit 7 - k set where pixel k's value takes the pen, the
+// lower (8 - count) bits zero. Sixteen values do not fold into word-wide selectors as four do (penFlags), so the
+// values are read one by one; what the chunk saves is the framebuffer side, one merge instead of a read-modify-write
+// per painted pixel.
+struct Pens {
+  uint8_t set;
+  uint8_t clear;
+};
+
+inline Pens pens4(const uint8_t* const bitmap, int p, const int count, const uint16_t setBits,
+                  const uint16_t clearBits) {
+  uint32_t set = 0;
+  uint32_t clear = 0;
+  for (int k = 0; k < count; k++, p++) {
+    const uint32_t value = (bitmap[p >> 1] >> ((p & 1) ? 0 : 4)) & 0x0Fu;
+    set = (set << 1) | ((setBits >> value) & 1u);
+    clear = (clear << 1) | ((clearBits >> value) & 1u);
+  }
+  return {static_cast<uint8_t>(set << (8 - count)), static_cast<uint8_t>(clear << (8 - count))};
+}
+
 // Glyph x runs along physical x: each glyph row is one physical row, drawn in chunks of eight pixels.
 inline void blitRows(const uint8_t* bitmap, const int width, const int height, const uint8_t bits,
                      const uint16_t setBits, const uint16_t clearBits, const Placement& p) {
@@ -156,6 +177,10 @@ inline void blitRows(const uint8_t* bitmap, const int width, const int height, c
         const uint32_t valid = valid2(count);
         set8 = static_cast<uint8_t>(bitMatrix::gatherPairs(penFlags(w, valid, setSel)));
         clear8 = static_cast<uint8_t>(bitMatrix::gatherPairs(penFlags(w, valid, clearSel)));
+      } else if (bits == 4) {
+        const Pens pens = pens4(bitmap, rowStart + gx, count, setBits, clearBits);
+        set8 = pens.set;
+        clear8 = pens.clear;
       } else {
         const uint8_t ink = bits1(bitmap, rowStart + gx, count);
         const auto present = static_cast<uint8_t>(0xFF << (8 - count));
@@ -222,12 +247,20 @@ inline void blitColumns(const uint8_t* bitmap, const int width, const int height
         loC = bitMatrix::rowsFromPairs(pairC[2], pairC[3]);
       } else {
         const auto present = static_cast<uint8_t>(0xFF << (8 - cols));
-        int bit = gy * width + gx;
+        int bit = gy * width + gx;  // the row's first pixel: a bit position at 1 bit, a pixel index at 4
         for (int r = 0; r < count; r++, bit += width) {
           const int slot = p.dyX > 0 ? r : count - 1 - r;
-          const uint8_t ink = bits1(bitmap, bit, cols);
-          const uint32_t s = pen1(ink, present, setBits);
-          const uint32_t c = pen1(ink, present, clearBits);
+          uint32_t s;
+          uint32_t c;
+          if (bits == 4) {
+            const Pens pens = pens4(bitmap, bit, cols, setBits, clearBits);
+            s = pens.set;
+            c = pens.clear;
+          } else {
+            const uint8_t ink = bits1(bitmap, bit, cols);
+            s = pen1(ink, present, setBits);
+            c = pen1(ink, present, clearBits);
+          }
           if (slot < 4) {
             hiS |= s << (24 - 8 * slot);
             hiC |= c << (24 - 8 * slot);
@@ -252,8 +285,8 @@ inline void blitColumns(const uint8_t* bitmap, const int width, const int height
   }
 }
 
-// Draw a whole 1-bit or 2-bit glyph (rows contiguous, MSB first) into the band `p` describes. Pens as GlyphBitmap.h's
-// Levels: bit n of setBits / clearBits for source value n.
+// Draw a whole 1-bit, 2-bit or 4-bit glyph (rows contiguous, MSB first) into the band `p` describes. Pens as
+// GlyphBitmap.h's Levels: bit n of setBits / clearBits for source value n.
 inline void blit(const uint8_t* bitmap, const int width, const int height, const uint8_t bits, const uint16_t setBits,
                  const uint16_t clearBits, const Placement& p) {
   if (p.dxX != 0) {

@@ -350,12 +350,21 @@
 
   <div id="plugin-container"></div>
 
+  <div class="card" id="hub-card" hidden>
+    <h2>Plugin Hub</h2>
+    <p>
+      The Plugin Hub lists the community's plugins and installs or updates them for you, here and on the reader.
+      Installing it downloads four small files from GitHub to <code>/.crosspoint/plugins/pluginhub</code>.
+    </p>
+    <button id="hubInstallBtn" class="save-btn" onclick="installPluginHub()">Install Plugin Hub</button>
+    <p id="hubInstallStatus" class="install-status"></p>
+  </div>
+
   <div class="card" id="plugin-install-card">
     <h2>Install a plugin</h2>
     <p>
       Choose a plugin .zip. It is expanded in your browser and written to the SD card one file at a time, so a
-      large plugin takes a moment. Installing the Plugin Store this way is how you get the rest without pulling
-      the card.
+      large plugin takes a moment. For plugins the Plugin Hub does not list.
     </p>
     <input type="file" id="pluginZip" accept=".zip,application/zip" class="file-input" />
     <button id="pluginInstallBtn" class="save-btn" onclick="installPluginZip()">Install</button>
@@ -396,6 +405,39 @@
     await loadInstalled();
   })();
 
+  // The Plugin Hub (crosspoint-reader/crosspoint-plugin-hub) installs every
+  // other plugin, so the page offers to fetch it while it is missing. The same
+  // four files, from the same `stable` branch, as the reader's Plugins list
+  // installs. Each goes through /api/fetch: the device downloads it, so the
+  // browser needs no access to GitHub.
+  const HUB_BASE = 'https://raw.githubusercontent.com/crosspoint-reader/crosspoint-plugin-hub/stable/';
+  const HUB_DIR = '/.crosspoint/plugins/pluginhub';
+  // manifest.json last: until it lands the folder has no version, so a
+  // download that stops half way still reads as incomplete below.
+  const HUB_FILES = ['README.md', 'plugin.js', 'device.json', 'manifest.json'];
+
+  async function installPluginHub() {
+    const button = document.getElementById('hubInstallBtn');
+    const status = document.getElementById('hubInstallStatus');
+    button.disabled = true;
+    status.style.color = '';
+    try {
+      for (let i = 0; i < HUB_FILES.length; i++) {
+        status.textContent = 'Downloading ' + (i + 1) + '/' + HUB_FILES.length + ': ' + HUB_FILES[i];
+        const result = await CrossPoint.fetchToSd('pluginhub', HUB_BASE + HUB_FILES[i], HUB_DIR + '/' + HUB_FILES[i], {});
+        if (result.error || !(result.status >= 200 && result.status < 300)) {
+          throw new Error(HUB_FILES[i] + ' (' + (result.error || 'HTTP ' + result.status) + ')');
+        }
+      }
+      status.textContent = 'Plugin Hub installed. Reloading...';
+      setTimeout(() => window.location.reload(), 1200);
+    } catch (e) {
+      status.style.color = '#e74c3c';
+      status.textContent = 'Install failed: ' + ((e && e.message) || e) + '. Check the reader\'s Wi-Fi and try again.';
+      button.disabled = false;
+    }
+  }
+
   // Every plugin folder on the card, including ones with no page of their own
   // (data-only plugins such as sleep-screen values), with a Remove each.
   async function loadInstalled() {
@@ -416,6 +458,10 @@
       note.textContent = 'Plugins are off. Turn on Settings → System → Enable Plugins to list and use them.';
       return;
     }
+    // Offer the Plugin Hub while it is absent or incomplete (a download that
+    // stopped half way leaves a folder without all three of these).
+    const hub = data.plugins.find((p) => p.name.toLowerCase() === 'pluginhub');
+    document.getElementById('hub-card').hidden = Boolean(hub && hub.web && hub.device && hub.version);
     if (!data.plugins.length) {
       note.textContent = 'No plugins on the SD card yet.';
       return;

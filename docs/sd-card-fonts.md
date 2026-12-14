@@ -134,6 +134,11 @@ name (for example `MyFont16`) so it can sit beside the 2-bit build.
 `build-sd-fonts.py` takes the same `--4bit` / `--gamma` switches, or per
 family `four_bit: true` and `gamma:` keys in `sd-fonts.yaml`.
 
+The built-in Bookerly needs none of this on the Picco: that firmware links a
+16-level render of it (`lib/EpdFont/builtinFonts/4bit/`), so 16-Level Text is
+smooth with the default font. The X3 keeps the 2-bit Bookerly, which has four
+tones in every mode; a 4-bit SD font is its route to sixteen.
+
 ### Available Unicode interval presets
 
 | Preset | Coverage |

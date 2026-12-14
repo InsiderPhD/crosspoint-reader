@@ -230,7 +230,7 @@ void emit(const Event e, const Var* vars, const size_t varCount) {
   if (!anySubscriber(e)) return;
   TableLock lock;
 
-  // {"e":"reader.exit","id":"3fa9c21b-7","ts":1734212345,"vars":{"book":"...","percent":"74"}}
+  // {"e":"reader.exit","id":"3fa9c21b-7","ts":1734212345,"vars":{"book":"...","percent":"74","end_percent":"75"}}
   JsonDocument doc;
   doc["e"] = EVENT_NAMES[static_cast<size_t>(e)];
   // Unique id for server-side dedupe of at-least-once delivery: a per-boot
@@ -545,6 +545,7 @@ struct ReaderSnapshot {
   int page = 0;
   int totalPages = 0;
   int percent = 0;
+  int endPercent = 0;  // progress at the bottom of the page; 100 = book finished
   uint32_t ms = 0;
 };
 portMUX_TYPE snapshotMux = portMUX_INITIALIZER_UNLOCKED;
@@ -629,10 +630,11 @@ void flushSession() {
 void closeBook() {
   if (openBook.empty()) return;
   flushSession();
-  char percent[8];
+  char percent[8], endPercent[8];
   snprintf(percent, sizeof(percent), "%d", shown.percent);
-  const Var vars[] = {{"book", openBook.c_str()}, {"percent", percent}};
-  emit(Event::ReaderExit, vars, 2);
+  snprintf(endPercent, sizeof(endPercent), "%d", shown.endPercent);
+  const Var vars[] = {{"book", openBook.c_str()}, {"percent", percent}, {"end_percent", endPercent}};
+  emit(Event::ReaderExit, vars, 3);
   openBook.clear();
 }
 
@@ -664,6 +666,7 @@ void noteReaderRender(const ScreenshotInfo& info, const bool onScreen) {
   latest.page = info.currentPage;
   latest.totalPages = info.totalPages;
   latest.percent = info.progressPercent;
+  latest.endPercent = info.endProgressPercent;
   latest.ms = millis();
   taskEXIT_CRITICAL(&snapshotMux);
 }
@@ -700,6 +703,7 @@ void pollReader() {
   // running dwell instead of restarting it.
   if (now.spine == shown.spine && now.page == shown.page) {
     shown.percent = now.percent;
+    shown.endPercent = now.endPercent;
     return;
   }
   session.onPage(now.ms, epoch, now.percent * 100, isForwardTurn(shown, now));
@@ -715,10 +719,11 @@ void prepareSleep(const bool allowNetwork) {
   pollReader();  // fold in the page on screen
   flushSession();
   if (!openBook.empty()) {
-    char percent[8];
+    char percent[8], endPercent[8];
     snprintf(percent, sizeof(percent), "%d", shown.percent);
-    const Var vars[] = {{"book", openBook.c_str()}, {"percent", percent}};
-    emit(Event::SleepEnter, vars, 2);
+    snprintf(endPercent, sizeof(endPercent), "%d", shown.endPercent);
+    const Var vars[] = {{"book", openBook.c_str()}, {"percent", percent}, {"end_percent", endPercent}};
+    emit(Event::SleepEnter, vars, 3);
   } else {
     emit(Event::SleepEnter, nullptr, 0);
   }

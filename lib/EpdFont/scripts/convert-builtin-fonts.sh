@@ -37,12 +37,24 @@ READER_EXCLUDE_INTERVALS=(
 READER_FONT_STYLES=("Regular" "Italic" "Bold")
 BOOKERLY_FONT_SIZES=(8 10 12 14)
 
+# Each reader font is generated twice from the same FreeType render: 2-bit
+# (four tones) for every board, and 4-bit (sixteen levels) under 4bit/ for
+# boards that draw 16-level text from the built-in font
+# (CROSSPOINT_BUILTIN_FONTS_4BIT, lib/DevicePolicy: the Picco). A build links
+# one of the two (all.h). The 4-bit value's top two bits are the 2-bit tone, so
+# such a board draws everything else exactly as the 2-bit font would;
+# verify_compression.py --parent-of checks that pixel by pixel below.
+mkdir -p ../builtinFonts/4bit
+
 for size in ${BOOKERLY_FONT_SIZES[@]}; do
   for style in ${READER_FONT_STYLES[@]}; do
     font_name="bookerly_${size}_$(echo $style | tr '[:upper:]' '[:lower:]')"
     font_path="../builtinFonts/source/Bookerly/Bookerly-${style}.ttf"
     output_path="../builtinFonts/${font_name}.h"
     python3 fontconvert.py $font_name $size $font_path --2bit --compress --pnum "${READER_EXCLUDE_INTERVALS[@]}" > $output_path
+    echo "Generated $output_path"
+    output_path="../builtinFonts/4bit/${font_name}.h"
+    python3 fontconvert.py $font_name $size $font_path --4bit --compress --pnum "${READER_EXCLUDE_INTERVALS[@]}" > $output_path
     echo "Generated $output_path"
   done
 done
@@ -65,4 +77,5 @@ python3 fontconvert.py notosans_8_regular 8 ../builtinFonts/source/NotoSans/Noto
 
 echo ""
 echo "Running compression verification..."
-python verify_compression.py ../builtinFonts/
+python3 verify_compression.py ../builtinFonts/
+python3 verify_compression.py ../builtinFonts/4bit/ --parent-of ../builtinFonts/

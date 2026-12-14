@@ -29,12 +29,7 @@ window.CrossPoint = window.CrossPoint || {
     if (this._actionBusy) return;
     this._actionBusy = true;
     try {
-      if (this._pendingCompletion) {
-        try {
-          await this._post('/api/plugin-jobs/complete', this._pendingCompletion);
-          this._pendingCompletion = null;
-        } catch (e) { return; }
-      }
+      if (this._pendingCompletion && !(await this._sendCompletion())) return;
       for (const plugin of Object.keys(this._actions)) {
         let job;
         try { job = await (await fetch('/api/plugin-jobs/claim?plugin=' + encodeURIComponent(plugin))).json(); }
@@ -50,25 +45,44 @@ window.CrossPoint = window.CrossPoint || {
           catch (e) { result = { error: String((e && e.message) || e) }; }
         }
         this._pendingCompletion = { id: job.id, ok, result };
-        try {
-          await this._post('/api/plugin-jobs/complete', this._pendingCompletion);
-          this._pendingCompletion = null;
-        } catch (e) { return; }
+        if (!(await this._sendCompletion())) return;
       }
     } finally {
       this._actionBusy = false;
     }
   },
-  async _post(path, body) {
-    const r = await fetch(path, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-    });
+  // Posts the pending completion; false means retry on the next poll. A 4xx
+  // is final (the job was recycled, or the result is over the size limit):
+  // drop it rather than retry forever. Transport errors and 5xx retry.
+  async _sendCompletion() {
+    try {
+      await this._post('/api/plugin-jobs/complete', this._pendingCompletion);
+    } catch (e) {
+      if (!(e.status >= 400 && e.status < 500)) return false;
+    }
+    this._pendingCompletion = null;
+    return true;
+  },
+  // A device error rejects with "<path> <status>: <error>", the message
+  // upstream CrossPoint's host produces, plus err.status and, when the device
+  // answered JSON, err.result. Plugins match on all three (the Plugin Hub on
+  // "/api/relay 502", others on err.status).
+  async _readResponse(r, path) {
     if (!r.ok) {
-      let detail = '';
-      try { detail = (await r.json()).error || ''; } catch (e) {}
-      throw new Error(path + ' ' + r.status + (detail ? ': ' + detail : ''));
+      let result = null;
+      try { result = await r.json(); } catch (e) {}
+      const detail = (result && result.error) || '';
+      const err = new Error(path + ' ' + r.status + (detail ? ': ' + detail : ''));
+      err.status = r.status;
+      if (result) err.result = result;
+      throw err;
     }
     return r.json();
+  },
+  async _post(path, body) {
+    return this._readResponse(await fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }), path);
   },
   // Device capabilities a page can't do itself. relay() resolves to
   // { status, body, headers }, where headers is an ordered list of
@@ -103,12 +117,7 @@ window.CrossPoint = window.CrossPoint || {
       headers: { 'Content-Type': 'text/plain' },
       body: dataB64 || ''
     });
-    if (!r.ok) {
-      let detail = '';
-      try { detail = (await r.json()).error || ''; } catch (e) {}
-      throw new Error('/api/plugin-fs ' + r.status + (detail ? ': ' + detail : ''));
-    }
-    return r.json();
+    return this._readResponse(r, '/api/plugin-fs');
   },
   // Same gate the BookFusion browser applies on-device: it knows download_size
   // from its API and asks before spending the transfer. A plugin fetching an
@@ -169,15 +178,24 @@ window.CrossPoint = window.CrossPoint || {
   }
 };
 
-async function loadPlugins(mount) {
+// beforeLoad runs once, before the first matching plugin script; a failure
+// there does not stop the plugins from loading. Resolves to false when the
+// plugin list cannot be loaded, true otherwise (upstream's contract, which a
+// page a plugin brings may rely on).
+async function loadPlugins(mount, beforeLoad) {
   const host = document.getElementById('plugin-container');
-  if (!host) return;
+  if (!host) return false;
   let list;
-  try { list = await (await fetch('/api/plugins')).json(); } catch (e) { return; }
+  try { list = await (await fetch('/api/plugins')).json(); } catch (e) { return false; }
+  if (!Array.isArray(list)) return false;  // e.g. an error object
   for (const p of list) {
     // A null mount loads everything: the headless runner page hosts all
     // plugins so any registered action can execute there.
     if (mount && (p.mount || 'settings') !== mount) continue;
+    if (beforeLoad) {
+      try { await beforeLoad(); } catch (e) { console.warn('Plugin preload failed:', e); }
+      beforeLoad = null;
+    }
     const container = document.createElement('div');
     container.className = 'card';
     container.id = 'plugin-' + p.name;
@@ -218,4 +236,5 @@ async function loadPlugins(mount) {
       container.replaceChildren(h, msg);
     }
   }
+  return true;
 }

@@ -147,9 +147,18 @@ typedef struct {
   /// Glyph bitmaps are 4 bits per pixel (coverage 0 white .. 15 black, two
   /// pixels per byte, high nibble first, rows bit-contiguous): a 4-bit .cpfont
   /// (flags 0x0002) or a TtfEpdFont face kept for the 16-level display path.
-  /// Zero (false) for every built-in font and 2-bit SD font; the built-in
-  /// aggregate initialisers end before this member, so it is value-initialised.
+  /// Zero (false) for every 2-bit font; the 2-bit built-in aggregate
+  /// initialisers end before this member, so it is value-initialised.
   bool is4Bit;
+
+  /// 4-bit glyphs only: a value's top two bits are the pixel's 2-bit tone. The
+  /// value is FreeType's coverage >> 4, which the built-in converter cuts to
+  /// 2 bits at 4 / 8 / 12, so everything outside the 16-level planes draws the
+  /// font bit-identical to its 2-bit build (epdFontTone4 below). Set by
+  /// fontconvert.py --4bit: the built-in reader fonts of a
+  /// CROSSPOINT_BUILTIN_FONTS_4BIT board. False for a 4-bit .cpfont, whose
+  /// levels are round(15 x coverage) and fold onto the nearest of the four tones.
+  bool toneInTopBits;
 
 #if CROSSPOINT_VECTOR_FONTS
   /// Runtime vector fonts (TtfEpdFont) only; nullptr for every built-in and SD
@@ -167,3 +176,10 @@ typedef struct {
   bool is8Bit;
 #endif
 } EpdFontData;
+
+/// The 2-bit tone (0 white .. 3 black) a 4-bit glyph value draws as outside the
+/// 16-level planes: its top two bits for a font cut from 2-bit coverage
+/// (EpdFontData::toneInTopBits), otherwise the nearest of the four tones.
+constexpr uint8_t epdFontTone4(const uint8_t value, const bool toneInTopBits) {
+  return static_cast<uint8_t>(toneInTopBits ? value >> 2 : (value + 2) / 5);
+}

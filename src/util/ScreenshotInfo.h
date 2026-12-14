@@ -9,4 +9,8 @@ struct ScreenshotInfo {
   int currentPage = 0;      // 1-based page number
   int totalPages = 0;       // Total pages in chapter (EPUB) or book (TXT/XTC)
   int progressPercent = 0;  // 0-100 whole-book progress
+  // 0-100 whole-book progress at the bottom of the visible page, rounded down;
+  // 100 only on the book's last page. Plugin events send it as `end_percent`
+  // (upstream CrossPoint #4201): a book is finished when it reads 100.
+  int endProgressPercent = 0;
 };

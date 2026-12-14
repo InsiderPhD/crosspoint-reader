@@ -4426,11 +4426,14 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
   uint8_t* const bwFrame = gray16Buffer + levelBytes;
   uint8_t* const fb = renderer.getFrameBuffer();
   memcpy(bwFrame, fb, frameBytes);  // the B/W page just rendered
-  // Level tables for 2-bit glyphs (UI fonts: 16 entries) and 8-bit TrueType
-  // glyphs (256): the tone, the base (deep levels black) and the soft plane.
-  // Static, 816 bytes: built once from the driver's measured tones and paths,
-  // Picco (S3) only.
+  // Level tables per glyph format: 4-bit coverage (16 entries: a 4-bit SD
+  // font, and the 2-bit fonts' four tones at entries 0/5/10/15), the built-in
+  // reader fonts' 4-bit values (16, coverage >> 4) and 8-bit TrueType glyphs
+  // (256). For each, the tone, the base (deep levels black) and the soft
+  // plane. Static, 864 bytes: built once from the driver's measured tones and
+  // paths, Picco (S3) only.
   static uint8_t coverage[16], fullInk[16], softInk[16];
+  static uint8_t coverageTop[16], fullInkTop[16], softInkTop[16];
   static uint8_t coverage8[256], fullInk8[256], softInk8[256];
   // Picture pages: the picture's levels (jpirnay's ordered dither), and the
   // paths' deep levels / soft level, which their text-turn base is taken from.
@@ -4450,10 +4453,12 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
     const int softLevel = display.gray16TextSoftLevel();  // -1: these paths pull every deep level back in the passes
     if (deep) {
       gray16::textCoverageLevels(coverage, lstar, deep);
+      gray16::textCoverageLevelsTopBits(coverageTop, lstar, deep);
       gray16::textCoverageLevels8(coverage8, lstar, deep);
     } else {
       // No text turn: the glyph tones go in a clean image draw, nearest level each.
       gray16::coverageLevels(coverage, lstar);
+      memcpy(coverageTop, coverage, sizeof(coverageTop));  // no such glyphs on a board without the turn
       gray16::coverageLevels8(coverage8, lstar);
     }
     deepLevels = deep;
@@ -4464,6 +4469,8 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
     for (int c = 0; c < 16; ++c) {
       fullInk[c] = (deep >> coverage[c]) & 1 ? 15 : 0;
       softInk[c] = coverage[c] == softLevel ? 15 : 0;
+      fullInkTop[c] = (deep >> coverageTop[c]) & 1 ? 15 : 0;
+      softInkTop[c] = coverageTop[c] == softLevel ? 15 : 0;
     }
     for (int c = 0; c < 256; ++c) {
       fullInk8[c] = (deep >> coverage8[c]) & 1 ? 15 : 0;
@@ -4471,8 +4478,9 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
     }
     coverageReady = true;
   }
-  const auto setLevels = [&](const uint8_t* table16, const uint8_t* table256) {
+  const auto setLevels = [&](const uint8_t* table16, const uint8_t* tableTop, const uint8_t* table256) {
     renderer.setGray16Levels(table16);
+    renderer.setGray16LevelsTopBits(tableTop);
 #if CROSSPOINT_VECTOR_FONTS
     renderer.setGray16Levels8(table256);
 #else
@@ -4496,9 +4504,9 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
   };
   // Folds the four plane renders (cleared bit = ink) into the 4 bpp page.
   const size_t rowBytes = static_cast<size_t>(w / 8);
-  const auto renderLevels = [&](const uint8_t* table, const uint8_t* table8) {
+  const auto renderLevels = [&](const uint8_t* table, const uint8_t* tableTop, const uint8_t* table8) {
     memset(levels, 0, levelBytes);
-    setLevels(table, table8);
+    setLevels(table, tableTop, table8);
     for (uint8_t plane = 0; plane < 4; ++plane) {
       renderPlane(plane);
       const uint8_t hi = static_cast<uint8_t>(1u << (plane + 4)), lo = static_cast<uint8_t>(1u << plane);
@@ -4573,7 +4581,7 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
     // as usual. The dither still aims at the clean-draw tones: the turn's own
     // (page history makes them somewhat darker) are not measured for these paths.
     if (quantizer.levels() != 16) return false;
-    renderLevels(coverage, coverage8);
+    renderLevels(coverage, coverageTop, coverage8);
     const Gray16Sink sink{levels, w, h, &quantizer, &renderer};
     const int painted = page.renderImagesGray16(renderer, orientedMarginLeft, orientedMarginTop, sink);
     const unsigned long tComposed = millis();
@@ -4610,7 +4618,7 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
     // page), complemented, then the base taken from them as a picture page's
     // is. The page is up a little later than in light mode, where the base
     // goes out while the levels render.
-    renderLevels(coverage, coverage8);
+    renderLevels(coverage, coverageTop, coverage8);
     invertLevels();
     const unsigned long tPlanes = millis();
     if (!beginTextTurnFromLevels("16-level dark text")) return false;
@@ -4623,15 +4631,16 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
   }
 
   // 1. The base: the dark levels (deep-black path) black, about every pixel
-  //    half inked or more, up with the reader's usual B/W turn: the page
+  //    two thirds covered or more (gray16::TEXT_BASE_COVERAGE; a 2-bit font's
+  //    dark and black pixels), up with the reader's usual B/W turn: the page
   //    reads at once.
   //    The lightest deep level's pixels go in a second plane (the start of
   //    `levels`, not filled yet) so the turn pulls them back to gray itself.
   uint8_t* const soft = levels;
-  setLevels(softInk, softInk8);
+  setLevels(softInk, softInkTop, softInk8);
   renderPlane(3);
   memcpy(soft, fb, frameBytes);
-  setLevels(fullInk, fullInk8);
+  setLevels(fullInk, fullInkTop, fullInk8);
   renderPlane(3);
   if (!display.beginGray16Text(fb, soft)) {
     memcpy(fb, bwFrame, frameBytes);
@@ -4640,7 +4649,7 @@ bool EpubReaderActivity::presentGray16Page(Page& page, const int orientedMarginL
   }
   const unsigned long tBase = millis();
   // 2. The levels, rendered while the base draws, then the calibrated passes.
-  renderLevels(coverage, coverage8);
+  renderLevels(coverage, coverageTop, coverage8);
   const unsigned long tPlanes = millis();
   display.finishGray16Text(levels, true);
   LOG_INF("ERS", "16-level page: base at %lu ms, planes %lu ms, gray passes %lu ms", tBase - t0, tPlanes - tBase,
@@ -6680,6 +6689,13 @@ ScreenshotInfo EpubReaderActivity::getScreenshotInfo() const {
       if (pct < 0) pct = 0;
       if (pct > 100) pct = 100;
       info.progressPercent = pct;
+      // Bottom of the page, rounded down, and 100 only on the last page of the
+      // last chapter: rounding must not report a long book finished early.
+      const bool lastPage =
+          currentSpineIndex == epub->getSpineItemsCount() - 1 && section->currentPage + 1 >= section->pageCount;
+      const float chapterEnd = static_cast<float>(section->currentPage + 1) / static_cast<float>(section->pageCount);
+      const int endPct = static_cast<int>(epub->calculateProgress(currentSpineIndex, chapterEnd) * 100.0f);
+      info.endProgressPercent = lastPage ? 100 : std::clamp(endPct, 0, 99);
     }
   }
   return info;

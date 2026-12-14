@@ -118,11 +118,12 @@ inline void draw(const uint8_t* bitmap, int width, int height, uint8_t bits, Lev
   const uint16_t clearBits = levels.clearBits;
   if (painted == 0) return;
 
-  // A whole 1-bit or 2-bit glyph goes out a framebuffer byte at a time
+  // A whole 1-, 2- or 4-bit glyph goes out a framebuffer byte at a time
   // (GlyphBlit.h); it applies the band clip itself, row by row, so the strip
-  // passes stay on this path. A caller-clipped glyph, or a 4-bit one, takes
-  // the per-pixel loop below.
-  if ((bits == 1 || bits == 2) && clip.left <= 0 && clip.top <= 0 && clip.right >= width && clip.bottom >= height) {
+  // passes stay on this path. A caller-clipped glyph takes the per-pixel loop
+  // below.
+  if ((bits == 1 || bits == 2 || bits == 4) && clip.left <= 0 && clip.top <= 0 && clip.right >= width &&
+      clip.bottom >= height) {
     const glyphBlit::Placement placement{target.buffer,    target.width,     target.stride,   target.originY,
                                          target.rows,      target.frame.x,   target.frame.y,  target.frame.dxX,
                                          target.frame.dxY, target.frame.dyX, target.frame.dyY};

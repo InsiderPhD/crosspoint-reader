@@ -33,6 +33,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
+#include "network/ProtectedPaths.h"
 #include "util/BookCacheUtils.h"
 #include "util/ButtonNavigator.h"
 #include "util/FirmwareIdentity.h"
@@ -481,6 +482,17 @@ void emitBookDownloaded(const std::string& manifestPath, const std::string& path
 }
 }  // namespace
 
+// The Plugin Hub (github.com/crosspoint-reader/crosspoint-plugin-hub) is the
+// plugin that installs every other plugin, so the picker offers to fetch it
+// while it is absent. Same four files, from the same `stable` branch, as the
+// Hub's own bootstrap-catalog.json names. The raw GitHub host rather than
+// upstream's pluginhub.crosspointreader.com: that one answers with a redirect,
+// and the Hub cannot work without this host anyway (its catalogs live there).
+constexpr const char* PLUGIN_HUB_NAME = "pluginhub";
+constexpr const char* PLUGIN_HUB_BASE_URL =
+    "https://raw.githubusercontent.com/crosspoint-reader/crosspoint-plugin-hub/stable/";
+constexpr const char* PLUGIN_HUB_FILES[] = {"manifest.json", "device.json", "plugin.js", "README.md"};
+
 std::vector<PluginRef> discoverPlugins() {
   const auto entries = PluginLocations::scanPlugins();
   std::vector<PluginRef> plugins;
@@ -828,6 +840,19 @@ void PluginCatalogActivity::enterPluginPicker() {
     plugin.description = plugin.description.empty() ? line : std::string(line) + ". " + plugin.description;
   }
 
+  // Offer the Plugin Hub while it is not on the card (and the row was not
+  // hidden). First in the list: with nothing installed it is the whole screen.
+  hubInstall = false;
+  if (SETTINGS.pluginsEnabled && !SETTINGS.pluginHubPromptHidden &&
+      PluginLocations::findPluginDir(PLUGIN_HUB_NAME).empty()) {
+    PluginRef hub;
+    hub.name = PLUGIN_HUB_NAME;
+    hub.title = tr(STR_PLUGIN_HUB);
+    hub.description = tr(STR_PLUGIN_HUB_DESCRIPTION);
+    hub.hubInstaller = true;
+    installedPlugins.insert(installedPlugins.begin(), std::move(hub));
+  }
+
   manifestPath.clear();
   manifest = Manifest{};
   catalogTitle = tr(STR_PLUGINS);
@@ -907,6 +932,10 @@ bool PluginCatalogActivity::wantsListPicker() const {
 }
 
 void PluginCatalogActivity::startBrowse() {
+  if (hubInstall) {  // Wi-Fi is up: there is no catalog to browse, only the bundle
+    installPluginHub();
+    return;
+  }
   const bool needsListIndex = !manifest.browseListsUrl.empty() && !manifest.isXmlList() && !listIndexLoaded;
   if (needsListIndex || wantsListPicker()) {
     // Same auth gate as fetchPage: without it a signed-out user is shown the
@@ -998,6 +1027,8 @@ void PluginCatalogActivity::openList(const int index) {
 void PluginCatalogActivity::retryBrowse() {
   if (WiFi.status() != WL_CONNECTED || WiFi.localIP() == IPAddress(0, 0, 0, 0)) {
     launchWifiSelection();
+  } else if (hubInstall) {
+    installPluginHub();
   } else if (state == State::NO_TOKEN && manifest.hasDeviceCode()) {
     beginAuth();
   } else if ((!manifest.browseListsUrl.empty() && !manifest.isXmlList() && !listIndexLoaded) || wantsListPicker()) {
@@ -1045,6 +1076,10 @@ void PluginCatalogActivity::finishCancelledDownload() {
   LOG_INF("PCAT", "Download cancelled");
   if (goHomeAfterCancel) {
     onGoHome();
+    return;
+  }
+  if (hubInstall) {  // no catalog behind the install: back to the picker
+    exitCatalog();
     return;
   }
   state = State::BROWSING;
@@ -1314,6 +1349,11 @@ void PluginCatalogActivity::fetchPage(const int newPage) {
                                 ? static_cast<size_t>(std::max(0, page - 1)) * static_cast<size_t>(manifest.pageSize)
                                 : 0;
   plugincatalogpaging::PageWindow window(pageOffset, static_cast<size_t>(manifest.pageSize));
+  // A catalog whose bundles land in <plugin root>/{id} is a plugin store.
+  std::string bundleRoot = manifest.destDir;
+  while (!bundleRoot.empty() && bundleRoot.back() == '/') bundleRoot.pop_back();
+  const bool hidesNativeFeatures =
+      manifest.isBundle() && manifest.bundleSubdir == "{id}" && PluginLocations::isPluginRoot(bundleRoot);
   if (!arr.isNull()) {
     items.reserve(manifest.pageSize);
     int rowIndex = -1;
@@ -1321,11 +1361,16 @@ void PluginCatalogActivity::fetchPage(const int newPage) {
       rowIndex++;
       // An incompatible entry is never shown; on a static feed the page window
       // then slides over compatible entries only, so pages never come out empty.
+      // Nor is a plugin for a service this firmware has built in (BookFusion,
+      // dictionaries): discovery ignores such a folder, so the row could only
+      // ever fail to install.
       const bool shown = !variantToString(resolvePath(v, manifest.titlePath)).empty() &&
                          (!manifest.filtersCompatibility() ||
                           catalogEntryCompatible(variantToString(resolvePath(v, manifest.compatFamilyPath)),
                                                  variantToString(resolvePath(v, manifest.compatApiMinPath)),
-                                                 csvField(resolvePath(v, manifest.compatRequiresPath))));
+                                                 csvField(resolvePath(v, manifest.compatRequiresPath)))) &&
+                         !(hidesNativeFeatures &&
+                           PluginLocations::isNativeFeature(variantToString(resolvePath(v, manifest.idPath)).c_str()));
       if (!window.take(plugincatalogpaging::countsTowardPage(paging, shown)) || !shown) continue;
       Item item;
       item.sourceIndex = rowIndex;
@@ -1472,11 +1517,31 @@ void PluginCatalogActivity::downloadItem(const Item& item) {
       fail(StrId::STR_DOWNLOAD_FAILED);
       return;
     }
-    std::string dir = manifest.destDir;
-    if (!dir.empty() && dir.back() == '/') dir.pop_back();
-    dir += '/';
-    dir += subdir;
-    if (!Storage.exists(dir.c_str()) && !Storage.mkdir(dir.c_str())) {
+    std::string root = manifest.destDir;
+    while (!root.empty() && root.back() == '/') root.pop_back();
+    std::string dir;
+    // A bundle that installs one direct child of a plugin root is a plugin.
+    if (PluginLocations::isPluginRoot(root) && subdir.find('/') == std::string::npos) {
+      // A service this firmware has built in is never discovered or served
+      // (PluginLocations::kNativeFeaturePrefixes), so installing it would only
+      // fill the card with a folder nothing can use.
+      if (PluginLocations::isNativeFeature(subdir.c_str())) {
+        LOG_INF("PCAT", "Not installing '%s': this firmware has that feature built in", subdir.c_str());
+        fail(StrId::STR_DOWNLOAD_FAILED);
+        return;
+      }
+      // An update goes to wherever the plugin already lives (/plugins, say),
+      // not to a second copy under the catalog's root, so its settings and
+      // token stay with it (upstream CrossPoint's shouldReuseInstalledBundleDir).
+      dir = PluginLocations::findPluginDir(subdir.c_str());
+    }
+    if (dir.empty()) {
+      dir = root;
+      dir += '/';
+      dir += subdir;
+    }
+    const bool dirExisted = Storage.exists(dir.c_str());
+    if (!dirExisted && !Storage.mkdir(dir.c_str())) {
       LOG_ERR("PCAT", "bundle mkdir failed: %s", dir.c_str());
       fail(StrId::STR_DOWNLOAD_FAILED);
       return;
@@ -1484,27 +1549,31 @@ void PluginCatalogActivity::downloadItem(const Item& item) {
     std::string base = item.base;
     if (!base.empty() && base.back() != '/') base += '/';
     const size_t total = item.files.size();
-    // Written files, for rollback: a half-installed bundle folder would show
-    // up as a broken plugin/theme in the next discovery scan.
-    std::vector<std::string> written;
-    written.reserve(total);
+    // Every file downloads to <dest>.new and replaces <dest> only once the
+    // whole bundle has arrived (as upstream does), so a failed or cancelled
+    // update leaves the installed plugin as it was. Before this, the rollback
+    // deleted the files it had overwritten, which removed a working plugin
+    // when its update failed half way.
+    std::vector<std::string> staged;  // final destinations with a complete .new
+    staged.reserve(total);
     const auto rollback = [&] {
-      for (const auto& path : written) Storage.remove(path.c_str());
-      Storage.rmdir(dir.c_str());  // only succeeds when the folder emptied out
+      for (const auto& path : staged) Storage.remove((path + ".new").c_str());
+      if (!dirExisted) Storage.rmdir(dir.c_str());  // only succeeds when the folder is empty
     };
     for (size_t i = 0; i < total; i++) {
       std::string rel = item.files[i];
       while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
-      if (rel.empty() || rel.find("..") != std::string::npos) {
-        // A manifest listing traversal entries is hostile or broken either
-        // way; abort rather than install a bundle with silent holes.
+      const std::string dest = dir + "/" + rel;
+      if (rel.empty() || rel.find("..") != std::string::npos || rel.find('\\') != std::string::npos ||
+          protectedpaths::isSensitivePath(dest.c_str())) {
+        // A manifest listing traversal or credential-store entries is hostile
+        // or broken either way; abort rather than install a bundle with holes.
         LOG_ERR("PCAT", "unsafe bundle entry rejected: %s", item.files[i].c_str());
         rollback();
         fail(StrId::STR_DOWNLOAD_FAILED);
         return;
       }
       downloadProgress = 0;
-      const std::string dest = dir + "/" + rel;
       // Create any intermediate folders for nested files ("assets/icon.bin").
       const size_t slash = dest.find_last_of('/');
       if (slash != std::string::npos) {
@@ -1513,27 +1582,45 @@ void PluginCatalogActivity::downloadItem(const Item& item) {
       }
       dlLastRenderedPercent = -1;
       dlLastProgressUpdateMs = 0;
+      const std::string stagedPath = dest + ".new";
       // allowConfiguredAuth=false: the configured OPDS credentials must never
       // be attached to a plugin's own server; expectedSize=0 (bundles carry no
       // advertised size).
       const auto res = HttpDownloader::downloadToFile(
-          pluginhttp::escapeUrl(base + rel), dest,
+          pluginhttp::escapeUrl(base + rel), stagedPath,
           [this](const size_t downloaded, const size_t total) { onDownloadProgress(downloaded, total); }, false, 0,
           &cancelDownload);
-      if (res == HttpDownloader::ABORTED) {
-        rollback();
-        finishCancelledDownload();
-        return;
-      }
       if (res != HttpDownloader::OK) {
-        LOG_ERR("PCAT", "bundle file failed: %s (%d)", rel.c_str(), static_cast<int>(res));
+        Storage.remove(stagedPath.c_str());  // a partial file the downloader may have left
         rollback();
+        if (res == HttpDownloader::ABORTED) {
+          finishCancelledDownload();
+          return;
+        }
+        LOG_ERR("PCAT", "bundle file failed: %s (%d)", rel.c_str(), static_cast<int>(res));
         fail(StrId::STR_DOWNLOAD_FAILED);
         return;
       }
-      written.push_back(dest);
+      staged.push_back(dest);
     }
-    emitBookDownloaded(manifestPath, written.empty() ? "" : written.front(), item.title);
+    // Swap the staged files in. A failure part way leaves a mix of old and new
+    // files (the swapped ones stay); a directory-level swap would close that at
+    // the cost of copying the tree.
+    for (size_t i = 0; i < staged.size(); i++) {
+      const std::string stagedPath = staged[i] + ".new";
+      if (Storage.exists(staged[i].c_str())) Storage.remove(staged[i].c_str());
+      if (!Storage.rename(stagedPath.c_str(), staged[i].c_str())) {
+        LOG_ERR("PCAT", "bundle swap failed: %s", staged[i].c_str());
+        for (size_t j = i; j < staged.size(); j++) Storage.remove((staged[j] + ".new").c_str());
+        fail(StrId::STR_DOWNLOAD_FAILED);
+        return;
+      }
+    }
+    // Every file is in place: lift the quarantine an interrupted install left
+    // (PluginLocations::kInstallMarker), or discovery keeps skipping the folder.
+    const std::string marker = dir + "/" + PluginLocations::kInstallMarker;
+    if (Storage.exists(marker.c_str())) Storage.remove(marker.c_str());
+    emitBookDownloaded(manifestPath, staged.empty() ? "" : staged.front(), item.title);
     // Bundles are how plugins install: pick up new event subscriptions now.
     pluginevents::refreshSubscriptions();
     state = State::DONE;
@@ -1708,6 +1795,12 @@ void PluginCatalogActivity::loop() {
     int ty = 0;
     if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
         mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasScreenTapped(tx, ty)) {
+      if (hubInstall) {
+        // The picker rescans the card: the Hub is now an ordinary plugin row.
+        pickerReturnRow = 0;
+        exitCatalog();
+        return;
+      }
       // The just-finished download may have installed/updated a plugin; refresh
       // the install badges so the row no longer reads "Update".
       computeInstallStatus();
@@ -1835,6 +1928,10 @@ bool PluginCatalogActivity::handlePickerHold() {
 void PluginCatalogActivity::confirmUninstallPlugin(const int index) {
   if (state != State::PLUGIN_PICKER || index < 0 || index >= static_cast<int>(installedPlugins.size())) return;
   const PluginRef plugin = installedPlugins[index];
+  if (plugin.hubInstaller) {  // nothing on the card to delete: the hold hides the row
+    confirmHidePluginHubRow();
+    return;
+  }
   // Only ever a direct child of a plugin root, named like the folder.
   bool safeDir = !plugin.name.empty() && plugin.name != "." && plugin.name != ".." &&
                  plugin.name.find_first_of("/\\") == std::string::npos;
@@ -1865,6 +1962,58 @@ void PluginCatalogActivity::confirmUninstallPlugin(const int index) {
         }
         // Keep the cursor near where it was: the next row moves up into it.
         pickerReturnRow = index > 0 && index >= static_cast<int>(installedPlugins.size()) - 1 ? index - 1 : index;
+        enterPluginPicker();
+      });
+}
+
+void PluginCatalogActivity::confirmInstallPluginHub() {
+  infoOpen = true;  // parks the picker's input under the dialog
+  startActivityForResult(std::make_unique<ConfirmationActivity>(renderer, mappedInput, tr(STR_INSTALL_PLUGIN_HUB),
+                                                                tr(STR_PLUGIN_HUB_INSTALL_DESCRIPTION)),
+                         [this](const ActivityResult& result) {
+                           infoOpen = false;
+                           if (result.isCancelled) {
+                             requestUpdate();
+                             return;
+                           }
+                           // A manifest held in memory instead of a device.json: one
+                           // bundle into the first plugin root, named by the item id.
+                           manifestPath.clear();
+                           manifest = Manifest{};
+                           manifest.destDir = PluginLocations::kRoots[0];
+                           manifest.bundleFilesPath = "files";  // any value: marks the manifest a bundle
+                           manifest.bundleSubdir = "{id}";
+                           catalogTitle = tr(STR_PLUGIN_HUB);
+                           hubInstall = true;
+                           errorMessage.clear();
+                           state = State::CHECK_WIFI;
+                           statusMessage = tr(STR_CHECKING_WIFI);
+                           requestUpdate();
+                           checkAndConnectWifi();
+                         });
+}
+
+void PluginCatalogActivity::installPluginHub() {
+  Item hub;
+  hub.title = tr(STR_PLUGIN_HUB);
+  hub.id = PLUGIN_HUB_NAME;
+  hub.base = PLUGIN_HUB_BASE_URL;
+  hub.files.reserve(std::size(PLUGIN_HUB_FILES));
+  for (const char* file : PLUGIN_HUB_FILES) hub.files.emplace_back(file);
+  downloadItem(hub);  // the staged bundle install: DONE or ERROR, never a half-written Hub
+}
+
+void PluginCatalogActivity::confirmHidePluginHubRow() {
+  infoOpen = true;
+  startActivityForResult(
+      std::make_unique<ConfirmationActivity>(renderer, mappedInput, tr(STR_PLUGIN_HUB_HIDE_CONFIRM), ""),
+      [this](const ActivityResult& result) {
+        infoOpen = false;
+        if (!result.isCancelled && !SETTINGS.pluginHubPromptHidden) {
+          SETTINGS.pluginHubPromptHidden = 1;  // one write, on a value change
+          SETTINGS.saveToFile();
+        }
+        pickerReturnRow = 0;
         enterPluginPicker();
       });
 }
@@ -1904,6 +2053,10 @@ void PluginCatalogActivity::activateIndex(const int index) {
     if (index < 0 || index >= rowCount()) return;
     const PluginRef& plugin = installedPlugins[index];
     pickerReturnRow = index;
+    if (plugin.hubInstaller) {
+      confirmInstallPluginHub();
+      return;
+    }
     if (plugin.manifestPath.empty() || !plugin.hasCatalog) {
       // Web-only or events-only: no catalog to open, so show its description
       // + README (how to set it up) instead.

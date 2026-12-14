@@ -15,6 +15,7 @@ parser.add_argument("name", action="store", help="name of the font.")
 parser.add_argument("size", type=int, help="font size to use.")
 parser.add_argument("fontstack", action="store", nargs='+', help="list of font files, ordered by descending priority.")
 parser.add_argument("--2bit", dest="is2Bit", action="store_true", help="generate 2-bit greyscale bitmap instead of 1-bit black and white.")
+parser.add_argument("--4bit", dest="is4Bit", action="store_true", help="generate 4-bit greyscale bitmap (FreeType coverage >> 4, sixteen levels) instead of 1-bit black and white, for a board that draws 16-level text from the built-in font. A value's top two bits are the tone --2bit stores for the same pixel, so the firmware draws the font bit-identical to its --2bit build outside the 16-level planes (EpdFontData::toneInTopBits).")
 parser.add_argument("--additional-intervals", dest="additional_intervals", action="append", help="Additional code point intervals to export as min,max. This argument can be repeated.")
 parser.add_argument("--exclude-intervals", dest="exclude_intervals", action="append", help="Code point intervals to omit as min,max, subtracted from the built-in set. This argument can be repeated. Used to keep script coverage out of the reader families that only ever render book text, while the UI fonts keep it.")
 parser.add_argument("--compress", dest="compress", action="store_true", help="Compress glyph bitmaps using DEFLATE with group-based compression.")
@@ -27,6 +28,10 @@ GlyphProps = namedtuple("GlyphProps", ["width", "height", "advance_x", "left", "
 
 font_stack = [freetype.Face(f) for f in args.fontstack]
 is2Bit = args.is2Bit
+is4Bit = args.is4Bit
+if is2Bit and is4Bit:
+    print("Error: --2bit and --4bit are mutually exclusive", file=sys.stderr)
+    sys.exit(1)
 size = args.size
 font_name = args.name
 load_flags = freetype.FT_LOAD_RENDER
@@ -323,7 +328,19 @@ for i_start, i_end in intervals:
                 pixels4g.append(px)
                 px = 0
 
-        if is2Bit:
+        if is4Bit:
+            # The sixteen levels as rendered: two pixels per byte, high nibble
+            # first, rows bit-contiguous (the layout GlyphBitmap.h valueAt()
+            # reads). value >> 2 is the 2-bit tone below.
+            pixels4b = bytearray((bitmap.width * bitmap.rows + 1) // 2)
+            pitch = (bitmap.width // 2) + (bitmap.width % 2)
+            for y in range(bitmap.rows):
+                for x in range(bitmap.width):
+                    bm = pixels4g[y * pitch + (x // 2)]
+                    bm = (bm >> ((x % 2) * 4)) & 0xF
+                    pos = y * bitmap.width + x
+                    pixels4b[pos // 2] |= bm << (0 if pos % 2 else 4)
+        elif is2Bit:
             # 0-3 white, 4-7 light grey, 8-11 dark grey, 12-15 black
             # Downsample to 2-bit bitmap
             pixels2b = []
@@ -386,7 +403,7 @@ for i_start, i_end in intervals:
             #     print(line)
             # print('')
 
-        pixels = pixels2b if is2Bit else pixelsbw
+        pixels = pixels4b if is4Bit else pixels2b if is2Bit else pixelsbw
 
         # Build output data
         packed = bytes(pixels)
@@ -794,36 +811,39 @@ print(f"ligatures: {len(ligature_pairs)} pairs extracted", file=sys.stderr)
 compress = args.compress
 
 
-def to_byte_aligned(packed, width, height):
-    """Convert packed 2-bit bitmap to byte-aligned format (rows padded to byte boundary).
+def to_byte_aligned(packed, width, height, bits=2):
+    """Convert packed 2-bit or 4-bit bitmap to byte-aligned format (rows padded to byte boundary).
 
-    In packed format, pixels flow continuously across row boundaries (4 pixels/byte).
-    In byte-aligned format, each row starts at a byte boundary, padding the last byte
-    of each row with zero bits if width % 4 != 0. This improves DEFLATE compression
-    because identical pixel rows produce identical byte patterns regardless of position.
+    In packed format, pixels flow continuously across row boundaries (4 pixels/byte
+    at 2 bits, 2 at 4 bits). In byte-aligned format, each row starts at a byte
+    boundary, padding the last byte of each row with zero bits if the row does not
+    fill it. This improves DEFLATE compression because identical pixel rows produce
+    identical byte patterns regardless of position.
     """
     if width == 0 or height == 0:
         return b''
-    row_stride = (width + 3) // 4  # bytes per byte-aligned row
+    per_byte = 8 // bits
+    mask = (1 << bits) - 1
+    row_stride = (width + per_byte - 1) // per_byte  # bytes per byte-aligned row
     aligned = bytearray(row_stride * height)
     for y in range(height):
         for x in range(width):
             # Read pixel from packed format (continuous bit stream)
             packed_pos = y * width + x
-            packed_byte_idx = packed_pos // 4
-            packed_shift = (3 - (packed_pos % 4)) * 2
-            pixel = (packed[packed_byte_idx] >> packed_shift) & 0x3
+            packed_byte_idx = packed_pos // per_byte
+            packed_shift = (per_byte - 1 - (packed_pos % per_byte)) * bits
+            pixel = (packed[packed_byte_idx] >> packed_shift) & mask
 
             # Write pixel to byte-aligned format (row-aligned)
-            aligned_byte_idx = y * row_stride + x // 4
-            aligned_shift = (3 - (x % 4)) * 2
+            aligned_byte_idx = y * row_stride + x // per_byte
+            aligned_shift = (per_byte - 1 - (x % per_byte)) * bits
             aligned[aligned_byte_idx] |= (pixel << aligned_shift)
     return bytes(aligned)
 
 
 # Build groups for compression
-if compress and not is2Bit:
-    print("Error: --compress requires --2bit (byte-aligned compression only supports 2-bit format)", file=sys.stderr)
+if compress and not (is2Bit or is4Bit):
+    print("Error: --compress requires --2bit or --4bit (byte-aligned compression only supports those formats)", file=sys.stderr)
     sys.exit(1)
 if compress:
     # Script-based grouping: glyphs that co-occur in typical text rendering
@@ -900,7 +920,7 @@ if compress:
                 code_point=old_props.code_point,
             )
             packed_len += len(packed)
-            group_aligned.extend(to_byte_aligned(packed, old_props.width, old_props.height))
+            group_aligned.extend(to_byte_aligned(packed, old_props.width, old_props.height, 4 if is4Bit else 2))
 
         # Compress byte-aligned data with raw DEFLATE (no zlib/gzip header)
         compressor = zlib.compressobj(level=9, wbits=-15)
@@ -919,7 +939,7 @@ print(f"""/**
  * generated by fontconvert.py
  * name: {font_name}
  * size: {size}
- * mode: {'2-bit' if is2Bit else '1-bit'}{'  compressed: true' if compress else ''}
+ * mode: {'4-bit' if is4Bit else '2-bit' if is2Bit else '1-bit'}{'  compressed: true' if compress else ''}
  * Command used: {' '.join(sys.argv)}
  */
 #pragma once
@@ -1025,4 +1045,9 @@ if ligature_pairs:
 else:
     print(f"    nullptr,")
     print(f"    0,")
+if is4Bit:
+    print("    nullptr,  // glyphMissHandler")
+    print("    nullptr,  // glyphMissCtx")
+    print("    true,  // is4Bit")
+    print("    true,  // toneInTopBits")
 print("};")

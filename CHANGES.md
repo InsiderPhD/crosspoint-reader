@@ -4,6 +4,36 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ---
 
+## Unreleased
+
+### Plugin Hub compatibility *(boards with plugin support)*
+
+Upstream's plugins now come from the [Plugin Hub](https://github.com/crosspoint-reader/crosspoint-plugin-hub). Its 52 plugins and the Hub's own `plugin.js` / `device.json` were checked against this firmware's plugin host, web endpoints and `device.json` reader; these are the differences that broke something.
+
+- **The Hub's web page listed nothing.** Its community catalog is 38 KB, over the 32 KB relay cap. Upstream answers that with `502 relay failed; large bodies need /api/fetch` and the Hub falls back to downloading the catalog to SD; this firmware answered `413 response too large`, which the Hub shows as an error. `/api/relay` now uses upstream's status and wording (`CrossPointWebServerPlugins.cpp`).
+- **Host errors carry the status.** A failed `api.relay` / `api.crypto` / `api.writeFile` call throws `<path> <status>: <detail>` with `err.status` and `err.result`, as upstream's host does, and `loadPlugins()` resolves `true` / `false` and takes upstream's `beforeLoad` callback. A job completion the device rejects with a 4xx is dropped instead of retried forever (`plugin-host.js`).
+- **`deviceId` on `/api/status?plugin=<name>`.** SHA-256 of a per-device secret and the plugin name, as upstream derives it; `tesserae` requires it and `leaf` and `sleep-dashboard` use it. The secret is 32 random bytes in NVS (`lib/DeviceSecret`, upstream's library), created on first use.
+- **`{event.end_percent}`** on `reader.exit` and `sleep.enter`: progress at the bottom of the page on screen, 100 only on the book's last page. `miniflux`, `readeck` and `sleep-dashboard` send it; it used to substitute as an empty value.
+- **Bundle installs are staged.** A plugin store entry downloads every file as `<name>.new` and swaps them in only when all have arrived. Before, a failed update rolled back by deleting the files it had already overwritten, which left an installed plugin without them. An update also goes to the folder the plugin is already installed in, whichever root that is, instead of creating a second copy.
+- **`.installing` marker.** The Hub writes it before the first file of an install and removes it after the last; a folder holding it is skipped by discovery and not served, as upstream does (`PluginLocations`).
+- **`api.writeFile` takes 256 KB files**, the limit upstream and the Hub assume; the cap used to be applied to the base64 text, which is 192 KB of file.
+- **Getting the Hub.** The first row of Settings → System → Plugins is **Plugin Hub** until a `pluginhub` folder is installed: Confirm downloads its four files from the repository's `stable` branch; holding Confirm hides the row (`pluginHubPromptHidden`). The web Plugins page has an **Install Plugin Hub** card under the same condition.
+- **Built-in services are left out of on-device plugin stores.** `bookfusion` and `dictionaries` rows no longer appear in a store catalog on the reader, where picking one could only fail.
+
+Still not supported, by design: plugins on the C3 boards (X3 / X4), the `bookfusion` and `dictionaries` plugins (the firmware has both built in), and `protected-content` / `mec-livros` (no decrypt-on-read path, no `/api/book-key`).
+
+**Files changed**: `lib/DeviceSecret/*` (new), `src/network/{CrossPointWebServer.cpp,CrossPointWebServerPlugins.cpp}`, `src/network/html/{PluginsPage.html,js/plugin-host.js,shared/PluginInstall.js.inc}`, `src/activities/plugins/PluginCatalogActivity.*`, `src/util/{PluginEvents.*,PluginLocations.*,ScreenshotInfo.h}`, `src/activities/reader/{EpubReaderActivity,TxtReaderActivity,XtcReaderActivity}.cpp`, `src/{CrossPointSettings.h,SettingsList.h}`, `lib/I18n/translations/english.yaml` (`STR_PLUGIN_HUB*`, `STR_INSTALL_PLUGIN_HUB`), `test/plugin_host/PluginHostTest.mjs`, `docs/{sd-plugins.md,plugin-events.md,webserver-endpoints.md}`, `USER_GUIDE.md`.
+
+### 16-Level Text was thin and soft at the edges *(Picco)*
+
+16-Level Text gave each glyph pixel the ink/paper mix for its coverage, linear in reflectance. In lightness that leaves a half-covered pixel little more than a quarter of the way from paper to ink, and with the panel's measured levels (paper L* 70.6, ink 7.9) every pixel covered 53–82 % printed one mid gray (level 6, L* 42.6) and only a pixel covered 99 % printed black. Strokes one or two pixels wide never reached black, so the page was thinner and softer than the same page in Default. The tone now follows the 2-bit glyph format the 4-tone modes draw (cut at 25 / 50 / 75 % coverage): no ink up to 12.5 %, full ink from 87.5 %, even steps of lightness between (`gray16::textTone`). Black starts at 83 % coverage, the table uses twelve of the sixteen levels instead of ten, and a 2-bit font's two grays print at L* 54.4 and 25.8 instead of 61.4 and 42.6. The text base's split moved from 8/15 to 9/15 coverage (`TEXT_BASE_COVERAGE`), where the deep and the other levels meet without a step back toward white. Picture pages on the Picco take the same table for their text. Layout and the section cache are untouched.
+
+Unchanged: the X4 Pro's 16-level picture pages (`coverageLevels`, still the reflectance mix for the text beside a picture) and the `CMD:GRAY16TEXT` dev page.
+
+**Files changed**: `src/platform/Gray16Levels.h`, `test/gray16_text_levels/Gray16TextLevelsTest.cpp` (new), `test/run_gray16_text_levels_test.sh` (new).
+
+---
+
 ## 2.0.2-rc2 — Larger UI and the EEGO A4 (2026-12-13, pre-release)
 
 ### Larger UI text on every board

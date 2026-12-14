@@ -72,6 +72,10 @@ std::vector<Entry> scanPlugins() {
       Entry e;
       e.name = name;
       e.dir = std::string(kRoots[r]) + "/" + name;
+      if (Storage.exists((e.dir + "/" + kInstallMarker).c_str())) {
+        LOG_INF("PLG", "Ignoring plugin '%s': an install was interrupted; reinstall it", name);
+        continue;
+      }
       e.hasPluginJs = Storage.exists((e.dir + "/plugin.js").c_str());
       e.hasDevice = Storage.exists((e.dir + "/device.json").c_str());
       e.hasManifest = Storage.exists((e.dir + "/manifest.json").c_str());
@@ -86,7 +90,11 @@ std::string findPluginDir(const char* name) {
   if (isNativeFeature(name)) return {};  // never served, even if the folder exists
   for (size_t i = 0; i < kRootCount; i++) {
     std::string dir = std::string(kRoots[i]) + "/" + name;
-    if (Storage.exists(dir.c_str())) return dir;
+    if (!Storage.exists(dir.c_str())) continue;
+    // The earliest root claims the name, as in scanPlugins(), even when its
+    // folder is quarantined by an interrupted install.
+    if (Storage.exists((dir + "/" + kInstallMarker).c_str())) return {};
+    return dir;
   }
   return {};
 }

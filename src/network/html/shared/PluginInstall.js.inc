@@ -5,13 +5,13 @@
   // storage. That keeps the device side to what it already does — write one
   // small file at an absolute path, creating parent directories.
   //
-  // Without this, installing the Plugin Store itself means hand-copying its
-  // files into /plugins/<name>/ through the File Manager, or pulling the SD
-  // card — a bootstrap problem, since the store is what installs everything
-  // else.
+  // This is the route for a plugin the Plugin Hub does not list (the Hub
+  // itself has its own install button on the Plugins page): without it the
+  // files would have to be hand-copied into /plugins/<name>/ through the File
+  // Manager, or the SD card pulled.
   const PLUGIN_ROOT = '/.crosspoint/plugins';
-  // /api/plugin-fs caps a request body at 256KB of base64, i.e. ~192KB of file.
-  const MAX_PLUGIN_FILE_BYTES = 192 * 1024;
+  // /api/plugin-fs caps a file at 256KB (sent as base64, a third longer).
+  const MAX_PLUGIN_FILE_BYTES = 256 * 1024;
   // SD roots a zip may already be rooted at (see PluginLocations::kRoots). An
   // archive laid out for "extract at the card root" carries one of these as its
   // first path segment and is written verbatim; anything else is treated as the

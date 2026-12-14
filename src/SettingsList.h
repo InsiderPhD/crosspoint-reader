@@ -493,6 +493,10 @@ inline void appendSystemSettings(SettingSink& v) {
                                   StrId::STR_CAT_SYSTEM
 #endif
                                   ));
+  // Persisted only (no category, so no Settings row on the device or the web
+  // page): set by holding the Plugins list's "Plugin Hub" install row.
+  v.push_back(
+      SettingInfo::Toggle(StrId::STR_PLUGIN_HUB, &CrossPointSettings::pluginHubPromptHidden, "pluginHubPromptHidden"));
   // Dev tab: opting a device into beta/rc firmware. Lives behind Dev
   // Mode because the pre-release channel can hand this device an
   // unvalidated image, and the flasher deliberately bypasses

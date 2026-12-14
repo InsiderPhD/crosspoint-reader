@@ -42,6 +42,9 @@
 #include "html/js/jszip_minJs.generated.h"
 #include "util/FirmwareIdentity.h"
 #if CROSSPOINT_SD_PLUGINS
+#include <DeviceSecret.h>
+#include <wolfssl/wolfcrypt/hash.h>
+
 #include "html/js/plugin_hostJs.generated.h"
 #endif
 
@@ -566,11 +569,33 @@ void CrossPointWebServer::handleStatus() const {
   doc["version"] = CROSSPOINT_VERSION;
   // Plugin contract (util/FirmwareIdentity.h): the same family and API as
   // upstream CrossPoint 2.0, and exactly the capabilities implemented here
-  // (empty with API 0 on boards that build no plugins). No per-plugin
-  // deviceId: this firmware has no non-identifying device secret to derive one.
+  // (empty with API 0 on boards that build no plugins).
   doc["firmwareFamily"] = firmwareidentity::FAMILY;
   doc["pluginApi"] = firmwareidentity::PLUGIN_API_VERSION;
   doc["pluginCapabilities"] = firmwareidentity::PLUGIN_CAPABILITIES;
+#if CROSSPOINT_SD_PLUGINS
+  // ?plugin=<name> adds a stable device ID for that plugin, as upstream does:
+  // sha256(device secret || lowercased name), 64 hex characters. It cannot be
+  // turned back into a hardware ID and differs per plugin, so two services
+  // cannot match one reader. Plugins that pair a reader with an account
+  // (tesserae, leaf, sleep-dashboard) read it. Stack only: 96 + 32 + 65 bytes.
+  if (SETTINGS.pluginsEnabled) {
+    String plugin = server->arg("plugin");
+    plugin.toLowerCase();  // FAT folder names ignore case
+    uint8_t secret[32];
+    if (!plugin.isEmpty() && plugin.length() <= 64 && deviceSecret(secret)) {
+      uint8_t input[32 + 64];
+      memcpy(input, secret, sizeof(secret));
+      memcpy(input + sizeof(secret), plugin.c_str(), plugin.length());
+      uint8_t hash[32];
+      if (wc_Sha256Hash(input, static_cast<word32>(sizeof(secret) + plugin.length()), hash) == 0) {
+        char hex[65];
+        for (size_t i = 0; i < sizeof(hash); i++) snprintf(hex + 2 * i, 3, "%02x", hash[i]);
+        doc["deviceId"] = hex;
+      }
+    }
+  }
+#endif
   doc["ip"] = ipAddr;
   doc["mode"] = apMode ? "AP" : "STA";
   doc["rssi"] = apMode ? 0 : WiFi.RSSI();

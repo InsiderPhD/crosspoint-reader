@@ -44,10 +44,10 @@ ignored with a log line. Each is advertised in `/api/status`
 | Event             | Fires when                                              | Variables |
 | ----------------- | ------------------------------------------------------- | --------- |
 | `reader.open`     | A book's first page is shown (EPUB / TXT / XTC)         | `book` (SD path) |
-| `reader.exit`     | The reader is left (Home, another book, sleep)          | `book`, `percent` |
+| `reader.exit`     | The reader is left (Home, another book, sleep)          | `book`, `percent`, `end_percent` |
 | `reader.session`  | An active-reading summary, flushed at exit and at sleep | see below |
 | `book.downloaded` | A catalog download, or a book written by `/api/fetch` / `/api/plugin-fs`, completed | `path`, `title`, `plugin` |
-| `sleep.enter`     | The device begins entering deep sleep                   | `book`, `percent` when sleeping out of a reader, else none |
+| `sleep.enter`     | The device begins entering deep sleep                   | `book`, `percent`, `end_percent` when sleeping out of a reader, else none |
 
 `percent` is whole-book progress, 0-100, sent as a string like all event
 variables. Opening a reader's menu or another child screen is not an exit.
@@ -55,8 +55,10 @@ variables. Opening a reader's menu or another child screen is not an exit.
 book is the common flow; the reader's own `reader.exit` is queued after the
 sleep-time drain and goes out on the next online drain.
 
-Not sent on KatiePoint: upstream's `end_percent` (progress at the bottom of
-the page).
+`end_percent` is whole-book progress at the bottom of the page on screen
+(upstream's variable of the same name): rounded down, and 100 only on the
+last page of the book, so a service that marks a book finished at 100 is not
+told so a page early. An XTC book reports the same value as `percent`.
 
 ### `reader.session`
 
