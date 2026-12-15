@@ -164,6 +164,15 @@ inline void appendDisplaySettings(SettingSink& v) {
                                  "frontlightWarmth", StrId::STR_CAT_DISPLAY));
 #endif
 #endif
+  // Edge light drag (left = brightness, right = warmth). Always persisted;
+  // listed only where there is a digitizer and a light to drive.
+  v.push_back(SettingInfo::Toggle(StrId::STR_EDGE_LIGHT_GESTURES, &CrossPointSettings::edgeLightGestures,
+                                  "edgeLightGestures"
+#if FREEINK_CAP_TOUCH && FREEINK_CAP_FRONTLIGHT
+                                  ,
+                                  StrId::STR_CAT_DISPLAY
+#endif
+                                  ));
   // The sleep theme folder; picked on the device from the installed themes
   // (SettingsActivity's Sleep Theme row) or on the web UI's Sleep Themes page.
   v.push_back(SettingInfo::String(StrId::STR_SLEEP_THEME, SETTINGS.sleepTheme, sizeof(SETTINGS.sleepTheme),
@@ -790,8 +799,8 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // textGray16, bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime,
 // the three Images rows and the three Text Anti-Aliasing rows (combined DynamicEnum + the two
 // hidden field rows each), textDarkness,
-// wifiTransmitPower, bootClockSync, bootSplashOnWake, gray16SleepCover and dateFormat
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 121;
+// wifiTransmitPower, bootClockSync, bootSplashOnWake, gray16SleepCover, dateFormat and edgeLightGestures
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 122;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT

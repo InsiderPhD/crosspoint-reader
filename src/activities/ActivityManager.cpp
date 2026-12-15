@@ -394,6 +394,8 @@ bool ActivityManager::handlesDirectTouch() const { return currentActivity && cur
 
 bool ActivityManager::ownsSwipes() const { return currentActivity && currentActivity->ownsSwipes(); }
 
+bool ActivityManager::blocksEdgeLightDrag() const { return currentActivity && currentActivity->blocksEdgeLightDrag(); }
+
 bool ActivityManager::dispatchesReaderSwipes() const {
   return currentActivity && currentActivity->dispatchesReaderSwipes();
 }

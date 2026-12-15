@@ -140,6 +140,7 @@ class ActivityManager {
   bool consumesTouchInput() const;
   bool handlesDirectTouch() const;
   bool ownsSwipes() const;
+  bool blocksEdgeLightDrag() const;
   bool dispatchesReaderSwipes() const;
   bool handlesHomeTap() const;
   // Screens whose status-bar strip opens the light panel on a tap (Home, the

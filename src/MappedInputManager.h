@@ -77,6 +77,30 @@ class MappedInputManager {
   // it is reported once through wasReaderSwipe() for the reader to dispatch.
   // An unbound swipe keeps its usual injection.
   void setReaderSwipeBindings(bool enabled) { readerSwipeBindings = enabled; }
+  // Edge light drag (SETTINGS.edgeLightGestures, any screen the main loop allows): a
+  // contact that lands in the left / right edge band and then moves vertically
+  // becomes a live drag that sets brightness / warmth. The main loop enables
+  // each side only when the board can drive it. While a drag is engaged,
+  // nothing else sees the contact: heldTouchPoint()/heldTouchZone() report
+  // nothing, and its release reports no swipe and no tap.
+  // A contact in the band that never moves vertically is an ordinary tap.
+  enum class EdgeLightDrag : uint8_t { None, Brightness, Warmth };
+  void setEdgeLightDrag(bool brightness, bool warmth) {
+    edgeBrightnessEnabled = brightness;
+    edgeWarmthEnabled = warmth;
+  }
+  // The engaged drag this frame, or None. travelPx is how far the finger has
+  // moved UP (negative = down) since the drag engaged, spanPx the logical
+  // screen height to scale it against, and released is true on the frame the
+  // finger lifted (the drag's last report). Reported every frame while engaged.
+  EdgeLightDrag edgeLightDrag(int& travelPx, int& spanPx, bool& released) const {
+    if (edgeDragReport == EdgeLightDrag::None) return EdgeLightDrag::None;
+    travelPx = edgeDragTravel;
+    spanPx = edgeDragSpan;
+    released = edgeDragReleased;
+    return edgeDragReport;
+  }
+
   // The bound swipe this frame, as a CrossPointSettings::READER_SWIPE index,
   // or READER_SWIPE_COUNT for none. Cleared at the start of every update().
   uint8_t wasReaderSwipe() const { return readerSwipe; }
@@ -337,6 +361,25 @@ class MappedInputManager {
   bool confirmSwipeIgnored = false;
   bool pageSwipesIgnored = false;
   bool readerSwipeBindings = false;
+  // Edge light drag (see edgeLightDrag()). The candidate side is armed on the
+  // press edge; engaged once the finger has travelled EDGE_DRAG_ENGAGE_PX
+  // vertically. The report fields are this frame's output.
+  bool edgeBrightnessEnabled = false;
+  bool edgeWarmthEnabled = false;
+  mutable EdgeLightDrag edgeDragSide = EdgeLightDrag::None;
+  mutable bool edgeDragEngaged = false;
+  mutable int16_t edgeDragStartX = 0;
+  mutable int16_t edgeDragStartY = 0;
+  mutable int16_t edgeDragAnchorY = 0;
+  mutable EdgeLightDrag edgeDragReport = EdgeLightDrag::None;
+  mutable int16_t edgeDragTravel = 0;
+  mutable int16_t edgeDragSpan = 0;
+  mutable bool edgeDragReleased = false;
+  // Past the SDK's 28px tap slop, so a drag can never also start a long-press.
+  static constexpr int EDGE_DRAG_ENGAGE_PX = 30;
+  // Tracks the edge drag for this frame. Returns true on the release frame of
+  // an engaged drag: the caller must drop that frame's swipe and tap.
+  bool updateEdgeLightDrag() const;
   // Written by processTouchInput(); READER_SWIPE_COUNT (8) = none.
   mutable uint8_t readerSwipe = 8;
   // The bound READER_SWIPE slot for a swipe between two logical points, or

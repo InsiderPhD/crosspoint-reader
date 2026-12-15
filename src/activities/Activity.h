@@ -70,6 +70,10 @@ class Activity {
   // injected Back/Confirm would land on this screen (or, once it has
   // finished, on the one beneath it).
   virtual bool ownsSwipes() const { return false; }
+  // Touch + frontlight boards. True where the edge light drag
+  // (SETTINGS.edgeLightGestures) must not run: screens that track the finger
+  // themselves, and the light panel, whose sliders it would leave stale.
+  virtual bool blocksEdgeLightDrag() const { return ownsSwipes(); }
   // Touch boards. True for the reading screens that dispatch Reader Controls'
   // swipe bindings (MappedInputManager::wasReaderSwipe). The main loop only
   // diverts bound swipes away from their usual button injection here, so a

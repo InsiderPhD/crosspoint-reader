@@ -23,6 +23,7 @@
 #include <esp_log.h>
 #include <esp_task_wdt.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include "BookFusionTokenStore.h"
@@ -40,6 +41,7 @@
 #include "activities/RenderLock.h"  // RenderLock::peek() for the BLE auto-restore render gate
 #include "activities/boot_sleep/SleepGray16.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
+#include "activities/util/EdgeLightIndicatorActivity.h"
 #include "activities/util/FrontlightPanelActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -1482,6 +1484,60 @@ static bool anyButtonHeld() {
 #endif
 }
 
+#if FREEINK_CAP_TOUCH && FREEINK_CAP_FRONTLIGHT
+// Edge light drag (SETTINGS.edgeLightGestures): turns the finger's vertical
+// travel into a live brightness / warmth level, applied as a PWM duty change on
+// every sample; EdgeLightIndicatorActivity shows the level on screen.
+// The level is relative to where it stood when the drag engaged, so a drag
+// nudges it rather than jumping to the finger's position. Settings are written
+// once, on release, and only if the level moved (SPIFFS write throttling).
+// Loop task only; state is static because one finger means one drag at a time.
+static void applyEdgeLightDrag() {
+  // Three quarters of the screen height takes the level across its whole
+  // 0-100 range, so a full sweep fits in one comfortable thumb stroke.
+  static constexpr int FULL_RANGE_NUM = 3;
+  static constexpr int FULL_RANGE_DEN = 4;
+  static bool active = false;
+  static uint8_t base = 0;
+
+  int travel = 0;
+  int span = 0;
+  bool released = false;
+  const MappedInputManager::EdgeLightDrag drag = mappedInputManager.edgeLightDrag(travel, span, released);
+  if (drag == MappedInputManager::EdgeLightDrag::None) {
+    active = false;
+    return;
+  }
+
+  const bool isBrightness = drag == MappedInputManager::EdgeLightDrag::Brightness;
+  uint8_t& level = isBrightness ? SETTINGS.frontlightBrightness : SETTINGS.frontlightWarmth;
+  if (!active) {
+    active = true;
+    base = level;
+    // The card on that edge shows the level while the finger is down and
+    // closes itself on release (EdgeLightIndicatorActivity).
+    if (!released) {
+      activityManager.pushActivity(
+          std::make_unique<EdgeLightIndicatorActivity>(renderer, mappedInputManager, !isBrightness));
+    }
+  }
+
+  const int fullRangePx = std::max(1, span * FULL_RANGE_NUM / FULL_RANGE_DEN);
+  const int want = std::clamp(static_cast<int>(base) + travel * 100 / fullRangePx, 0, 100);
+  if (want != level) {
+    level = static_cast<uint8_t>(want);
+    halFrontlight.apply(SETTINGS.frontlightBrightness, SETTINGS.frontlightWarmth);
+  }
+
+  if (released) {
+    active = false;
+    LOG_DBG("FLIGHT", "Edge drag set %s %u -> %u", isBrightness ? "brightness" : "warmth", base, level);
+    // saveToFile() also captures frontlightLastBrightness for the light toggle.
+    if (level != base) SETTINGS.saveToFile();
+  }
+}
+#endif
+
 #if FREEINK_MCU_C3 && !defined(SIMULATOR)
 // X3 (UC8253): the driver keeps the panel's booster up after every refresh unless the
 // caller asked for turnOff (Uc8253X3Driver::display), so a static page holds the HV
@@ -1546,6 +1602,14 @@ void loop() {
   mappedInputManager.setConfirmSwipeIgnored(onReadingScreen);
   mappedInputManager.setPageSwipesIgnored(onReadingScreen && SETTINGS.disablePageTurnGestures);
   mappedInputManager.setReaderSwipeBindings(onReadingScreen && activityManager.dispatchesReaderSwipes());
+  // Edge light drag: every screen but those that track the finger themselves
+  // (and the light panel), and only the sides this board can drive (warmth
+  // needs the second PWM channel).
+  {
+    const bool edgeLight =
+        SETTINGS.edgeLightGestures && halFrontlight.present() && !activityManager.blocksEdgeLightDrag();
+    mappedInputManager.setEdgeLightDrag(edgeLight, edgeLight && halFrontlight.hasWarmth());
+  }
   // Only the reading screen has a double-tap action, so only it pays the
   // double-tap wait on a single tap -- and not even there with None bound.
   mappedInputManager.setHomeKeyDoubleTap(onReadingScreen &&
@@ -1962,6 +2026,10 @@ void loop() {
       activityManager.pushActivity(std::make_unique<FrontlightPanelActivity>(renderer, mappedInputManager));
     }
   }
+#endif
+
+#if FREEINK_CAP_TOUCH && FREEINK_CAP_FRONTLIGHT
+  applyEdgeLightDrag();
 #endif
 
   const unsigned long activityStartTime = millis();

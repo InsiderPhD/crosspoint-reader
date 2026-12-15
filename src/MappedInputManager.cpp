@@ -141,6 +141,17 @@ void MappedInputManager::processTouchInput() const {
   homeGesture = resolveHomeKeyGesture();
   if (gpio.wasHomeKeyTapped() || gpio.wasHomeKeyLongPressed()) {
     gpio.suppressTouchContact();
+    edgeDragSide = EdgeLightDrag::None;
+    edgeDragEngaged = false;
+    edgeDragReport = EdgeLightDrag::None;
+    return;
+  }
+
+  // Edge light drag: its release frame is spent. The SDK's tap release slop
+  // (59px) is wider than the drag's engage distance, so a short drag can also
+  // complete as a tap; the flag hides it from wasTapPoint()/wasTapZone().
+  if (updateEdgeLightDrag()) {
+    tapConsumedByActionBar = true;
     return;
   }
 
@@ -334,6 +345,67 @@ void MappedInputManager::processTouchInput() const {
     return;
   }
   gpio.injectButtonPress(idx);
+}
+
+bool MappedInputManager::updateEdgeLightDrag() const {
+  edgeDragReport = EdgeLightDrag::None;
+  edgeDragReleased = false;
+
+  // Arm on the press edge. A new contact always re-arms, so a contact the SDK
+  // dropped mid-drag (suppression, a second finger) cannot leak into the next.
+  float nx, ny;
+  if (gpio.wasTouchPressedAt(nx, ny)) {
+    edgeDragSide = EdgeLightDrag::None;
+    edgeDragEngaged = false;
+    if (edgeBrightnessEnabled || edgeWarmthEnabled) {
+      const LogicalTouchPoint p = toLogicalPoint(nx, ny);
+      // Same band as resolveReaderSwipe()'s edge slots: a tenth of the width,
+      // at least 40px.
+      const int band = std::max(40, p.width / 10);
+      if (edgeBrightnessEnabled && p.x < band) {
+        edgeDragSide = EdgeLightDrag::Brightness;
+      } else if (edgeWarmthEnabled && p.x >= p.width - band) {
+        edgeDragSide = EdgeLightDrag::Warmth;
+      }
+      edgeDragStartX = static_cast<int16_t>(p.x);
+      edgeDragStartY = static_cast<int16_t>(p.y);
+    }
+  }
+  if (edgeDragSide == EdgeLightDrag::None) return false;
+
+  if (!gpio.isTouchHeldAt(nx, ny)) {
+    // Contact over (lifted, suppressed or turned multi-touch). Only an engaged
+    // drag owns the release; a plain tap in the band falls through as a tap.
+    const bool wasEngaged = edgeDragEngaged;
+    if (wasEngaged) {
+      edgeDragReport = edgeDragSide;
+      edgeDragReleased = true;  // travel keeps its last value
+    }
+    edgeDragSide = EdgeLightDrag::None;
+    edgeDragEngaged = false;
+    return wasEngaged;
+  }
+
+  const LogicalTouchPoint p = toLogicalPoint(nx, ny);
+  if (!edgeDragEngaged) {
+    const int dy = p.y - edgeDragStartY;
+    const int dx = p.x - edgeDragStartX;
+    if (abs(dy) < EDGE_DRAG_ENGAGE_PX) return false;
+    if (abs(dy) < 2 * abs(dx)) {
+      // Mostly sideways: an ordinary swipe that started near the edge.
+      edgeDragSide = EdgeLightDrag::None;
+      return false;
+    }
+    edgeDragEngaged = true;
+    // Anchor where it engaged, so the level doesn't jump by the engage distance.
+    edgeDragAnchorY = static_cast<int16_t>(p.y);
+    LOG_DBG("INPUT", "Edge light drag engaged: %s",
+            edgeDragSide == EdgeLightDrag::Brightness ? "brightness" : "warmth");
+  }
+  edgeDragTravel = static_cast<int16_t>(edgeDragAnchorY - p.y);  // up = positive
+  edgeDragSpan = static_cast<int16_t>(p.height);
+  edgeDragReport = edgeDragSide;
+  return false;
 }
 
 // The header spells "none" as 8 because it cannot include CrossPointSettings.h.
@@ -554,7 +626,8 @@ MappedInputManager::TapZone MappedInputManager::classifyZone(const LogicalTouchP
 
 MappedInputManager::TapZone MappedInputManager::heldTouchZone() const {
   float nx, ny;
-  if (!gpio.isTouchHeldAt(nx, ny)) return TapZone::None;
+  // An engaged edge light drag has spent the contact, like a suppressed one.
+  if (edgeDragEngaged || !gpio.isTouchHeldAt(nx, ny)) return TapZone::None;
   const LogicalTouchPoint p = toLogicalPoint(nx, ny);
   // A finger resting on an action-bar button is operating a control, not
   // holding a part of the page. Asked of ActionBar rather than of the strip's
@@ -569,7 +642,9 @@ MappedInputManager::TapZone MappedInputManager::heldTouchZone() const {
 
 bool MappedInputManager::heldTouchPoint(int& lx, int& ly) const {
   float nx, ny;
-  if (!gpio.isTouchHeldAt(nx, ny)) return false;
+  // An engaged edge light drag has spent the contact: no drag consumer (the
+  // reader's drag-to-highlight, list scrolling) may also act on it.
+  if (edgeDragEngaged || !gpio.isTouchHeldAt(nx, ny)) return false;
   const LogicalTouchPoint p = toLogicalPoint(nx, ny);
   Button barButton;
   if (ActionBar::hitTest(p.x, p.y, barButton)) return false;

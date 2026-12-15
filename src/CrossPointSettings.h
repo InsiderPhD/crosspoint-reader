@@ -526,6 +526,12 @@ class CrossPointSettings {
   // light back on at. Captured in saveToFile() because every brightness setter
   // (reader menu, Settings, web UI) ends in a save; mutable so that stays const.
   mutable uint8_t frontlightLastBrightness = 0;
+  // Touch + frontlight boards, any screen: drag up/down along the left edge
+  // to set brightness, along the right edge to set warmth (MappedInputManager::
+  // edgeLightDrag, applied in main.cpp). Off by default: the edge bands overlap
+  // the page-turn tap zones and vertical swipes. Present on every
+  // build so settings.json round-trips; only touch + frontlight boards list it.
+  uint8_t edgeLightGestures = 0;
   // Frontlight schedules ("night shift"): while the local clock is inside a
   // slot's window the light is switched to that slot's brightness/warmth, and
   // when the window ends it returns to whatever it was before. A window whose

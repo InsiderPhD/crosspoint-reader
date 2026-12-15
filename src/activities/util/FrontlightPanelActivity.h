@@ -92,6 +92,8 @@ class FrontlightPanelActivity final : public Activity {
   // Only while a slider is being dragged: the drag would otherwise end as a
   // swipe and inject Back. The rest of the time the Back swipe closes the panel.
   bool ownsSwipes() const override { return dragRow >= 0; }
+  // The panel's own sliders set the light here; an edge drag would leave them stale.
+  bool blocksEdgeLightDrag() const override { return true; }
   bool handlesHomeTap() const override { return true; }
   // Opened over the reader, the panel must not cost a connected page turner.
   bool keepsBluetoothActive() const override;
