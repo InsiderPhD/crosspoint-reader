@@ -36,6 +36,7 @@ constexpr uint8_t CACHE_VERSION = 5;  // Increment when cache format changes
 
 void TxtReaderActivity::onEnter() {
   Activity::onEnter();
+  readingSpeedAtEnter = SETTINGS.readingSpeedSecondsPerPage;
 
   if (!txt) {
     return;
@@ -81,9 +82,7 @@ void TxtReaderActivity::onExit() {
   currentPageLines.clear();
   ReaderBootGuard::clear();  // a clean exit: the next boot may resume this book
   APP_STATE.saveToFile();
-  if (SETTINGS.readingSpeedSecondsPerPage > 0) {
-    SETTINGS.saveToFile();
-  }
+  ReaderUtils::saveReadingSpeedIfChanged(readingSpeedAtEnter);
 
   const int progressPercent = (totalPages > 1) ? static_cast<int>((currentPage * 100) / (totalPages - 1)) : 0;
   READING_STATS.updateProgress(static_cast<uint8_t>(std::clamp(progressPercent, 0, 100)),

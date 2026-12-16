@@ -21,6 +21,7 @@
 #include <XteinkDetect.h>  // applyXteinkDisplayController(): per-batch panel controller
 #include <builtinFonts/all.h>
 #include <esp_log.h>
+#include <esp_system.h>  // esp_reset_reason(): cold boot vs wake
 #include <esp_task_wdt.h>
 
 #include <algorithm>
@@ -52,13 +53,11 @@
 #include "platform/UsbSerialJtagHandoff.h"
 #include "util/ButtonNavigator.h"
 #include "util/FrontlightScheduler.h"
+#include "util/FrontlightToggle.h"
 #include "util/ProgressAutoSync.h"
 #include "util/ReaderBootGuard.h"
 #if FREEINK_DEVICE_PICCO
 #include <esp_heap_caps.h>
-#include <esp_system.h>
-
-#include "util/FrontlightToggle.h"
 #endif
 #include "util/HardcoverSync.h"
 #include "util/HeapReport.h"
@@ -209,6 +208,7 @@ static void silentRestartTo(const uint32_t target, const char* targetName) {
   // No-op when no session is open. No Hardcover push: it would start a worker
   // that the restart kills, and the next session end pushes anyway.
   READING_STATS.endSession(/*allowBackgroundSync=*/false);
+  READING_STATS.flushCrossInkMirror();  // owed CrossInk copy; RAM-only, the reboot would lose it
   silentRebootTarget = target;
   silentRebootMagic = SILENT_REBOOT_MAGIC;
   LOG_DBG("MAIN", "Silent restart (target=%s)", targetName);
@@ -551,6 +551,10 @@ void enterDeepSleep(bool fromTimeout) {
   // (bounded) rather than cutting power mid-request.
   HardcoverSync::finishBeforeSleep();
 
+  // The CrossInk stats copy the day's saves owe (Share Stats with CrossInk), written once
+  // here behind the sleep screen instead of on every reader exit.
+  READING_STATS.flushCrossInkMirror();
+
   // The Picco keeps it on every sleep: plugging in while asleep redraws it under
   // the charge strip (chargeWhileAsleepIfPluggedIn).
   if (isSeamless || FREEINK_DEVICE_PICCO) {
@@ -836,6 +840,12 @@ void setup() {
   // turn set the language.
   I18N.loadSettings();
   SETTINGS.loadFromFile();
+  // Control Center changes last until a cold boot: a wake from sleep or our
+  // own silent restart keeps them, anything else puts the Settings values back.
+  if (esp_reset_reason() != ESP_RST_DEEPSLEEP && !isSilentReboot && SETTINGS.revertControlCenterSession()) {
+    LOG_INF("MAIN", "Cold boot: Control Center changes reverted");
+    SETTINGS.saveToFile();
+  }
   // Before the first paint, so a dark-mode boot isn't framed in white.
   display.setDarkBorder(SETTINGS.darkMode != 0);
   BOOT_PHASE("settings.json");
@@ -1484,6 +1494,46 @@ static bool anyButtonHeld() {
 #endif
 }
 
+#if FREEINK_CAP_TOUCH
+// Runs an Edge Swipe Action (CrossPointSettings::EDGE_SWIPE_ACTION) other than
+// Back, which MappedInputManager injects as a press. `edge` is the
+// READER_SWIPE_EDGE_* slot it came from, so the light panel hangs from it.
+static void runEdgeSwipeAction(const uint8_t action, const uint8_t edge) {
+  using S = CrossPointSettings;
+  switch (action) {
+    case S::EDGE_ACTION_HOME:
+      if (!activityManager.isAtHome()) activityManager.goHome();
+      break;
+    case S::EDGE_ACTION_FILE_BROWSER:
+      activityManager.goToFileBrowser();
+      break;
+    case S::EDGE_ACTION_STATS:
+      activityManager.goToStats();
+      break;
+#if FREEINK_CAP_FRONTLIGHT
+    case S::EDGE_ACTION_LIGHT_PANEL:
+      activityManager.pushActivity(std::make_unique<FrontlightPanelActivity>(
+          renderer, mappedInputManager, /*readerActions=*/false, panelAnchorForSwipe(edge)));
+      break;
+    case S::EDGE_ACTION_TOGGLE_FRONTLIGHT:
+      FrontlightToggle::toggle();
+      break;
+#endif
+    case S::EDGE_ACTION_DARK_MODE:
+      FrontlightScheduler::setDarkMode(SETTINGS.darkMode ? 0 : 1);  // arms the full refresh
+      SETTINGS.saveToFile();
+      activityManager.requestUpdate();
+      break;
+    case S::EDGE_ACTION_REFRESH:
+      display.requestResync(1);
+      activityManager.requestUpdate();
+      break;
+    default:
+      break;
+  }
+}
+#endif
+
 #if FREEINK_CAP_TOUCH && FREEINK_CAP_FRONTLIGHT
 // Edge light drag (SETTINGS.edgeLightGestures): turns the finger's vertical
 // travel into a live brightness / warmth level, applied as a PWM duty change on
@@ -1586,12 +1636,12 @@ void loop() {
   // opener.
   const bool directTouch = CrossPointSettings::FULL_TOUCH_UI && activityManager.handlesDirectTouch();
   mappedInputManager.setTapActsAsConfirm(!activityOwnsTouch && !directTouch);
-  // Full Touch keeps only the Back swipe as an injected press everywhere except
+  // Full Touch injects no plain swipe (Back is an Edge Swipe Action) everywhere except
   // the actual reading screens, whose swipe/tap actions the user configures
   // explicitly in Reader Controls. Those are the activities that are BOTH
   // isReaderActivity AND consumesTouchInput — reader sub-screens (menu,
   // chapters, bookmarks) claim reader status only for the Bluetooth lifecycle
-  // and are plain UI, so the Back-only rule applies to them like any other
+  // and are plain UI, so the no-injection rule applies to them like any other
   // screen. The up/down/right swipes on those screens are recorded rather than
   // injected: lists that actually paginate turn a page with up/down
   // (TouchListNav::pageSwipe) and the tabbed screens take the next tab from
@@ -1602,12 +1652,16 @@ void loop() {
   mappedInputManager.setConfirmSwipeIgnored(onReadingScreen);
   mappedInputManager.setPageSwipesIgnored(onReadingScreen && SETTINGS.disablePageTurnGestures);
   mappedInputManager.setReaderSwipeBindings(onReadingScreen && activityManager.dispatchesReaderSwipes());
+  // Edge Swipe Actions (Back included) everywhere but the screens that track
+  // the finger themselves and the light panel.
+  mappedInputManager.setEdgeSwipeActions(!activityManager.blocksEdgeGestures());
+  mappedInputManager.setEdgeSwipeBackOnly(SETTINGS.disableEdgeGestures);
   // Edge light drag: every screen but those that track the finger themselves
   // (and the light panel), and only the sides this board can drive (warmth
   // needs the second PWM channel).
   {
-    const bool edgeLight =
-        SETTINGS.edgeLightGestures && halFrontlight.present() && !activityManager.blocksEdgeLightDrag();
+    const bool edgeLight = SETTINGS.edgeLightGestures && !SETTINGS.disableEdgeGestures && halFrontlight.present() &&
+                           !activityManager.blocksEdgeGestures();
     mappedInputManager.setEdgeLightDrag(edgeLight, edgeLight && halFrontlight.hasWarmth());
   }
   // Only the reading screen has a double-tap action, so only it pays the
@@ -2030,6 +2084,14 @@ void loop() {
 
 #if FREEINK_CAP_TOUCH && FREEINK_CAP_FRONTLIGHT
   applyEdgeLightDrag();
+#endif
+#if FREEINK_CAP_TOUCH
+  // Edge Swipe Actions other than Back (which MappedInputManager injects).
+  {
+    uint8_t edge = 0;
+    const uint8_t edgeAction = mappedInputManager.wasEdgeSwipeAction(edge);
+    if (edgeAction != CrossPointSettings::EDGE_ACTION_NONE) runEdgeSwipeAction(edgeAction, edge);
+  }
 #endif
 
   const unsigned long activityStartTime = millis();

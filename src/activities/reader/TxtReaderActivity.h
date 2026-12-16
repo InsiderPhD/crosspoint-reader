@@ -15,6 +15,7 @@ class TxtReaderActivity final : public Activity {
   int totalPages = 1;
   int pagesUntilFullRefresh = 0;
   unsigned long readingSpeedLastTurnMs = 0UL;
+  uint16_t readingSpeedAtEnter = 0;  // saveReadingSpeedIfChanged() compares against this on exit
   unsigned long readingSessionStartMs = 0UL;
   uint32_t sessionPageTurns = 0;
 

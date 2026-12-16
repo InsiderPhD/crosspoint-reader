@@ -73,10 +73,10 @@ class MappedInputManager;
  * it opens the panel with readerActions set those tiles close the panel and
  * hand the action back as a ReaderActionResult for its executeReaderAction().
  * Everywhere else (Home, the browsers, Settings, XTC) Rotate only changes the
- * saved reading orientation and the Bluetooth tile is not shown, since BLE runs
- * only inside the reader. Font & Layout opens the global editor straight from
- * the panel there, except over an XTC book (pre-rendered pages, nothing to
- * edit), where the tile is not shown.
+ * saved reading orientation and the Bluetooth tile is greyed out and ignores
+ * taps, since BLE runs only inside the reader. Font & Layout opens the global
+ * editor straight from the panel there, except over an XTC book (pre-rendered
+ * pages, nothing to edit), where the tile is not shown.
  */
 class FrontlightPanelActivity final : public Activity {
  public:
@@ -92,26 +92,53 @@ class FrontlightPanelActivity final : public Activity {
   // Only while a slider is being dragged: the drag would otherwise end as a
   // swipe and inject Back. The rest of the time the Back swipe closes the panel.
   bool ownsSwipes() const override { return dragRow >= 0; }
-  // The panel's own sliders set the light here; an edge drag would leave them stale.
-  bool blocksEdgeLightDrag() const override { return true; }
+  // The panel's own sliders set the light here; an edge drag would leave them
+  // stale, and an edge swipe bound to Light Panel would stack a second one.
+  bool blocksEdgeGestures() const override { return true; }
   bool handlesHomeTap() const override { return true; }
   // Opened over the reader, the panel must not cost a connected page turner.
   bool keepsBluetoothActive() const override;
 
  private:
   enum Row : int8_t { ROW_BRIGHTNESS = 0, ROW_WARMTH = 1 };
-  // Quick-action tiles, left to right. The two that are not always offered
-  // come last, so dropping them just shortens the row: Bluetooth outside the
-  // EPUB reader, Font & Layout as well over an XTC book.
+  // Quick-action tiles, left to right. Font & Layout is not offered over an
+  // XTC book, so it comes last and dropping it just shortens the row.
+  // Bluetooth is always shown but only works over the EPUB reader; elsewhere
+  // it is drawn greyed out and ignores taps (tileEnabled).
   enum Tile : int8_t {
     TILE_DARK = 0,
     TILE_REFRESH,
     TILE_ROTATE,
     TILE_TOUCH,
-    TILE_FONT_LAYOUT,
+#if FREEINK_CAP_TOUCH
+    // Edge gestures on/off (SETTINGS.disableEdgeGestures).
+    TILE_EDGE,
+#endif
     TILE_BLUETOOTH,
+    TILE_FONT_LAYOUT,
     TILE_MAX
   };
+  // The Tile's bit in SETTINGS.controlCenterHiddenTiles, stable on every board.
+  static constexpr uint8_t settingsTile(const int tile) {
+    switch (tile) {
+      case TILE_DARK:
+        return CrossPointSettings::CC_TILE_DARK;
+      case TILE_REFRESH:
+        return CrossPointSettings::CC_TILE_REFRESH;
+      case TILE_ROTATE:
+        return CrossPointSettings::CC_TILE_ROTATE;
+      case TILE_TOUCH:
+        return CrossPointSettings::CC_TILE_TOUCH;
+#if FREEINK_CAP_TOUCH
+      case TILE_EDGE:
+        return CrossPointSettings::CC_TILE_EDGE;
+#endif
+      case TILE_BLUETOOTH:
+        return CrossPointSettings::CC_TILE_BLUETOOTH;
+      default:
+        return CrossPointSettings::CC_TILE_FONT_LAYOUT;
+    }
+  }
 
   // One slider row's geometry, laid out once in onEnter() (orientation cannot
   // change while the panel is up) and shared by render() and hit-testing.
@@ -130,12 +157,13 @@ class FrontlightPanelActivity final : public Activity {
   void layoutBand();  // top and bottom cards
   void layoutSide();  // left and right cards
   const char* rowLabel(int row) const;
-  // The whole touch target of a tile: its slot along the strip, or its grid cell.
-  Rect tileSlot(int tile) const;
+  // The whole touch target of the tile in a slot: its share of the strip, or its grid cell.
+  Rect tileSlot(int slot) const;
   // Slider rows; the tile row comes after them, at index sliderCount().
   int sliderCount() const { return hasWarmthRow ? 2 : 1; }
   int tileRow() const { return sliderCount(); }
-  int rowCount() const { return sliderCount() + 1; }
+  // No tile row when every tile is turned off (Settings > Controls > Control Center).
+  int rowCount() const { return sliderCount() + (tileCount > 0 ? 1 : 0); }
   uint8_t rowValue(int row) const { return row == ROW_BRIGHTNESS ? brightness : warmth; }
   void setRowValue(int row, int value);
   int valueAt(int row, int x, int y) const;
@@ -144,14 +172,17 @@ class FrontlightPanelActivity final : public Activity {
   void toggleDarkMode();
   void runTile(int tile);
   bool tileOn(int tile) const;
+  // False for a tile that is shown but cannot run here (Bluetooth off the EPUB reader).
+  bool tileEnabled(int tile) const;
   void close();
   void drawRow(int row) const;
   void drawTiles() const;
 
   ButtonNavigator buttonNavigator;
-  RowLayout rows[2];     // filled by layout()
-  Rect tiles[TILE_MAX];  // filled by layout()
-  int tileCount = 0;     // tiles offered here, set in onEnter() (see Tile)
+  RowLayout rows[2];               // filled by layout()
+  Rect tiles[TILE_MAX];            // per slot, filled by layout()
+  int8_t slotTile[TILE_MAX] = {};  // the Tile in each slot, set in onEnter()
+  int tileCount = 0;               // slots in use: tiles shown and offered here
   const bool readerActions;
   const PanelAnchor anchor;
   // The card, in logical screen coordinates; everything outside it is the
@@ -168,7 +199,7 @@ class FrontlightPanelActivity final : public Activity {
   bool invertBeneath = false;
 
   int focusedRow = ROW_BRIGHTNESS;  // button navigation only
-  int focusedTile = TILE_DARK;      // button navigation only, on the tile row
+  int focusedTile = 0;              // a slot; button navigation only, on the tile row
   int dragRow = -1;
 };
 

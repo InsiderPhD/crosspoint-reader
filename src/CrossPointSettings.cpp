@@ -629,6 +629,7 @@ bool CrossPointSettings::loadOwnFile() {
   // nothing.
   if (migrateReaderActions(*this)) resave = true;
   if (ensureReaderEscape()) resave = true;
+  if (ensureEdgeBack()) resave = true;
   if (resave) {
     if (saveToFile()) {
       LOG_DBG("CPS", "Resaved settings to update format");
@@ -678,6 +679,7 @@ bool CrossPointSettings::importLegacyJson() {
   }
   if (!loaded) return false;
   ensureReaderEscape();
+  ensureEdgeBack();
   if (!saveToFile()) LOG_ERR("CPS", "Failed to save imported settings to %s", SETTINGS_FILE);
   return true;
 }
@@ -989,15 +991,17 @@ bool CrossPointSettings::hasReaderEscape() const {
                  readerShortPressHome})) {
     return true;
   }
-  // No front buttons, and Reader Controls lists neither Back nor Confirm here.
-  // The Back slot is run only by a horizontal swipe with no binding of its own
-  // (it is injected as Back), so it counts only while both directions are
-  // unbound. Nothing reaches the Confirm slot on the reading screen, so it
-  // never counts: hidden and unreachable, it would satisfy this check forever.
-  if (isReaderEscapeAction(readerShortPressBack) &&
-      effectiveReaderSwipeAction(READER_SWIPE_LEFT) == READER_ACTION_NONE &&
-      effectiveReaderSwipeAction(READER_SWIPE_RIGHT) == READER_ACTION_NONE) {
-    return true;
+  // No front buttons. The Back slot is run by an Edge Swipe Action set to Back
+  // (an injected Back press), on the reading page as everywhere else. Nothing reaches
+  // the Confirm slot on the reading screen, so it never counts: hidden and
+  // unreachable, it would satisfy this check forever.
+  if (isReaderEscapeAction(readerShortPressBack)) {
+    for (const uint8_t edge :
+         {READER_SWIPE_EDGE_LEFT, READER_SWIPE_EDGE_RIGHT, READER_SWIPE_EDGE_TOP, READER_SWIPE_EDGE_BOTTOM}) {
+      if (effectiveReaderSwipeAction(edge) == READER_ACTION_NONE && edgeSwipeAction(edge) == EDGE_ACTION_BACK) {
+        return true;
+      }
+    }
   }
   if (readerHoldMode == READER_HOLD_SHORTCUT && anyEscape({readerHoldLeft, readerHoldMiddle, readerHoldRight})) {
     return true;
@@ -1021,6 +1025,43 @@ bool CrossPointSettings::hasReaderEscape() const {
   return false;
 }
 
+uint8_t CrossPointSettings::edgeSwipeAction(const uint8_t readerSwipeEdge) const {
+  uint8_t action;
+  switch (readerSwipeEdge) {
+    case READER_SWIPE_EDGE_LEFT:
+      action = edgeSwipeLeft;
+      break;
+    case READER_SWIPE_EDGE_RIGHT:
+      action = edgeSwipeRight;
+      break;
+    case READER_SWIPE_EDGE_TOP:
+      action = edgeSwipeTop;
+      break;
+    case READER_SWIPE_EDGE_BOTTOM:
+      action = edgeSwipeBottom;
+      break;
+    default:
+      return EDGE_ACTION_NONE;
+  }
+  const bool anyBack = edgeSwipeLeft == EDGE_ACTION_BACK || edgeSwipeRight == EDGE_ACTION_BACK ||
+                       edgeSwipeTop == EDGE_ACTION_BACK || edgeSwipeBottom == EDGE_ACTION_BACK;
+  if (!anyBack && readerSwipeEdge == READER_SWIPE_EDGE_LEFT) return EDGE_ACTION_BACK;
+  if ((action == EDGE_ACTION_LIGHT_PANEL || action == EDGE_ACTION_TOGGLE_FRONTLIGHT) && !halFrontlight.present()) {
+    return EDGE_ACTION_NONE;
+  }
+  return action < EDGE_ACTION_COUNT ? action : static_cast<uint8_t>(EDGE_ACTION_NONE);
+}
+
+bool CrossPointSettings::ensureEdgeBack() {
+  if (edgeSwipeLeft == EDGE_ACTION_BACK || edgeSwipeRight == EDGE_ACTION_BACK || edgeSwipeTop == EDGE_ACTION_BACK ||
+      edgeSwipeBottom == EDGE_ACTION_BACK) {
+    return false;
+  }
+  edgeSwipeLeft = EDGE_ACTION_BACK;
+  LOG_INF("CPS", "No edge swipe was Back; restored it on the left edge");
+  return true;
+}
+
 bool CrossPointSettings::ensureReaderEscape() {
   if (hasReaderEscape()) return false;
 #if FREEINK_DEVICE_PICCO
@@ -1033,4 +1074,40 @@ bool CrossPointSettings::ensureReaderEscape() {
 #endif
   LOG_INF("CPS", "No reader control opened the menu or left the book; restored one");
   return true;
+}
+
+void CrossPointSettings::noteControlCenterChange(const uint8_t tile) {
+  if (tile >= CC_TILE_COUNT || (controlCenterSession & (1u << tile))) return;
+  // The first change this session: keep the value to go back to.
+  if (tile == CC_TILE_DARK) controlCenterDarkMode = darkMode;
+  if (tile == CC_TILE_ROTATE) controlCenterOrientation = orientation;
+  controlCenterSession |= static_cast<uint8_t>(1u << tile);
+}
+
+void CrossPointSettings::settingSetByUser(const uint8_t CrossPointSettings::* field) {
+  if (field == &CrossPointSettings::darkMode) controlCenterSession &= static_cast<uint8_t>(~(1u << CC_TILE_DARK));
+  if (field == &CrossPointSettings::orientation) {
+    controlCenterSession &= static_cast<uint8_t>(~(1u << CC_TILE_ROTATE));
+  }
+  if (field == &CrossPointSettings::disablePageTurnGestures) {
+    controlCenterSession &= static_cast<uint8_t>(~(1u << CC_TILE_TOUCH));
+  }
+}
+
+bool CrossPointSettings::revertControlCenterSession() {
+  bool changed = false;
+  const auto restore = [&changed](uint8_t& field, const uint8_t value) {
+    if (field == value) return;
+    field = value;
+    changed = true;
+  };
+  if (controlCenterSession & (1u << CC_TILE_DARK)) restore(darkMode, controlCenterDarkMode);
+  if (controlCenterSession & (1u << CC_TILE_ROTATE)) restore(orientation, controlCenterOrientation);
+  // Pauses, with no Settings row of their own: always back on. (The reader's
+  // Disable Page-Turn Gestures action is the same session pause.)
+  restore(disablePageTurnGestures, 0);
+  restore(disableEdgeGestures, 0);
+  if (controlCenterSession != 0) changed = true;
+  controlCenterSession = 0;
+  return changed;
 }

@@ -136,6 +136,7 @@ class EpubReaderActivity final : public Activity {
   // the (const) renderStatusBar(), hence mutable.
   mutable bool statusBarShowsRemote = false;
   unsigned long readingSpeedLastTurnMs = 0UL;
+  uint16_t readingSpeedAtEnter = 0;  // saveReadingSpeedIfChanged() compares against this on exit
   unsigned long readingSessionStartMs = 0UL;
   uint32_t sessionPageTurns = 0;
   bool bookFinishedRecorded = false;

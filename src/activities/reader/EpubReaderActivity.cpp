@@ -748,6 +748,7 @@ uint32_t EpubReaderActivity::computeBookTimeLeftSeconds() const {
 
 void EpubReaderActivity::onEnter() {
   Activity::onEnter();
+  readingSpeedAtEnter = SETTINGS.readingSpeedSecondsPerPage;
 
   if (!epub) {
     return;
@@ -932,9 +933,7 @@ void EpubReaderActivity::onExit() {
   tm("timeLeft");
   APP_STATE.saveToFile();
   tm("appState");
-  if (SETTINGS.readingSpeedSecondsPerPage > 0) {
-    SETTINGS.saveToFile();
-  }
+  ReaderUtils::saveReadingSpeedIfChanged(readingSpeedAtEnter);
   tm("settings");
 
   recordStatsProgress();
@@ -1390,8 +1389,8 @@ void EpubReaderActivity::loop() {
   }
 
   // ── Bound swipes and edge swipes (Reader Controls) ──────────────────────
-  // Only bound swipes arrive here; an unbound one was injected as its usual
-  // button and was handled above.
+  // Only bound swipes arrive here; an unbound one does nothing on the reading
+  // page (MappedInputManager drops it rather than injecting a side-key press).
   {
     const uint8_t swipe = mappedInput.wasReaderSwipe();
     if (swipe < CrossPointSettings::READER_SWIPE_COUNT) {

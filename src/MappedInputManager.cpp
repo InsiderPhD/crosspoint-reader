@@ -54,7 +54,7 @@ uint8_t MappedInputManager::getPhysicalButtonIndex(const Button button) const {
   //
   //   left key    -> BTN_UP      -> Up    (+ PageBack via kSideLayouts)
   //   right key   -> BTN_DOWN    -> Down  (+ PageForward via kSideLayouts)
-  //   swipe right -> BTN_BACK    -> Back
+  //   swipe right -> (nothing: Back is an Edge Swipe Action, the left edge by default)
   //   swipe left  -> BTN_CONFIRM -> Confirm
   //   swipe up    -> BTN_UP      -> Up    (the side key's gesture twin)
   //   swipe down  -> BTN_DOWN    -> Down
@@ -129,6 +129,7 @@ void MappedInputManager::processTouchInput() const {
   // still be reported as fresh on the next.
   swipe = Swipe::None;
   readerSwipe = CrossPointSettings::READER_SWIPE_COUNT;
+  edgeAction = CrossPointSettings::EDGE_ACTION_NONE;
   tapConsumedByActionBar = false;
   ignoredSwipeEnd = false;
   pressFeedbackEvent = false;
@@ -226,9 +227,38 @@ void MappedInputManager::processTouchInput() const {
     const LogicalTouchPoint start = toLogicalPoint(nxs, nys);
     const LogicalTouchPoint end = toLogicalPoint(nxe, nye);
     const uint8_t bound = resolveReaderSwipe(start.x, start.y, end.x, end.y, start.width, start.height);
-    if (bound < CrossPointSettings::READER_SWIPE_COUNT) {
-      LOG_DBG("INPUT", "Swipe (%d,%d)->(%d,%d) -> reader swipe slot %u", start.x, start.y, end.x, end.y, bound);
+    // A plain-direction binding yields to an edge that has an Edge Swipe
+    // Action (Back on the left edge must not become Swipe Right's page turn).
+    // Reader Controls has no edge slots of its own (effectiveReaderSwipeAction).
+    const uint8_t edge = classifyEdgeSwipe(start.x, start.y, end.x, end.y, start.width, start.height);
+    const bool edgeActionWins = edgeSwipeActions && bound < CrossPointSettings::READER_SWIPE_EDGE_LEFT &&
+                                edge < CrossPointSettings::READER_SWIPE_COUNT &&
+                                activeEdgeAction(edge) != CrossPointSettings::EDGE_ACTION_NONE;
+    if (bound < CrossPointSettings::READER_SWIPE_COUNT && !edgeActionWins) {
+      LOG_INF("TIMING", "input: reader swipe slot %u", bound);  // GOHOME-TIMING
       readerSwipe = bound;
+      return;
+    }
+  }
+
+  // Edge Swipe Actions, every screen. Same edge bands as the reader's slots,
+  // on the same tap-verified logical frame. Back is a press like any other;
+  // the rest are the main loop's to run.
+  if (edgeSwipeActions) {
+    const LogicalTouchPoint start = toLogicalPoint(nxs, nys);
+    const LogicalTouchPoint end = toLogicalPoint(nxe, nye);
+    const uint8_t edge = classifyEdgeSwipe(start.x, start.y, end.x, end.y, start.width, start.height);
+    const uint8_t action =
+        edge < CrossPointSettings::READER_SWIPE_COUNT ? activeEdgeAction(edge) : CrossPointSettings::EDGE_ACTION_NONE;
+    if (action == CrossPointSettings::EDGE_ACTION_BACK) {
+      LOG_INF("TIMING", "input: edge swipe %u -> Back", edge);  // GOHOME-TIMING
+      if (!gpio.isPressed(HalGPIO::BTN_BACK)) gpio.injectButtonPress(HalGPIO::BTN_BACK);
+      return;
+    }
+    if (action != CrossPointSettings::EDGE_ACTION_NONE) {
+      LOG_INF("TIMING", "input: edge swipe %u -> edge action %u", edge, action);  // GOHOME-TIMING
+      edgeAction = action;
+      edgeActionSlot = edge;
       return;
     }
   }
@@ -285,16 +315,30 @@ void MappedInputManager::processTouchInput() const {
     constexpr int BOTTOM_EDGE_PX = 60;
     const LogicalTouchPoint start = toLogicalPoint(nxs, nys);
     if (start.y >= renderer->getScreenHeight() - BOTTOM_EDGE_PX) {
-      LOG_DBG("INPUT", "Bottom-edge swipe up from (%d,%d) -> Home", start.x, start.y);
+      LOG_INF("TIMING", "input: bottom-edge swipe up -> Home");  // GOHOME-TIMING
       homeGesture = HomeKeyGesture::Tap;
       return;
     }
   }
 #endif
 
+  // On the reading page every plain swipe is a Reader Controls slot: a bound
+  // one was dispatched above, and an empty one does nothing. It is not passed
+  // on as a side-key press, or "None" would still turn the page.
+  if (readerSwipeBindings) {
+    LOG_DBG("INPUT", "Swipe logical=(%d,%d) -> unbound reader swipe, ignored", ldx, ldy);
+    return;
+  }
+
   uint8_t idx;
   if (abs(ldx) >= abs(ldy)) {
     idx = ldx < 0 ? HalGPIO::BTN_BACK : HalGPIO::BTN_CONFIRM;  // left / right
+    // No plain Back swipe: Back is an Edge Swipe Action (the left edge by
+    // default), so a sideways flick mid-screen cannot leave a screen by accident.
+    if (idx == HalGPIO::BTN_BACK) {
+      LOG_DBG("INPUT", "Swipe logical=(%d,%d) -> Back swipe removed, use an edge", ldx, ldy);
+      return;
+    }
   } else {
     // A vertical swipe is the side keys' gesture twin, so it injects THEIR
     // indices -- logical Up/Down. The front indices belong to the action bar.
@@ -304,8 +348,8 @@ void MappedInputManager::processTouchInput() const {
   // Full Touch mode outside the readers: taps do the selecting and activating,
   // so swipe-Confirm/Up/Down are wrong as button injections — a sloppy tap that
   // the panel classifies as a swipe must not silently activate a row or move
-  // the cursor by one. Only the Back swipe is still injected (it is the X4
-  // Pro's only Back). The other three are RECORDED instead: screens read them
+  // the cursor by one. (Back is an edge swipe, handled above.) The swipes are
+  // RECORDED instead: screens read them
   // via wasSwipe() and give them a page/tab meaning of their own (see
   // TouchListNav::pageSwipe and ::tabSwipeNext); screens that don't poll simply
   // ignore them. The readers keep all swipes as injections (flag driven from
@@ -411,30 +455,41 @@ bool MappedInputManager::updateEdgeLightDrag() const {
 // The header spells "none" as 8 because it cannot include CrossPointSettings.h.
 static_assert(CrossPointSettings::READER_SWIPE_COUNT == 8, "MappedInputManager::readerSwipe's none value");
 
-uint8_t MappedInputManager::resolveReaderSwipe(const int sx, const int sy, const int ex, const int ey,
-                                               const int screenW, const int screenH) const {
+uint8_t MappedInputManager::activeEdgeAction(const uint8_t edge) const {
+  const uint8_t action = SETTINGS.edgeSwipeAction(edge);
+  if (edgeSwipeBackOnly && action != CrossPointSettings::EDGE_ACTION_BACK) return CrossPointSettings::EDGE_ACTION_NONE;
+  return action;
+}
+
+uint8_t MappedInputManager::classifyEdgeSwipe(const int sx, const int sy, const int ex, const int ey, const int screenW,
+                                              const int screenH) {
   using S = CrossPointSettings;
   const int dx = ex - sx;
   const int dy = ey - sy;
-  const bool horizontal = abs(dx) >= abs(dy);
   // Edge band: a tenth of the dimension the swipe travels along, at least
   // 40px, so it is a deliberate pull from the bezel in portrait and landscape
   // alike without eating swipes that merely start near a margin.
   constexpr int MIN_EDGE_PX = 40;
   const int bandX = std::max(MIN_EDGE_PX, screenW / 10);
   const int bandY = std::max(MIN_EDGE_PX, screenH / 10);
-
-  uint8_t direction;
-  uint8_t edge = S::READER_SWIPE_COUNT;
-  if (horizontal) {
-    direction = dx < 0 ? S::READER_SWIPE_LEFT : S::READER_SWIPE_RIGHT;
-    if (dx > 0 && sx < bandX) edge = S::READER_SWIPE_EDGE_LEFT;
-    if (dx < 0 && sx >= screenW - bandX) edge = S::READER_SWIPE_EDGE_RIGHT;
+  if (abs(dx) >= abs(dy)) {
+    if (dx > 0 && sx < bandX) return S::READER_SWIPE_EDGE_LEFT;
+    if (dx < 0 && sx >= screenW - bandX) return S::READER_SWIPE_EDGE_RIGHT;
   } else {
-    direction = dy < 0 ? S::READER_SWIPE_UP : S::READER_SWIPE_DOWN;
-    if (dy > 0 && sy < bandY) edge = S::READER_SWIPE_EDGE_TOP;
-    if (dy < 0 && sy >= screenH - bandY) edge = S::READER_SWIPE_EDGE_BOTTOM;
+    if (dy > 0 && sy < bandY) return S::READER_SWIPE_EDGE_TOP;
+    if (dy < 0 && sy >= screenH - bandY) return S::READER_SWIPE_EDGE_BOTTOM;
   }
+  return S::READER_SWIPE_COUNT;
+}
+
+uint8_t MappedInputManager::resolveReaderSwipe(const int sx, const int sy, const int ex, const int ey,
+                                               const int screenW, const int screenH) const {
+  using S = CrossPointSettings;
+  const int dx = ex - sx;
+  const int dy = ey - sy;
+  const uint8_t direction = abs(dx) >= abs(dy) ? (dx < 0 ? S::READER_SWIPE_LEFT : S::READER_SWIPE_RIGHT)
+                                               : (dy < 0 ? S::READER_SWIPE_UP : S::READER_SWIPE_DOWN);
+  const uint8_t edge = classifyEdgeSwipe(sx, sy, ex, ey, screenW, screenH);
   if (edge < S::READER_SWIPE_COUNT && SETTINGS.effectiveReaderSwipeAction(edge) != S::READER_ACTION_NONE) {
     return edge;
   }
@@ -489,12 +544,14 @@ MappedInputManager::HomeKeyGesture MappedInputManager::resolveHomeKeyGesture() c
   // A hold is its own gesture, never the second half of a double tap.
   if (gpio.wasHomeKeyLongPressed()) {
     homeTapPending = false;
+    LOG_INF("TIMING", "input: home key long press");  // GOHOME-TIMING
     return HomeKeyGesture::LongPress;
   }
   const unsigned long now = millis();
   if (gpio.wasHomeKeyTapped()) {
     if (!homeKeyDoubleTap) {
       homeTapPending = false;
+      LOG_INF("TIMING", "input: home key tap");  // GOHOME-TIMING
       return HomeKeyGesture::Tap;
     }
     if (homeTapPending) {
@@ -503,6 +560,7 @@ MappedInputManager::HomeKeyGesture MappedInputManager::resolveHomeKeyGesture() c
     }
     homeTapPending = true;
     homeTapAt = now;
+    LOG_INF("TIMING", "input: home key tap, waiting %lu ms for a double tap", HOME_DOUBLE_TAP_MS);  // GOHOME-TIMING
     return HomeKeyGesture::None;
   }
   if (!homeTapPending) return HomeKeyGesture::None;
@@ -516,6 +574,7 @@ MappedInputManager::HomeKeyGesture MappedInputManager::resolveHomeKeyGesture() c
   // progress: wait for its release (tap -> DoubleTap) or hold (-> LongPress).
   if (now - homeTapAt > HOME_DOUBLE_TAP_MS && !gpio.isHomeKeyDown()) {
     homeTapPending = false;
+    LOG_INF("TIMING", "input: home key single tap resolved after %lu ms", now - homeTapAt);  // GOHOME-TIMING
     return HomeKeyGesture::Tap;
   }
   return HomeKeyGesture::None;
@@ -612,16 +671,24 @@ MappedInputManager::TapZone MappedInputManager::wasTapZone() const {
   return zone;
 }
 
-// Thirds of the logical screen, cut along the axis the user chose. The point is
+// Three zones of the logical screen, cut along the axis the user chose at
+// the user's split points (CrossPointSettings::tapZoneSplits). The point is
 // already in the active orientation's frame, so "top" is the top of the page as
 // drawn, in every rotation.
 MappedInputManager::TapZone MappedInputManager::classifyZone(const LogicalTouchPoint& p) {
+  int start;
+  int end;
+  SETTINGS.tapZoneSplits(start, end);
   if (SETTINGS.readerTapZoneLayout == CrossPointSettings::TAP_ZONES_TOP_BOTTOM) {
     // Top band takes the Left slot and the bottom band the Right slot, so the
     // defaults stay "back, then forward" and a layout switch rebinds nothing.
-    return (p.y < p.height / 3) ? TapZone::Left : (p.y >= 2 * p.height / 3) ? TapZone::Right : TapZone::Middle;
+    return (p.y * 100 < start * p.height)  ? TapZone::Left
+           : (p.y * 100 >= end * p.height) ? TapZone::Right
+                                           : TapZone::Middle;
   }
-  return (p.x < p.width / 3) ? TapZone::Left : (p.x >= 2 * p.width / 3) ? TapZone::Right : TapZone::Middle;
+  return (p.x * 100 < start * p.width)  ? TapZone::Left
+         : (p.x * 100 >= end * p.width) ? TapZone::Right
+                                        : TapZone::Middle;
 }
 
 MappedInputManager::TapZone MappedInputManager::heldTouchZone() const {
@@ -635,7 +702,7 @@ MappedInputManager::TapZone MappedInputManager::heldTouchZone() const {
   // with no bar (the reader with its hints off) keeps every pixel.
   Button barButton;
   if (ActionBar::hitTest(p.x, p.y, barButton)) return TapZone::None;
-  // Same thirds classification as a tap, so a chord's zone and the zone whose
+  // Same zone classification as a tap, so a chord's zone and the zone whose
   // action it replaces can never be two different thirds.
   return classifyZone(p);
 }
@@ -664,7 +731,7 @@ MappedInputManager::TapZone MappedInputManager::wasTouchLongPressZone(int& lx, i
   const LogicalTouchPoint p = toLogicalPoint(nx, ny);
   lx = p.x;
   ly = p.y;
-  // Same thirds classification as wasTapZone().
+  // Same zone classification as wasTapZone().
   return classifyZone(p);
 }
 #endif

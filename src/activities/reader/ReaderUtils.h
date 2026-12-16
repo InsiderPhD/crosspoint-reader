@@ -255,6 +255,15 @@ inline void updateReadingSpeed(unsigned long& lastTurnMs) {
   lastTurnMs = now;
 }
 
+// Reader exit: the reading-speed estimate is the only setting a reading session
+// changes on its own, so settings.json is rewritten (~300 ms on the X3) only when
+// that estimate moved since the reader opened. speedAtEnter is the value
+// snapshotted in onEnter(). Integer EMA steps often round back to the same value.
+inline void saveReadingSpeedIfChanged(const uint16_t speedAtEnter) {
+  if (SETTINGS.readingSpeedSecondsPerPage == speedAtEnter) return;
+  SETTINGS.saveToFile();
+}
+
 inline void displayWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh) {
   if (pagesUntilFullRefresh <= 1) {
     renderer.displayBuffer(HalDisplay::HALF_REFRESH);

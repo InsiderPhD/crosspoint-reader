@@ -17,6 +17,8 @@ enum class SettingAction {
   None,
   RemapFrontButtons,
   ReaderControls,
+  EdgeSwipeActions,
+  ControlCenterTiles,
   ReaderMenu,
   CustomiseStatusBar,
   KOReaderSync,

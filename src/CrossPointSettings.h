@@ -567,6 +567,11 @@ class CrossPointSettings {
   // surfaces that would show a frozen "today" hide their stats. History is
   // kept. The reading-speed pace behind Time Left is independent of this.
   uint8_t trackReadingStats = 1;
+  // Keep CrossInk's stats files (global_stats.bin, stats_v5.bin) in step, so a card
+  // moved to CrossInk shows the history read here and its reading comes back. Off by
+  // default: the copy costs ~500 ms of SD writes per stats save. When on it is written
+  // at sleep, not on every save (ReadingStatsStore::flushCrossInkMirror).
+  uint8_t crossInkStatsSync = 0;
   // Contact (e.g. phone number) for "if found" sleep themes (device.contact). Empty = unset.
   char returnContact[32] = "";
   // Status bar settings.
@@ -1031,8 +1036,51 @@ class CrossPointSettings {
   uint8_t readerHoldRight = READER_ACTION_CREATE_CLIPPING;
   // READER_HOLD_MODE: whether the three slots above apply at all.
   uint8_t readerHoldMode = READER_HOLD_LOOKUP_HIGHLIGHT;
+  // The Hold Action (a word gesture, never Shortcut) a hold goes back to when
+  // "Hold Action Applies to Tap Zones" is switched off; remembered while the
+  // zones' own hold actions are in use (readerHoldMode == Shortcut).
+  uint8_t readerHoldWordMode = READER_HOLD_LOOKUP_HIGHLIGHT;
+  // "Hold Action Applies to Tap Zones": on, a hold runs its zone's own action.
+  bool holdZonesOn() const { return readerHoldMode == READER_HOLD_SHORTCUT; }
+  uint8_t holdWordMode() const {
+    const uint8_t mode = holdZonesOn() ? readerHoldWordMode : readerHoldMode;
+    return mode > READER_HOLD_SHORTCUT && mode < READER_HOLD_MODE_COUNT
+               ? mode
+               : static_cast<uint8_t>(READER_HOLD_LOOKUP_HIGHLIGHT);
+  }
+  void setHoldZones(const bool on) {
+    if (on == holdZonesOn()) return;
+    if (on) {
+      readerHoldWordMode = holdWordMode();
+      readerHoldMode = READER_HOLD_SHORTCUT;
+    } else {
+      readerHoldMode = holdWordMode();
+    }
+  }
+  // Steps the Hold Action through the word gestures (Shortcut is the switch above).
+  void cycleHoldWordMode() {
+    uint8_t next = holdWordMode() + 1;
+    if (next >= READER_HOLD_MODE_COUNT) next = READER_HOLD_SHORTCUT + 1;
+    readerHoldWordMode = next;
+    if (!holdZonesOn()) readerHoldMode = next;
+  }
   // Which axis the tap/hold zones above are cut along (TAP_ZONE_LAYOUT).
   uint8_t readerTapZoneLayout = TAP_ZONES_SIDES;
+  // Where the zones are cut, in percent along that axis: the first zone ends
+  // at Start and the last begins at End. Dragged in Reader Controls > Taps.
+  // Read through tapZoneSplits(), which keeps every zone at least
+  // TAP_ZONE_MIN_PERCENT wide whatever a hand-edited file says.
+  static constexpr uint8_t TAP_ZONE_MIN_PERCENT = 10;
+  uint8_t readerTapZoneSplitStart = 33;
+  uint8_t readerTapZoneSplitEnd = 67;
+  void tapZoneSplits(int& start, int& end) const {
+    start = readerTapZoneSplitStart;
+    end = readerTapZoneSplitEnd;
+    if (start < TAP_ZONE_MIN_PERCENT || end > 100 - TAP_ZONE_MIN_PERCENT || end - start < TAP_ZONE_MIN_PERCENT) {
+      start = 33;
+      end = 67;
+    }
+  }
   uint8_t readerShortPressHome = READER_ACTION_BOOKMARK;
   uint8_t readerLongPressHome = READER_ACTION_OPEN_MENU;
   // A second home-key tap within MappedInputManager::HOME_DOUBLE_TAP_MS. While
@@ -1048,6 +1096,8 @@ class CrossPointSettings {
   // away from it; when its slot is NONE it falls through to the plain
   // directional slot, then to the usual meaning. Resolved in
   // MappedInputManager::processTouchInput, dispatched by the EPUB/XTC readers.
+  // On the reading page a bound edge slot here wins over the screen-wide
+  // Edge Swipe Actions below; an empty one falls through to them.
   //
   // The indices are PERSISTED (settings.json keys) -- never renumber them.
   enum READER_SWIPE : uint8_t {
@@ -1061,23 +1111,103 @@ class CrossPointSettings {
     READER_SWIPE_EDGE_BOTTOM = 7,  // from the bottom edge, moving up
     READER_SWIPE_COUNT
   };
-  // Default: only the top-edge pull is bound, to the control center (the
-  // light panel), which then drops down from the top.
+  // Default: swipe up and down turn the page the way the side keys do (up
+  // back, down forward); left and right do nothing. An empty slot does
+  // nothing on the reading page: unbound swipes are not passed on as side-key
+  // presses there (MappedInputManager). Files saved before that rule have their
+  // empty up/down slots filled from the side keys on load (JsonSettingsIO).
   static constexpr uint8_t defaultReaderSwipeAction(const uint8_t swipe) {
-    return swipe == READER_SWIPE_EDGE_TOP ? READER_ACTION_LIGHT_PANEL : READER_ACTION_NONE;
+    return swipe == READER_SWIPE_UP     ? READER_ACTION_PAGE_BACK
+           : swipe == READER_SWIPE_DOWN ? READER_ACTION_PAGE_FORWARD
+                                        : READER_ACTION_NONE;
   }
   uint8_t readerSwipeAction[READER_SWIPE_COUNT] = {
-      READER_ACTION_NONE, READER_ACTION_NONE, READER_ACTION_NONE,        READER_ACTION_NONE,
-      READER_ACTION_NONE, READER_ACTION_NONE, READER_ACTION_LIGHT_PANEL, READER_ACTION_NONE};
+      READER_ACTION_NONE, READER_ACTION_NONE, READER_ACTION_PAGE_BACK, READER_ACTION_PAGE_FORWARD,
+      READER_ACTION_NONE, READER_ACTION_NONE, READER_ACTION_NONE,      READER_ACTION_NONE};
   // The action a swipe slot runs on THIS board: NONE for an empty slot and for
   // an action the board has no hardware for, so an unusable binding (the
   // default top-edge panel on a board without a light) never swallows the
   // swipe's usual meaning.
+  //
+  // The four edge slots no longer apply: an edge swipe runs its Edge Swipe
+  // Action on every screen, the reading page included, and the reader cannot
+  // rebind it. Their fields stay (settings.json round-trips) but read as empty.
   uint8_t effectiveReaderSwipeAction(const uint8_t swipe) const {
-    if (swipe >= READER_SWIPE_COUNT) return READER_ACTION_NONE;
+    if (swipe >= READER_SWIPE_EDGE_LEFT) return READER_ACTION_NONE;
     const uint8_t action = readerSwipeAction[swipe];
     return isUnavailableReaderAction(action) ? static_cast<uint8_t>(READER_ACTION_NONE) : action;
   }
+
+  // ── Edge Swipe Actions (touch boards, every screen) ──────────────────────
+  // What a swipe in from each screen edge does anywhere in the UI, Back
+  // included: there is no plain Back swipe, so Back lives here (the left edge
+  // by default, swiping right, as on phones). Classified by
+  // MappedInputManager::classifyEdgeSwipe, and the same on the reading page:
+  // Reader Controls cannot rebind an edge. Run by MappedInputManager (Back, an
+  // injected press) and main.cpp runEdgeSwipeAction (the rest).
+  //
+  // The values are PERSISTED (settings.json) -- never renumber them.
+  enum EDGE_SWIPE_ACTION : uint8_t {
+    EDGE_ACTION_NONE = 0,
+    EDGE_ACTION_BACK = 1,
+    EDGE_ACTION_HOME = 2,
+    EDGE_ACTION_FILE_BROWSER = 3,
+    EDGE_ACTION_LIGHT_PANEL = 4,
+    EDGE_ACTION_TOGGLE_FRONTLIGHT = 5,
+    EDGE_ACTION_DARK_MODE = 6,
+    EDGE_ACTION_REFRESH = 7,
+    EDGE_ACTION_STATS = 8,
+    EDGE_ACTION_COUNT
+  };
+  uint8_t edgeSwipeLeft = EDGE_ACTION_BACK;
+  uint8_t edgeSwipeRight = EDGE_ACTION_NONE;
+  // The Control Center drops down from the top, in books and everywhere else
+  // (edgeSwipeAction() reads it as None on a board without a light).
+  uint8_t edgeSwipeTop = EDGE_ACTION_LIGHT_PANEL;
+  uint8_t edgeSwipeBottom = EDGE_ACTION_NONE;
+  // Edge gestures paused from the Control Center's Edge tile: the edge actions
+  // other than Back and the edge light drag do nothing (Back keeps working, as
+  // it is the only Back some screens have; the panel can still be reached to
+  // resume from the reader menu or a tap zone bound to it). Persisted with no
+  // Settings row, like disablePageTurnGestures.
+  uint8_t disableEdgeGestures = 0;
+  // Control Center tiles the user turned off (Settings > Controls > Control
+  // Center). One bit per CC_TILE_*; the bit numbers are stable across boards so
+  // settings.json round-trips, whichever tiles a board can show. Hiding a tile
+  // only removes it from the panel: its action stays reachable elsewhere.
+  enum CONTROL_CENTER_TILE : uint8_t {
+    CC_TILE_DARK = 0,
+    CC_TILE_REFRESH,
+    CC_TILE_ROTATE,
+    CC_TILE_TOUCH,
+    CC_TILE_EDGE,
+    CC_TILE_BLUETOOTH,
+    CC_TILE_FONT_LAYOUT,
+    CC_TILE_COUNT
+  };
+  uint8_t controlCenterHiddenTiles = 0;
+  bool controlCenterTileShown(const uint8_t tile) const { return !(controlCenterHiddenTiles & (1u << tile)); }
+  // Control Center changes last until the next cold boot (power on, restart,
+  // crash), not a wake from sleep: then revertControlCenterSession() puts each
+  // tile's setting back to its Settings value. Settings and the web UI make
+  // permanent changes (settingSetByUser). Persisted so the session survives
+  // deep sleep, which reloads settings.json like a boot.
+  uint8_t controlCenterSession = 0;      // CC_TILE_* bits changed from the Control Center
+  uint8_t controlCenterDarkMode = 0;     // darkMode as Settings left it
+  uint8_t controlCenterOrientation = 0;  // orientation as Settings left it
+  // Call before the Control Center changes the tile's setting.
+  void noteControlCenterChange(uint8_t tile);
+  // A permanent change to a field from Settings or the web UI.
+  void settingSetByUser(const uint8_t CrossPointSettings::* field);
+  // Cold boot: back to the Settings values. True when anything changed.
+  bool revertControlCenterSession();
+  // The action for a READER_SWIPE_EDGE_* slot on THIS board. NONE for any other
+  // slot and for a light action without a light. Back can never be lost: with
+  // no edge holding it (an edit from the web UI, a hand-edited file), the left
+  // edge acts as Back until ensureEdgeBack() puts it in the setting.
+  uint8_t edgeSwipeAction(uint8_t readerSwipeEdge) const;
+  // Writes Back to the left edge when no edge holds it. True when it changed one.
+  bool ensureEdgeBack();
 
   // ── Custom combos (chords) ───────────────────────────────────────────────
   // Two or more inputs held together, bound to one reader action. Each slot is
@@ -1103,7 +1233,7 @@ class CrossPointSettings {
     // those two grips can be rebound.
     COMBO_BTN_POWER = 6,
     // X4 Pro: a finger resting in one of the reader's three tap zones, cut
-    // along the axis readerTapZoneLayout chooses — the same thirds the tap and
+    // along the axis readerTapZoneLayout chooses — the same zones the tap and
     // hold actions use, so "hold the left third and press a side key" replaces
     // that zone's own action for the duration of the chord rather than fighting
     // it. Bits, not a separate field, so a chord is one mask everywhere.

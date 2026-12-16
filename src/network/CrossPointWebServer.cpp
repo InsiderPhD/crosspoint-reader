@@ -1760,6 +1760,8 @@ void CrossPointWebServer::handlePostSettings() {
       case SettingType::TOGGLE: {
         const int val = doc[s.key].as<int>() ? 1 : 0;
         if (s.valuePtr) {
+          // A changed value is a permanent one, even over a Control Center change.
+          if (SETTINGS.*(s.valuePtr) != val) SETTINGS.settingSetByUser(s.valuePtr);
           SETTINGS.*(s.valuePtr) = val;
         }
         applied++;
@@ -1769,6 +1771,7 @@ void CrossPointWebServer::handlePostSettings() {
         const int val = doc[s.key].as<int>();
         if (val >= 0 && val < static_cast<int>(s.enumValues.size())) {
           if (s.valuePtr) {
+            if (SETTINGS.*(s.valuePtr) != val) SETTINGS.settingSetByUser(s.valuePtr);
             SETTINGS.*(s.valuePtr) = static_cast<uint8_t>(val);
           } else if (s.valueSetter) {
             s.valueSetter(static_cast<uint8_t>(val));

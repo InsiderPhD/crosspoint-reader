@@ -39,6 +39,7 @@ constexpr unsigned long skipPageMs = 700;
 
 void XtcReaderActivity::onEnter() {
   Activity::onEnter();
+  readingSpeedAtEnter = SETTINGS.readingSpeedSecondsPerPage;
 
   if (!xtc) {
     return;
@@ -93,9 +94,7 @@ void XtcReaderActivity::onExit() {
 
   ReaderBootGuard::clear();  // a clean exit: the next boot may resume this book
   APP_STATE.saveToFile();
-  if (SETTINGS.readingSpeedSecondsPerPage > 0) {
-    SETTINGS.saveToFile();
-  }
+  ReaderUtils::saveReadingSpeedIfChanged(readingSpeedAtEnter);
   if (xtc && xtc->getPageCount() > 1) {
     const int clampedPage = static_cast<int>(std::min<uint32_t>(currentPage, xtc->getPageCount() - 1));
     const int progressPercent = static_cast<int>((clampedPage * 100) / (xtc->getPageCount() - 1));

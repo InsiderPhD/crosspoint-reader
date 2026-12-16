@@ -16,9 +16,11 @@
 #include "BookFusionSettingsActivity.h"
 #include "ButtonRemapActivity.h"
 #include "ClearCacheActivity.h"
+#include "ControlCenterTilesActivity.h"
 #include "CrossPointSettings.h"
 #include "DictionarySelectActivity.h"
 #include "DownloadUpdateFromUrlActivity.h"
+#include "EdgeSwipeActionsActivity.h"
 #include "FontDownloadActivity.h"
 #include "FontLayoutPreviewActivity.h"
 #include "FontSelectionActivity.h"
@@ -298,6 +300,15 @@ void SettingsActivity::onEnter() {
   networkSettings.push_back(SettingInfo::Action(StrId::STR_KOREADER_SYNC, SettingAction::KOReaderSync));
   networkSettings.push_back(SettingInfo::Action(StrId::STR_BF_SYNC, SettingAction::BookFusionSync));
   controlsSettings.push_back(SettingInfo::Action(StrId::STR_READER_CONTROLS, SettingAction::ReaderControls));
+#if FREEINK_CAP_TOUCH
+  // Its four rows are edited on their own screen here; the web UI lists them
+  // under their category (SettingsList.h), which the device skips.
+  controlsSettings.push_back(SettingInfo::Action(StrId::STR_EDGE_SWIPE_ACTIONS, SettingAction::EdgeSwipeActions));
+#endif
+#if FREEINK_CAP_FRONTLIGHT
+  // Only boards with a light have the Control Center.
+  controlsSettings.push_back(SettingInfo::Action(StrId::STR_CONTROL_CENTER_BUTTONS, SettingAction::ControlCenterTiles));
+#endif
   controlsSettings.push_back(SettingInfo::Action(StrId::STR_BT_PAGE_TURNER, SettingAction::Bluetooth));
 #if CROSSPOINT_SD_PLUGINS
   // The Plugins master switch sits right above the plugin list it gates.
@@ -469,10 +480,12 @@ void SettingsActivity::toggleCurrentSetting() {
     // Toggle the boolean value using the member pointer
     const bool currentValue = SETTINGS.*(setting.valuePtr);
     SETTINGS.*(setting.valuePtr) = !currentValue;
+    SETTINGS.settingSetByUser(setting.valuePtr);
   } else if (setting.type == SettingType::ENUM) {
     if (setting.valuePtr != nullptr) {
       const uint8_t currentValue = SETTINGS.*(setting.valuePtr);
       SETTINGS.*(setting.valuePtr) = (currentValue + 1) % static_cast<uint8_t>(setting.enumValues.size());
+      SETTINGS.settingSetByUser(setting.valuePtr);
     } else if (setting.valueGetter && setting.valueSetter) {
       const uint8_t currentValue = setting.valueGetter();
       setting.valueSetter((currentValue + 1) % static_cast<uint8_t>(setting.enumValues.size()));
@@ -520,6 +533,14 @@ void SettingsActivity::toggleCurrentSetting() {
         break;
       case SettingAction::ReaderControls:
         startActivityForResult(std::make_unique<ReaderControlsActivity>(renderer, mappedInput), resultHandler);
+        break;
+      case SettingAction::EdgeSwipeActions:
+        startActivityForResult(std::make_unique<EdgeSwipeActionsActivity>(renderer, mappedInput), resultHandler);
+        break;
+      case SettingAction::ControlCenterTiles:
+        // Saves its own changes on exit.
+        startActivityForResult(std::make_unique<ControlCenterTilesActivity>(renderer, mappedInput),
+                               [](const ActivityResult&) {});
         break;
       case SettingAction::ReaderMenu:
         startActivityForResult(std::make_unique<ReaderMenuSettingsActivity>(renderer, mappedInput), resultHandler);

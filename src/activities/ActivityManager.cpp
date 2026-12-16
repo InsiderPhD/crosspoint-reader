@@ -206,7 +206,8 @@ void ActivityManager::processPendingActions() {
       if (pendingAction == PendingAction::Replace) {
         // Destroy the current activity
         exitActivity(lock);
-        LOG_INF("TIMING", "replace: lock wait %lu ms, exit+destroy %lu ms", tmX - tmL, millis() - tmX);  // GOHOME-TIMING
+        LOG_INF("TIMING", "replace: lock wait %lu ms, exit+destroy %lu ms", tmX - tmL,
+                millis() - tmX);  // GOHOME-TIMING
         // Clear the stack
         while (!stackActivities.empty()) {
           stackActivities.back()->onExit();
@@ -338,7 +339,10 @@ void ActivityManager::goToFullScreenMessage(std::string message, EpdFontFamily::
 
 void ActivityManager::goToCrashReport() { replaceActivity(std::make_unique<CrashActivity>(renderer, mappedInput)); }
 
-void ActivityManager::goHome() { replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput)); }
+void ActivityManager::goHome() {
+  LOG_INF("TIMING", "goHome requested");  // GOHOME-TIMING
+  replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput));
+}
 
 void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
   if (pendingActivity) {
@@ -394,7 +398,7 @@ bool ActivityManager::handlesDirectTouch() const { return currentActivity && cur
 
 bool ActivityManager::ownsSwipes() const { return currentActivity && currentActivity->ownsSwipes(); }
 
-bool ActivityManager::blocksEdgeLightDrag() const { return currentActivity && currentActivity->blocksEdgeLightDrag(); }
+bool ActivityManager::blocksEdgeGestures() const { return currentActivity && currentActivity->blocksEdgeGestures(); }
 
 bool ActivityManager::dispatchesReaderSwipes() const {
   return currentActivity && currentActivity->dispatchesReaderSwipes();

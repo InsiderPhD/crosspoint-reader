@@ -23,6 +23,7 @@ class XtcReaderActivity final : public Activity {
   uint32_t currentPage = 0;
   int pagesUntilFullRefresh = 0;
   unsigned long readingSpeedLastTurnMs = 0UL;
+  uint16_t readingSpeedAtEnter = 0;  // saveReadingSpeedIfChanged() compares against this on exit
   unsigned long readingSessionStartMs = 0UL;
   uint32_t sessionPageTurns = 0;
   // Custom combos (chords); see EpubReaderActivity for the ordering rule.

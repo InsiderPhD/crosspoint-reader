@@ -52,8 +52,8 @@ class MappedInputManager {
   // tap zones, keyboard hit-testing) via Activity::consumesTouchInput().
   void setTapActsAsConfirm(bool enabled) { tapActsAsConfirm = enabled; }
 
-  // When true (Full Touch mode outside the readers), swipe synthesis drops
-  // everything except the Back swipe: taps do the selecting/activating there,
+  // When true (Full Touch mode outside the readers), swipe synthesis injects
+  // nothing (Back is an edge swipe, see setEdgeSwipeActions): taps do the selecting/activating there,
   // and a sloppy tap classified as a swipe must not act invisibly. The main
   // loop keeps this false inside reader activities so their configured swipe
   // actions keep working unchanged. Up/down/right swipes are not injected but
@@ -69,7 +69,7 @@ class MappedInputManager {
   void setConfirmSwipeIgnored(bool enabled) { confirmSwipeIgnored = enabled; }
   // When true (the reading screen while Disable Page-Turn Gestures is on), the
   // vertical swipes -- the page-turn swipes, injected as the side keys -- are
-  // dropped. The Back swipe and the physical side keys are untouched.
+  // dropped. The edge swipes and the physical side keys are untouched.
   void setPageSwipesIgnored(bool enabled) { pageSwipesIgnored = enabled; }
   // When true (the EPUB / XTC reading screen, see Activity::dispatchesReaderSwipes),
   // a swipe whose Reader Controls slot is bound (SETTINGS.readerSwipeAction,
@@ -77,6 +77,21 @@ class MappedInputManager {
   // it is reported once through wasReaderSwipe() for the reader to dispatch.
   // An unbound swipe keeps its usual injection.
   void setReaderSwipeBindings(bool enabled) { readerSwipeBindings = enabled; }
+  // When true (every screen but those that block edge gestures, see main.cpp),
+  // a swipe in from an edge runs that edge's Edge Swipe Action
+  // (CrossPointSettings::edgeSwipeAction): Back is injected here, anything else
+  // is reported once through wasEdgeSwipeAction() for the main loop to run.
+  // The reading page included: the reader has no edge slots of its own.
+  void setEdgeSwipeActions(bool enabled) { edgeSwipeActions = enabled; }
+  // When true (SETTINGS.disableEdgeGestures), only an edge set to Back still acts.
+  void setEdgeSwipeBackOnly(bool enabled) { edgeSwipeBackOnly = enabled; }
+  // This frame's Edge Swipe Action (a CrossPointSettings::EDGE_SWIPE_ACTION
+  // other than Back), or EDGE_ACTION_NONE; edge is its READER_SWIPE_EDGE_*
+  // slot. Cleared at the start of every update().
+  uint8_t wasEdgeSwipeAction(uint8_t& edge) const {
+    edge = edgeActionSlot;
+    return edgeAction;
+  }
   // Edge light drag (SETTINGS.edgeLightGestures, any screen the main loop allows): a
   // contact that lands in the left / right edge band and then moves vertically
   // becomes a live drag that sets brightness / warmth. The main loop enables
@@ -111,10 +126,9 @@ class MappedInputManager {
   // Up/Down into a whole-page jump (TouchListNav::pageSwipe) and the tabbed
   // screens turn Right into "next tab" (TouchListNav::tabSwipeNext).
   //
-  // Left is deliberately absent: it is still INJECTED as Back, because it is
-  // the only Back the X4 Pro has (no front buttons). A screen that wants the
-  // left swipe reads the Back press instead — see SettingsActivity's Back
-  // handler, which steps to the previous tab there rather than closing.
+  // Left is absent: there is no plain Back swipe any more (Back is an Edge
+  // Swipe Action), and a screen that steps backwards reads the Back press --
+  // see SettingsActivity's Back handler, which goes to the previous tab.
   // Cleared at the start of every update().
   enum class Swipe : uint8_t { None, Up, Down, Right };
   Swipe wasSwipe() const { return swipe; }
@@ -361,6 +375,13 @@ class MappedInputManager {
   bool confirmSwipeIgnored = false;
   bool pageSwipesIgnored = false;
   bool readerSwipeBindings = false;
+  bool edgeSwipeActions = false;
+  bool edgeSwipeBackOnly = false;
+  // SETTINGS.edgeSwipeAction(edge), minus everything but Back while paused.
+  uint8_t activeEdgeAction(uint8_t edge) const;
+  // Written by processTouchInput(); 0 = EDGE_ACTION_NONE.
+  mutable uint8_t edgeAction = 0;
+  mutable uint8_t edgeActionSlot = 0;
   // Edge light drag (see edgeLightDrag()). The candidate side is armed on the
   // press edge; engaged once the finger has travelled EDGE_DRAG_ENGAGE_PX
   // vertically. The report fields are this frame's output.
@@ -385,6 +406,10 @@ class MappedInputManager {
   // The bound READER_SWIPE slot for a swipe between two logical points, or
   // READER_SWIPE_COUNT when neither its edge slot nor its direction is bound.
   uint8_t resolveReaderSwipe(int sx, int sy, int ex, int ey, int screenW, int screenH) const;
+  // The READER_SWIPE_EDGE_* slot a swipe between two logical points pulls in
+  // from, or READER_SWIPE_COUNT when it does not start in an edge band moving
+  // away from it. Shared by the reader's edge slots and the Edge Swipe Actions.
+  static uint8_t classifyEdgeSwipe(int sx, int sy, int ex, int ey, int screenW, int screenH);
   // Written by the const processTouchInput(); the injected presses live in gpio
   // so these are the only pieces of per-frame touch state the manager owns.
   mutable Swipe swipe = Swipe::None;

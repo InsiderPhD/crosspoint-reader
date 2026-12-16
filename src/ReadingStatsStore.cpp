@@ -884,16 +884,37 @@ bool ReadingStatsStore::persistToFile() const {
   for (size_t i = 0; i < books.size(); ++i) {
     if (whole || books[i].dirty) changed.push_back(i);
   }
-  // The mirror goes out right after the slot files, with these figures; the sidecar head
-  // remembers them so the next boot can tell CrossInk's reading from ours.
-  crossInkMirroredSeconds = static_cast<uint32_t>(std::min<uint64_t>(lifetimeReadingMs / 1000ULL, UINT32_MAX));
-  crossInkMirroredDay = readingDays.empty() ? 0 : readingDays.back().dayOrdinal;
+  // The sidecar head remembers the figures the mirror will carry, so the next boot can tell
+  // CrossInk's reading from ours. The mirror itself is written later (flushCrossInkMirror, at
+  // sleep), so until then the head may be ahead of CrossInk's file. That direction is safe: the
+  // boot absorb only counts a CrossInk total *above* the head, so our own reading is never
+  // counted twice. With the setting off neither moves, and the two stay in step.
+  const bool mirrorOn = SETTINGS.crossInkStatsSync != 0;
+  if (mirrorOn) {
+    crossInkMirroredSeconds = static_cast<uint32_t>(std::min<uint64_t>(lifetimeReadingMs / 1000ULL, UINT32_MAX));
+    crossInkMirroredDay = readingDays.empty() ? 0 : readingDays.back().dayOrdinal;
+  }
+  const unsigned long tmW = millis();  // GOHOME-TIMING
   const bool saved = whole ? writeFreshSlotFiles() : writeChangedSlots();
+  const unsigned long tmM = millis();  // GOHOME-TIMING
   if (saved) {
     dirty = false;
     lastSaveMs = millis();
-    mirrorToCrossInk(changed);
+    if (mirrorOn) {
+      crossInkPending = true;
+      if (whole) crossInkPendingAll = true;
+      for (const size_t i : changed) {
+        if (crossInkPendingAll) break;
+        const std::string& path = books[i].path;
+        if (std::find(crossInkPendingPaths.begin(), crossInkPendingPaths.end(), path) == crossInkPendingPaths.end()) {
+          if (crossInkPendingPaths.empty()) crossInkPendingPaths.reserve(4);  // usually the one open book
+          crossInkPendingPaths.push_back(path);
+        }
+      }
+    }
   }
+  LOG_INF("TIMING", "persist %s slots %lu ms (%u books)", whole ? "whole" : "changed", tmM - tmW,
+          (unsigned)changed.size());  // GOHOME-TIMING
   return saved;
 }
 
@@ -961,6 +982,30 @@ void ReadingStatsStore::mirrorToCrossInk(const std::vector<size_t>& bookIndices)
       LOG_ERR("RST", "Could not write CrossInk stats for %s", book.title.c_str());
     }
   }
+}
+
+void ReadingStatsStore::flushCrossInkMirror() const {
+  if (!crossInkPending) return;
+  if (SETTINGS.crossInkStatsSync == 0) {  // switched off since the save: drop what was owed
+    crossInkPending = crossInkPendingAll = false;
+    crossInkPendingPaths.clear();
+    return;
+  }
+  const unsigned long started = millis();
+  std::vector<size_t> indices;
+  indices.reserve(crossInkPendingAll ? books.size() : crossInkPendingPaths.size());
+  for (size_t i = 0; i < books.size(); ++i) {
+    if (crossInkPendingAll || std::find(crossInkPendingPaths.begin(), crossInkPendingPaths.end(), books[i].path) !=
+                                  crossInkPendingPaths.end()) {
+      indices.push_back(i);
+    }
+  }
+  mirrorToCrossInk(indices);
+  crossInkPending = crossInkPendingAll = false;
+  crossInkPendingPaths.clear();
+  crossInkPendingPaths.shrink_to_fit();
+  LOG_INF("RST", "CrossInk mirror written: %u book(s), %lu ms", static_cast<unsigned>(indices.size()),
+          millis() - started);
 }
 
 bool ReadingStatsStore::absorbCrossInkMirror() {
@@ -1473,6 +1518,12 @@ void ReadingStatsStore::endSession(const bool allowBackgroundSync) {
   }
 
   noteActivity();
+  unsigned long tmLast = millis();         // GOHOME-TIMING
+  auto tm = [&tmLast](const char* step) {  // GOHOME-TIMING
+    const unsigned long now = millis();
+    LOG_INF("TIMING", "endSession %-12s %4lu ms", step, now - tmLast);
+    tmLast = now;
+  };
 
   auto& book = books[activeSession.bookIndex];
   const bool countedSession = activeSession.accumulatedMs >= SETTINGS.getMinSessionMs();
@@ -1489,6 +1540,7 @@ void ReadingStatsStore::endSession(const bool allowBackgroundSync) {
   flushActiveSessionToBuckets();
   const uint32_t dayOrdinal = activeSession.bucketedDay;
   markDirty();
+  tm("buckets");  // GOHOME-TIMING
 
   book.dirty = true;
   if (countedSession) {
@@ -1499,6 +1551,7 @@ void ReadingStatsStore::endSession(const bool allowBackgroundSync) {
     // the "no date yet" sentinel; bookId pins which book it was so the editor
     // can apply the credit to the right book's per-day bucket once dated.
     appendSessionLogEntry(dayOrdinal, sessionMs, book.bookId, book.lastProgressPercent);
+    tm("sessionLog");  // GOHOME-TIMING
     // Queued on the card for the next Sync Books (no-op unless Sync Reading
     // Stats is on); one small append per counted session, never a network call.
     // Positions in permille from the whole-percent figures the store keeps: the
@@ -1511,6 +1564,7 @@ void ReadingStatsStore::endSession(const bool allowBackgroundSync) {
                            activeSession.startProgressRebased ? permille(activeSession.startProgressPercent)
                                                               : SessionJournal::UNKNOWN_PROGRESS,
                            permille(book.lastProgressPercent));
+    tm("journal");  // GOHOME-TIMING
   }
 
   lastSessionSnapshot.valid = true;
@@ -1528,7 +1582,9 @@ void ReadingStatsStore::endSession(const bool allowBackgroundSync) {
     markDirty();
   }
   refreshLegacyCounters();
+  tm("prune");  // GOHOME-TIMING
   saveToFile();
+  tm("save");  // GOHOME-TIMING
 
 #if CROSSPOINT_HARDCOVER_AUTO_SYNC
   // The session is on SD; mirror the book's progress to Hardcover in the
@@ -1540,6 +1596,7 @@ void ReadingStatsStore::endSession(const bool allowBackgroundSync) {
     }
   }
 #endif
+  tm("hardcover");  // GOHOME-TIMING
 }
 
 bool ReadingStatsStore::adjustBookReadingTime(const std::string& path, const uint32_t dayOrdinal,
@@ -1890,7 +1947,7 @@ bool ReadingStatsStore::loadFromFile() {
   if (!loadSlotFiles()) {
     return false;
   }
-  absorbCrossInkMirror();
+  if (SETTINGS.crossInkStatsSync) absorbCrossInkMirror();
 
   normalizeBooks();
   for (auto& book : books) {

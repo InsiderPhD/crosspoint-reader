@@ -169,6 +169,11 @@ class ReadingStatsStore {
   // persisted in the sidecar head so the next boot can tell CrossInk's reading from ours.
   mutable uint32_t crossInkMirroredSeconds = 0;
   mutable uint32_t crossInkMirroredDay = 0;
+  // Books saved since the mirror was last written (paths, not indices: a prune can reorder
+  // `books`). Usually one entry; written and cleared by flushCrossInkMirror() at sleep.
+  mutable std::vector<std::string> crossInkPendingPaths;
+  mutable bool crossInkPending = false;
+  mutable bool crossInkPendingAll = false;  // a whole rewrite: every book's file
   // Lifetime reading time split by part of day. Fixed 4-entry array (32 bytes),
   // so no heap and no growth over the device's life.
   uint64_t timeOfDayMs[READING_TIME_BUCKET_COUNT] = {};
@@ -326,6 +331,10 @@ class ReadingStatsStore {
   bool exportToFile(const std::string& path) const;
   bool importFromFile(const std::string& path);
   bool saveToFile() const;
+  // Writes the CrossInk mirror owed by the saves since the last call (no-op when the
+  // setting is off or nothing was saved). Called at sleep and before a silent restart:
+  // ~500 ms of SD work kept off the reader exit and the in-reading deferred saves.
+  void flushCrossInkMirror() const;
   bool loadFromFile();
   // One-shot loadFromFile(). The boot path skips the eager load when it resumes a book;
   // the first user (the reader's session start, Home, the sleep screen) loads instead.

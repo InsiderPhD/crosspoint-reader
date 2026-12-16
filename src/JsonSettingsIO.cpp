@@ -319,7 +319,14 @@ void JsonSettingsIO::serializeSettings(const CrossPointSettings& s, JsonDocument
   doc["readerHoldMiddle"] = s.readerHoldMiddle;
   doc["readerHoldRight"] = s.readerHoldRight;
   doc["readerHoldMode"] = s.readerHoldMode;
+  doc["readerHoldWordMode"] = s.readerHoldWordMode;
   doc["readerTapZoneLayout"] = s.readerTapZoneLayout;
+  doc["readerTapZoneSplitStart"] = s.readerTapZoneSplitStart;
+  doc["readerTapZoneSplitEnd"] = s.readerTapZoneSplitEnd;
+  doc["controlCenterHiddenTiles"] = s.controlCenterHiddenTiles;
+  doc["controlCenterSession"] = s.controlCenterSession;
+  doc["controlCenterDarkMode"] = s.controlCenterDarkMode;
+  doc["controlCenterOrientation"] = s.controlCenterOrientation;
   doc["readerShortPressHome"] = s.readerShortPressHome;
   doc["readerLongPressHome"] = s.readerLongPressHome;
   doc["readerDoubleTapHome"] = s.readerDoubleTapHome;
@@ -343,6 +350,8 @@ void JsonSettingsIO::serializeSettings(const CrossPointSettings& s, JsonDocument
   for (uint8_t swipe = 0; swipe < CrossPointSettings::READER_SWIPE_COUNT; swipe++) {
     doc[kReaderSwipeKeys[swipe]] = s.readerSwipeAction[swipe];
   }
+  // Marks a file whose empty swipe slots mean "nothing" (see the load side).
+  doc["readerSwipeNoneIsNone"] = 1;
   for (uint8_t slot = 0; slot < CrossPointSettings::READER_COMBO_SLOTS; slot++) {
     doc[kComboButtonsKeys[slot]] = s.readerComboButtons[slot];
     doc[kComboActionKeys[slot]] = s.readerComboAction[slot];
@@ -556,8 +565,23 @@ bool JsonSettingsIO::loadSettings(CrossPointSettings& s, const JsonDocument& doc
       clampAction(doc["readerHoldRight"] | (uint8_t)S::READER_ACTION_CREATE_CLIPPING, S::READER_ACTION_CREATE_CLIPPING);
   s.readerHoldMode = clamp(doc["readerHoldMode"] | (uint8_t)S::READER_HOLD_LOOKUP_HIGHLIGHT, S::READER_HOLD_MODE_COUNT,
                            S::READER_HOLD_LOOKUP_HIGHLIGHT);
+  // The word gesture to go back to; a file from before it existed, or one in
+  // a word mode, takes it from readerHoldMode. Range-checked by holdWordMode().
+  s.readerHoldWordMode = doc["readerHoldWordMode"] | (uint8_t)S::READER_HOLD_LOOKUP_HIGHLIGHT;
+  if (!s.holdZonesOn()) s.readerHoldWordMode = s.readerHoldMode;
   s.readerTapZoneLayout =
       clamp(doc["readerTapZoneLayout"] | (uint8_t)S::TAP_ZONES_SIDES, S::TAP_ZONE_LAYOUT_COUNT, S::TAP_ZONES_SIDES);
+  // Range-checked where they are read (CrossPointSettings::tapZoneSplits).
+  s.readerTapZoneSplitStart = doc["readerTapZoneSplitStart"] | (uint8_t)33;
+  s.readerTapZoneSplitEnd = doc["readerTapZoneSplitEnd"] | (uint8_t)67;
+  s.controlCenterHiddenTiles =
+      (doc["controlCenterHiddenTiles"] | (uint8_t)0) & static_cast<uint8_t>((1u << S::CC_TILE_COUNT) - 1);
+  s.controlCenterSession =
+      (doc["controlCenterSession"] | (uint8_t)0) & static_cast<uint8_t>((1u << S::CC_TILE_COUNT) - 1);
+  s.controlCenterDarkMode =
+      clamp(doc["controlCenterDarkMode"] | (uint8_t)S::DARK_MODE_OFF, S::DARK_MODE_COUNT, S::DARK_MODE_OFF);
+  s.controlCenterOrientation =
+      clamp(doc["controlCenterOrientation"] | (uint8_t)S::PORTRAIT, S::ORIENTATION_COUNT, S::PORTRAIT);
   s.readerShortPressHome =
       clampAction(doc["readerShortPressHome"] | (uint8_t)S::READER_ACTION_BOOKMARK, S::READER_ACTION_BOOKMARK);
   s.readerLongPressHome =
@@ -569,6 +593,17 @@ bool JsonSettingsIO::loadSettings(CrossPointSettings& s, const JsonDocument& doc
     uint8_t action = clampAction(doc[kReaderSwipeKeys[swipe]] | fallback, fallback);
     if (S::isRetiredReaderAction(action)) action = S::READER_ACTION_NONE;
     s.readerSwipeAction[swipe] = action;
+  }
+  // Before readerSwipeNoneIsNone an empty up/down slot meant "do what the side
+  // key does". It now means nothing, so an older file gets the side keys'
+  // actions written in, and its swipes keep turning pages.
+  if (doc["readerSwipeNoneIsNone"].isNull()) {
+    if (s.readerSwipeAction[S::READER_SWIPE_UP] == S::READER_ACTION_NONE) {
+      s.readerSwipeAction[S::READER_SWIPE_UP] = s.readerShortPressSideUp;
+    }
+    if (s.readerSwipeAction[S::READER_SWIPE_DOWN] == S::READER_ACTION_NONE) {
+      s.readerSwipeAction[S::READER_SWIPE_DOWN] = s.readerShortPressSideDown;
+    }
   }
   s.readerSlideSwitch = doc["readerSlideSwitch"] | (uint8_t)S::READER_ACTION_TOGGLE_FRONTLIGHT;
   if (!S::isSwitchableReaderAction(s.readerSlideSwitch)) s.readerSlideSwitch = S::READER_ACTION_TOGGLE_FRONTLIGHT;

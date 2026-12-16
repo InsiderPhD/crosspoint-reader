@@ -107,11 +107,18 @@ void FrontlightPanelActivity::onEnter() {
   dirty = false;
   invertBeneath = false;
   focusedRow = ROW_BRIGHTNESS;
-  focusedTile = TILE_DARK;
+  focusedTile = 0;
   dragRow = -1;
-  // Bluetooth only over the EPUB reader; Font & Layout not over any other
-  // reader (XTC pages are pre-rendered).
-  tileCount = readerActions ? TILE_MAX : activityManager.readerOnStack() ? TILE_FONT_LAYOUT : TILE_BLUETOOTH;
+  // The tiles the user left on, in order. Font & Layout not over any other
+  // reader (XTC pages are pre-rendered). Bluetooth stays in the row when on;
+  // tileEnabled() greys it out off the EPUB reader.
+  const bool fontLayoutHere = readerActions || !activityManager.readerOnStack();
+  tileCount = 0;
+  for (int t = 0; t < TILE_MAX; t++) {
+    if (t == TILE_FONT_LAYOUT && !fontLayoutHere) continue;
+    if (!SETTINGS.controlCenterTileShown(settingsTile(t))) continue;
+    slotTile[tileCount++] = static_cast<int8_t>(t);
+  }
 
   layout();
   requestUpdate();
@@ -156,7 +163,9 @@ void FrontlightPanelActivity::layoutBand() {
 
   // The card spans the screen. The grabber band sits on its inner edge (the
   // one facing the rest of the screen).
-  const int contentHeight = sliderCount() * (captionHeight + CAPTION_GAP + CONTROL_SIZE + ROW_GAP) + CONTROL_SIZE;
+  // The tile strip under the sliders; with every tile off, the last row's gap goes too.
+  const int contentHeight = sliderCount() * (captionHeight + CAPTION_GAP + CONTROL_SIZE + ROW_GAP) +
+                            (tileCount > 0 ? CONTROL_SIZE : -ROW_GAP);
   const int left = metrics.contentSidePadding;
   const int right = screenW - metrics.contentSidePadding;
   int contentTop = 0;
@@ -227,21 +236,25 @@ void FrontlightPanelActivity::layoutSide() {
   const int sliderFixedHeight = captionHeight + CAPTION_GAP + 3 * (CONTROL_SIZE + CONTROL_GAP);
 
   // The tiles: a grid three across, as many rows as they need.
+  // No grid (and no gap to it) with every tile off.
   const int gridRows = (tileCount + TILE_GRID_COLUMNS - 1) / TILE_GRID_COLUMNS;
-  const int gridWidth = TILE_GRID_COLUMNS * CONTROL_SIZE + (TILE_GRID_COLUMNS - 1) * CONTROL_GAP;
-  const int gridHeight = gridRows * CONTROL_SIZE + (gridRows - 1) * CONTROL_GAP;
+  const int gridColumns = std::min(tileCount, TILE_GRID_COLUMNS);
+  const int gridWidth = gridColumns > 0 ? gridColumns * CONTROL_SIZE + (gridColumns - 1) * CONTROL_GAP : 0;
+  const int gridHeight = gridRows > 0 ? gridRows * CONTROL_SIZE + (gridRows - 1) * CONTROL_GAP : 0;
+  const int gridGap = gridRows > 0 ? ROW_GAP : 0;
+  const int gridColumnGap = gridRows > 0 ? COLUMN_GAP : 0;
 
   // Grid under the sliders when the screen is tall enough to leave a usable
   // track above it (portrait); otherwise beside them (landscape).
   const int availableTop = std::max(SIDE_CARD_PADDING, insetTop);
   const int availableHeight = screenH - std::max(SIDE_CARD_PADDING, insetBottom) - availableTop;
-  const bool stacked = availableHeight >= sliderFixedHeight + SIDE_TRACK_MIN + ROW_GAP + gridHeight;
-  const int trackRoom = availableHeight - sliderFixedHeight - (stacked ? ROW_GAP + gridHeight : 0);
+  const bool stacked = availableHeight >= sliderFixedHeight + SIDE_TRACK_MIN + gridGap + gridHeight;
+  const int trackRoom = availableHeight - sliderFixedHeight - (stacked ? gridGap + gridHeight : 0);
   // Never shorter than its own round end, whatever the screen.
   const int trackLength = std::clamp(trackRoom, CONTROL_SIZE, SIDE_TRACK_MAX);
   const int slidersHeight = sliderFixedHeight + trackLength;
-  const int contentWidth = stacked ? std::max(gridWidth, slidersWidth) : slidersWidth + COLUMN_GAP + gridWidth;
-  const int contentHeight = stacked ? slidersHeight + ROW_GAP + gridHeight : std::max(slidersHeight, gridHeight);
+  const int contentWidth = stacked ? std::max(gridWidth, slidersWidth) : slidersWidth + gridColumnGap + gridWidth;
+  const int contentHeight = stacked ? slidersHeight + gridGap + gridHeight : std::max(slidersHeight, gridHeight);
 
   // The card: only as big as its content, centred on the edge, with the
   // grabber band on the inner edge and padding that clears the bezel on the
@@ -279,7 +292,7 @@ void FrontlightPanelActivity::layoutSide() {
   }
 
   // Tiles, row by row; a short last row stays left-aligned.
-  const int gridX = stacked ? left + (contentWidth - gridWidth) / 2 : left + slidersWidth + COLUMN_GAP;
+  const int gridX = stacked ? left + (contentWidth - gridWidth) / 2 : left + slidersWidth + gridColumnGap;
   const int gridY = stacked ? slidersBottom + ROW_GAP : top + (contentHeight - gridHeight) / 2;
   for (int i = 0; i < TILE_MAX; i++) {
     if (i >= tileCount) {
@@ -291,14 +304,14 @@ void FrontlightPanelActivity::layoutSide() {
   }
 }
 
-Rect FrontlightPanelActivity::tileSlot(const int tile) const {
-  const Rect& t = tiles[tile];
+Rect FrontlightPanelActivity::tileSlot(const int slot) const {
+  const Rect& t = tiles[slot];
   if (vertical()) {
     // A grid cell: the tile plus half the gap to its neighbours all round.
     return Rect{t.x - CONTROL_GAP / 2, t.y - CONTROL_GAP / 2, t.width + CONTROL_GAP, t.height + CONTROL_GAP};
   }
-  const int left = tile == 0 ? card.x : (tiles[tile - 1].x + tiles[tile - 1].width + t.x) / 2;
-  const int right = tile == tileCount - 1 ? card.x + card.width : (t.x + t.width + tiles[tile + 1].x) / 2;
+  const int left = slot == 0 ? card.x : (tiles[slot - 1].x + tiles[slot - 1].width + t.x) / 2;
+  const int right = slot == tileCount - 1 ? card.x + card.width : (t.x + t.width + tiles[slot + 1].x) / 2;
   return Rect{left, t.y, right - left, t.height};
 }
 
@@ -346,6 +359,8 @@ void FrontlightPanelActivity::toggleDarkMode() {
   {
     // render() reads and clears invertBeneath on the render task.
     RenderLock lock(*this);
+    // Lasts until a cold boot (CrossPointSettings::revertControlCenterSession).
+    SETTINGS.noteControlCenterChange(CrossPointSettings::CC_TILE_DARK);
     // Arms the full refresh a polarity flip needs; the panel's own next paint
     // takes it, so the screen beneath flips cleanly in the same refresh.
     FrontlightScheduler::setDarkMode(SETTINGS.darkMode ? CrossPointSettings::DARK_MODE_OFF
@@ -362,6 +377,10 @@ bool FrontlightPanelActivity::tileOn(const int tile) const {
       return SETTINGS.darkMode != 0;
     case TILE_TOUCH:
       return SETTINGS.disablePageTurnGestures == 0;
+#if FREEINK_CAP_TOUCH
+    case TILE_EDGE:
+      return SETTINGS.disableEdgeGestures == 0;
+#endif
     case TILE_BLUETOOTH: {
       // Wanted counts as on: the stack is torn down for section builds and
       // syncs, and the reader's auto-restore brings it back.
@@ -376,8 +395,13 @@ bool FrontlightPanelActivity::tileOn(const int tile) const {
   }
 }
 
+bool FrontlightPanelActivity::tileEnabled(const int tile) const {
+  // Enabling BLE needs the EPUB reader's heap release (toggleBluetoothFromReader).
+  return tile != TILE_BLUETOOTH || readerActions;
+}
+
 void FrontlightPanelActivity::runTile(const int tile) {
-  if (tile < 0 || tile >= tileCount) return;
+  if (tile < 0 || tile >= TILE_MAX || !tileEnabled(tile)) return;
   switch (tile) {
     case TILE_DARK:
       toggleDarkMode();
@@ -392,6 +416,7 @@ void FrontlightPanelActivity::runTile(const int tile) {
       return;
 
     case TILE_ROTATE:
+      SETTINGS.noteControlCenterChange(CrossPointSettings::CC_TILE_ROTATE);
       if (readerActions) {
         // The reader re-lays out the chapter (applyOrientation); the panel was
         // laid out for the old orientation, so it closes first.
@@ -410,11 +435,24 @@ void FrontlightPanelActivity::runTile(const int tile) {
       // Pauses only the page-turn taps and swipes (ReaderUtils::pageTurnTapPaused):
       // a tap zone bound to this panel, the status-bar tap and the home key keep
       // working, so it can always be switched back on from here. Written on exit.
+      SETTINGS.noteControlCenterChange(CrossPointSettings::CC_TILE_TOUCH);
       SETTINGS.disablePageTurnGestures = SETTINGS.disablePageTurnGestures ? 0 : 1;
       LOG_INF("FLPANEL", "Page-turn gestures %s", SETTINGS.disablePageTurnGestures ? "paused" : "resumed");
       dirty = true;
       requestUpdate();
       return;
+
+#if FREEINK_CAP_TOUCH
+    case TILE_EDGE:
+      // Pauses the Edge Swipe Actions (all but Back) and the edge light drag;
+      // the same tap resumes them. Written on exit.
+      SETTINGS.noteControlCenterChange(CrossPointSettings::CC_TILE_EDGE);
+      SETTINGS.disableEdgeGestures = SETTINGS.disableEdgeGestures ? 0 : 1;
+      LOG_INF("FLPANEL", "Edge gestures %s", SETTINGS.disableEdgeGestures ? "paused" : "resumed");
+      dirty = true;
+      requestUpdate();
+      return;
+#endif
 
     case TILE_FONT_LAYOUT:
       if (readerActions) {
@@ -435,7 +473,7 @@ void FrontlightPanelActivity::runTile(const int tile) {
       return;
 
     case TILE_BLUETOOTH:
-      // Only offered with readerActions: enabling BLE needs the reader's heap
+      // Only enabled with readerActions: enabling BLE needs the reader's heap
       // release (toggleBluetoothFromReader), so the reader runs it.
       setResult(ReaderActionResult{CrossPointSettings::READER_ACTION_TOGGLE_BLUETOOTH});
       close();
@@ -487,7 +525,7 @@ void FrontlightPanelActivity::loop() {
     // Hit-test the whole slot a tile sits in, not just its square.
     for (int i = 0; i < tileCount; i++) {
       if (contains(tileSlot(i), x, y)) {
-        runTile(i);
+        runTile(slotTile[i]);
         return;
       }
     }
@@ -515,8 +553,8 @@ void FrontlightPanelActivity::loop() {
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    if (focusedRow == tileRow()) {
-      runTile(focusedTile);
+    if (tileCount > 0 && focusedRow == tileRow()) {
+      runTile(slotTile[focusedTile]);
     } else {
       toggleLight();
     }
@@ -536,7 +574,7 @@ void FrontlightPanelActivity::loop() {
     requestUpdate();
   });
   // On the tile row Left/Right pick a tile and Confirm runs it.
-  if (focusedRow == tileRow()) {
+  if (tileCount > 0 && focusedRow == tileRow()) {
     buttonNavigator.onRelease({MappedInputManager::Button::Left}, [this] {
       focusedTile = ButtonNavigator::previousIndex(focusedTile, tileCount);
       requestUpdate();
@@ -631,8 +669,10 @@ void FrontlightPanelActivity::drawTiles() const {
   const bool showFocus = !mappedInput.hasTouch() && focusedRow == tileRow();
   for (int i = 0; i < tileCount; i++) {
     const Rect& b = tiles[i];
-    const bool on = tileOn(i);
-    // Filled while on (dark mode, touch page turns, Bluetooth), outlined
+    const int tile = slotTile[i];
+    const bool enabled = tileEnabled(tile);
+    const bool on = enabled && tileOn(tile);
+    // Filled while on (dark mode, touch page turns, edge gestures, Bluetooth), outlined
     // otherwise; the rest are actions, so always outlined.
     if (on) {
       renderer.fillRoundedRect(b.x, b.y, b.width, b.height, BUTTON_RADIUS, Color::Black);
@@ -647,7 +687,7 @@ void FrontlightPanelActivity::drawTiles() const {
     const int ix = b.x + (b.width - TILE_ICON) / 2;
     const int iy = b.y + (b.height - TILE_ICON) / 2;
     const bool ink = !on;
-    switch (i) {
+    switch (tile) {
       case TILE_DARK:
         drawQuickIcon(renderer, QuickMoon32, TILE_ICON, ix, iy, ink);
         break;
@@ -680,6 +720,24 @@ void FrontlightPanelActivity::drawTiles() const {
       case TILE_TOUCH:
         drawQuickIcon(renderer, QuickPointer32, TILE_ICON, ix, iy, ink);
         break;
+#if FREEINK_CAP_TOUCH
+      case TILE_EDGE: {
+        // No bitmap for it: a bar for the screen edge and an arrow pulling in
+        // from it, drawn from primitives.
+        constexpr int bar = 4;
+        constexpr int shaftH = 4;
+        constexpr int head = 9;  // half-height of the arrowhead
+        renderer.fillRect(ix + 2, iy, bar, TILE_ICON, ink);
+        const int cy = iy + TILE_ICON / 2;
+        const int tipX = ix + TILE_ICON - 2;
+        renderer.fillRect(ix + 10, cy - shaftH / 2, tipX - head - (ix + 10), shaftH, ink);
+        for (int d = 0; d <= head; d++) {
+          // Column by column, narrowing to the tip.
+          renderer.fillRect(tipX - head + d, cy - (head - d), 1, 2 * (head - d) + 1, ink);
+        }
+        break;
+      }
+#endif
       case TILE_FONT_LAYOUT:
         drawQuickIcon(renderer, QuickCaseSensitive32, TILE_ICON, ix, iy, ink);
         break;
@@ -688,6 +746,16 @@ void FrontlightPanelActivity::drawTiles() const {
         break;
       default:
         break;
+    }
+    if (!enabled) {
+      // Greyed out: knock every other pixel of the outlined tile back to white,
+      // a 50% checkerboard that reads as disabled on a 1-bit panel. (The dither
+      // fills replace both inks, so they cannot fade what is already drawn.)
+      for (int py = b.y; py < b.y + b.height; py++) {
+        for (int px = b.x + ((py - b.y) & 1); px < b.x + b.width; px += 2) {
+          renderer.drawPixel(px, py, false);
+        }
+      }
     }
   }
 }

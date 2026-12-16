@@ -165,14 +165,47 @@ inline void appendDisplaySettings(SettingSink& v) {
 #endif
 #endif
   // Edge light drag (left = brightness, right = warmth). Always persisted;
-  // listed only where there is a digitizer and a light to drive.
+  // listed only where there is a digitizer and a light to drive: on the web
+  // UI with the Edge Swipe Actions, on the device as a row of their screen
+  // (Controls > Edge Swipe Actions), since the device skips this category.
   v.push_back(SettingInfo::Toggle(StrId::STR_EDGE_LIGHT_GESTURES, &CrossPointSettings::edgeLightGestures,
                                   "edgeLightGestures"
 #if FREEINK_CAP_TOUCH && FREEINK_CAP_FRONTLIGHT
                                   ,
-                                  StrId::STR_CAT_DISPLAY
+                                  StrId::STR_EDGE_SWIPE_ACTIONS
 #endif
                                   ));
+  // Edge Swipe Actions (touch boards). Always persisted so settings.json
+  // round-trips. The web UI lists them under their own category; on the device
+  // they are edited from Controls > Edge Swipe Actions (EdgeSwipeActionsActivity).
+  {
+    const std::vector<StrId> edgeActions = {StrId::STR_NONE_OPT,
+                                            StrId::STR_BACK,
+                                            StrId::STR_HOME,
+                                            StrId::STR_READER_ACTION_FILE_BROWSER,
+                                            StrId::STR_LIGHT_PANEL,
+                                            StrId::STR_READER_ACTION_FRONTLIGHT,
+                                            StrId::STR_READER_ACTION_DARK_MODE,
+                                            StrId::STR_REFRESH,
+                                            StrId::STR_CAT_STATS};
+#if FREEINK_CAP_TOUCH
+    constexpr StrId edgeCategory = StrId::STR_EDGE_SWIPE_ACTIONS;
+#else
+    constexpr StrId edgeCategory = StrId::STR_NONE_OPT;
+#endif
+    v.push_back(SettingInfo::Enum(StrId::STR_EDGE_SWIPE_LEFT, &CrossPointSettings::edgeSwipeLeft, edgeActions,
+                                  "edgeSwipeLeft", edgeCategory));
+    v.push_back(SettingInfo::Enum(StrId::STR_EDGE_SWIPE_RIGHT, &CrossPointSettings::edgeSwipeRight, edgeActions,
+                                  "edgeSwipeRight", edgeCategory));
+    v.push_back(SettingInfo::Enum(StrId::STR_EDGE_SWIPE_TOP, &CrossPointSettings::edgeSwipeTop, edgeActions,
+                                  "edgeSwipeTop", edgeCategory));
+    v.push_back(SettingInfo::Enum(StrId::STR_EDGE_SWIPE_BOTTOM, &CrossPointSettings::edgeSwipeBottom, edgeActions,
+                                  "edgeSwipeBottom", edgeCategory));
+  }
+  // Session switch flipped by the Control Center's Edge tile. No category:
+  // persisted (and round-tripped on every board) but not a row.
+  v.push_back(SettingInfo::Toggle(StrId::STR_EDGE_SWIPE_ACTIONS, &CrossPointSettings::disableEdgeGestures,
+                                  "disableEdgeGestures"));
   // The sleep theme folder; picked on the device from the installed themes
   // (SettingsActivity's Sleep Theme row) or on the web UI's Sleep Themes page.
   v.push_back(SettingInfo::String(StrId::STR_SLEEP_THEME, SETTINGS.sleepTheme, sizeof(SETTINGS.sleepTheme),
@@ -347,6 +380,8 @@ inline void appendReaderBehaviourSettings(SettingSink& v) {
 inline void appendStatsSettings(SettingSink& v) {
   v.push_back(SettingInfo::Toggle(StrId::STR_TRACK_READING_STATS, &CrossPointSettings::trackReadingStats,
                                   "trackReadingStats", StrId::STR_CAT_STATS));
+  v.push_back(SettingInfo::Toggle(StrId::STR_CROSSINK_STATS_SYNC, &CrossPointSettings::crossInkStatsSync,
+                                  "crossInkStatsSync", StrId::STR_CAT_STATS));
   v.push_back(
       SettingInfo::Enum(StrId::STR_DAILY_GOAL, &CrossPointSettings::dailyReadingGoal,
                         {StrId::STR_MIN_5, StrId::STR_MIN_10, StrId::STR_MIN_15, StrId::STR_MIN_30, StrId::STR_MIN_60},
@@ -799,8 +834,9 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // textGray16, bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime,
 // the three Images rows and the three Text Anti-Aliasing rows (combined DynamicEnum + the two
 // hidden field rows each), textDarkness,
-// wifiTransmitPower, bootClockSync, bootSplashOnWake, gray16SleepCover, dateFormat and edgeLightGestures
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 122;
+// wifiTransmitPower, bootClockSync, bootSplashOnWake, gray16SleepCover, dateFormat, edgeLightGestures
+// the four edgeSwipe* rows and disableEdgeGestures, crossInkStatsSync
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 128;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT
