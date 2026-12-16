@@ -16,7 +16,11 @@ void ReaderMapActivity::onEnter() {
 bool ReaderMapActivity::applyPick(uint8_t* field, const uint8_t action) {
   const uint8_t previous = *field;
   *field = action;
-  if (SETTINGS.hasReaderEscape()) return true;
+  if (SETTINGS.hasReaderEscape()) {
+    // A pick here is permanent, even over a Control Center change.
+    SETTINGS.settingSetByUser(field);
+    return true;
+  }
   // That was the last control out of a book: keep it.
   *field = previous;
   return false;

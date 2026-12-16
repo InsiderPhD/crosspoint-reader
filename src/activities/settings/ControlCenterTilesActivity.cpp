@@ -26,8 +26,30 @@ StrId tileLabel(const uint8_t tile) {
     case S::CC_TILE_BLUETOOTH:
       return StrId::STR_BLUETOOTH;
     case S::CC_TILE_FONT_LAYOUT:
-    default:
       return StrId::STR_FONT_LAYOUT_PREVIEW;
+    case S::CC_TILE_KEEP_AWAKE:
+      return StrId::STR_CC_TILE_KEEP_AWAKE;
+    case S::CC_TILE_STATUS_BAR:
+      return StrId::STR_CC_TILE_STATUS_BAR;
+    case S::CC_TILE_AUTO_PAGE_TURN:
+      return StrId::STR_CC_TILE_AUTO_PAGE_TURN;
+    case S::CC_TILE_BIONIC:
+      return StrId::STR_BIONIC_READING;
+    case S::CC_TILE_SWAP_SIDE_KEYS:
+      return StrId::STR_CC_TILE_SWAP_SIDE_KEYS;
+    case S::CC_TILE_ROTATE_180:
+      return StrId::STR_READER_ACTION_ROTATE_180;
+    case S::CC_TILE_TEXT_DARKNESS:
+      return StrId::STR_TEXT_DARKNESS;
+    case S::CC_TILE_REFRESH_FREQUENCY:
+      return StrId::STR_REFRESH_FREQ;
+    case S::CC_TILE_SCREENSHOT:
+      return StrId::STR_CC_TILE_SCREENSHOT;
+    case S::CC_TILE_SYNC:
+      return StrId::STR_CC_TILE_SYNC;
+    case S::CC_TILE_BOOKMARK:
+    default:
+      return StrId::STR_CC_TILE_BOOKMARK;
   }
 }
 }  // namespace
@@ -35,12 +57,10 @@ StrId tileLabel(const uint8_t tile) {
 void ControlCenterTilesActivity::onEnter() {
   Activity::onEnter();
   selectedIndex = 0;
-  hiddenOnEnter = SETTINGS.controlCenterHiddenTiles;
-  // The panel's order (FrontlightPanelActivity::Tile): Bluetooth before Font & Layout.
-  static constexpr uint8_t kOrder[] = {S::CC_TILE_DARK, S::CC_TILE_REFRESH,   S::CC_TILE_ROTATE,     S::CC_TILE_TOUCH,
-                                       S::CC_TILE_EDGE, S::CC_TILE_BLUETOOTH, S::CC_TILE_FONT_LAYOUT};
+  tilesOnEnter = SETTINGS.controlCenterTiles;
+  // The panel's order (FrontlightPanelActivity::Tile follows CC_TILE_*).
   rowCount = 0;
-  for (const uint8_t tile : kOrder) {
+  for (uint8_t tile = 0; tile < S::CC_TILE_COUNT; tile++) {
 #if !FREEINK_CAP_TOUCH
     if (tile == S::CC_TILE_EDGE) continue;
 #endif
@@ -51,13 +71,13 @@ void ControlCenterTilesActivity::onEnter() {
 
 void ControlCenterTilesActivity::toggle(const int index) {
   if (index < 0 || index >= rowCount) return;
-  SETTINGS.controlCenterHiddenTiles ^= static_cast<uint8_t>(1u << rows[index]);
+  SETTINGS.controlCenterTiles ^= 1u << rows[index];
 }
 
 void ControlCenterTilesActivity::loop() {
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
     // One write for the visit, and none if it ends where it started.
-    if (SETTINGS.controlCenterHiddenTiles != hiddenOnEnter) SETTINGS.saveToFile();
+    if (SETTINGS.controlCenterTiles != tilesOnEnter) SETTINGS.saveToFile();
     finish();
     return;
   }
@@ -83,11 +103,26 @@ void ControlCenterTilesActivity::loop() {
     return;
   }
 
+  // Full Touch: a vertical swipe turns a page of the list.
+  const int pageItems = GUI.listGeometry(listRect(), selectedIndex, /*hasSubtitle=*/false).pageItems;
+  if (TouchListNav::pageSwipe(mappedInput, rowCount, pageItems, selectedIndex)) {
+    requestUpdate();
+    return;
+  }
+
   buttonNavigator.onNextRelease([this] {
     selectedIndex = ButtonNavigator::nextIndex(selectedIndex, rowCount);
     requestUpdate();
   });
   buttonNavigator.onPreviousRelease([this] {
+    selectedIndex = ButtonNavigator::previousIndex(selectedIndex, rowCount);
+    requestUpdate();
+  });
+  buttonNavigator.onNextContinuous([this] {
+    selectedIndex = ButtonNavigator::nextIndex(selectedIndex, rowCount);
+    requestUpdate();
+  });
+  buttonNavigator.onPreviousContinuous([this] {
     selectedIndex = ButtonNavigator::previousIndex(selectedIndex, rowCount);
     requestUpdate();
   });

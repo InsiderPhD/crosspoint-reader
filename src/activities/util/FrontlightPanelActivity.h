@@ -105,40 +105,34 @@ class FrontlightPanelActivity final : public Activity {
   // XTC book, so it comes last and dropping it just shortens the row.
   // Bluetooth is always shown but only works over the EPUB reader; elsewhere
   // it is drawn greyed out and ignores taps (tileEnabled).
+  // Quick-action tiles in panel order. The ids are the Settings bits
+  // (CrossPointSettings::CC_TILE_*), so Control Center Buttons and the panel
+  // agree; the first seven are on by default, the rest opt-in. Edge exists
+  // only on touch boards, Font & Layout not over an XTC book. Tiles that need
+  // the EPUB reader (Bluetooth, Auto, Rotate 180, Screenshot, Sync, Bookmark)
+  // are greyed out elsewhere and ignore taps (tileEnabled).
+  using S = CrossPointSettings;
   enum Tile : int8_t {
-    TILE_DARK = 0,
-    TILE_REFRESH,
-    TILE_ROTATE,
-    TILE_TOUCH,
-#if FREEINK_CAP_TOUCH
-    // Edge gestures on/off (SETTINGS.disableEdgeGestures).
-    TILE_EDGE,
-#endif
-    TILE_BLUETOOTH,
-    TILE_FONT_LAYOUT,
-    TILE_MAX
+    TILE_DARK = S::CC_TILE_DARK,
+    TILE_REFRESH = S::CC_TILE_REFRESH,
+    TILE_ROTATE = S::CC_TILE_ROTATE,
+    TILE_TOUCH = S::CC_TILE_TOUCH,
+    TILE_EDGE = S::CC_TILE_EDGE,
+    TILE_BLUETOOTH = S::CC_TILE_BLUETOOTH,
+    TILE_FONT_LAYOUT = S::CC_TILE_FONT_LAYOUT,
+    TILE_KEEP_AWAKE = S::CC_TILE_KEEP_AWAKE,
+    TILE_STATUS_BAR = S::CC_TILE_STATUS_BAR,
+    TILE_AUTO_PAGE_TURN = S::CC_TILE_AUTO_PAGE_TURN,
+    TILE_BIONIC = S::CC_TILE_BIONIC,
+    TILE_SWAP_SIDE_KEYS = S::CC_TILE_SWAP_SIDE_KEYS,
+    TILE_ROTATE_180 = S::CC_TILE_ROTATE_180,
+    TILE_TEXT_DARKNESS = S::CC_TILE_TEXT_DARKNESS,
+    TILE_REFRESH_FREQUENCY = S::CC_TILE_REFRESH_FREQUENCY,
+    TILE_SCREENSHOT = S::CC_TILE_SCREENSHOT,
+    TILE_SYNC = S::CC_TILE_SYNC,
+    TILE_BOOKMARK = S::CC_TILE_BOOKMARK,
+    TILE_MAX = S::CC_TILE_COUNT
   };
-  // The Tile's bit in SETTINGS.controlCenterHiddenTiles, stable on every board.
-  static constexpr uint8_t settingsTile(const int tile) {
-    switch (tile) {
-      case TILE_DARK:
-        return CrossPointSettings::CC_TILE_DARK;
-      case TILE_REFRESH:
-        return CrossPointSettings::CC_TILE_REFRESH;
-      case TILE_ROTATE:
-        return CrossPointSettings::CC_TILE_ROTATE;
-      case TILE_TOUCH:
-        return CrossPointSettings::CC_TILE_TOUCH;
-#if FREEINK_CAP_TOUCH
-      case TILE_EDGE:
-        return CrossPointSettings::CC_TILE_EDGE;
-#endif
-      case TILE_BLUETOOTH:
-        return CrossPointSettings::CC_TILE_BLUETOOTH;
-      default:
-        return CrossPointSettings::CC_TILE_FONT_LAYOUT;
-    }
-  }
 
   // One slider row's geometry, laid out once in onEnter() (orientation cannot
   // change while the panel is up) and shared by render() and hit-testing.
@@ -171,16 +165,20 @@ class FrontlightPanelActivity final : public Activity {
   void toggleLight();
   void toggleDarkMode();
   void runTile(int tile);
+  // Closes the panel and has the EPUB reader run the action.
+  void handBack(uint8_t readerAction);
   bool tileOn(int tile) const;
   // False for a tile that is shown but cannot run here (Bluetooth off the EPUB reader).
   bool tileEnabled(int tile) const;
   void close();
   void drawRow(int row) const;
   void drawTiles() const;
+  void drawExtraIcon(int tile, int x, int y, bool ink) const;
 
   ButtonNavigator buttonNavigator;
   RowLayout rows[2];               // filled by layout()
   Rect tiles[TILE_MAX];            // per slot, filled by layout()
+  Rect tileSlots[TILE_MAX];        // each slot's whole touch target, filled by layout()
   int8_t slotTile[TILE_MAX] = {};  // the Tile in each slot, set in onEnter()
   int tileCount = 0;               // slots in use: tiles shown and offered here
   const bool readerActions;

@@ -6,6 +6,7 @@
 #include <JsonText.h>
 #include <Logging.h>
 #include <ObfuscationUtils.h>
+#include <TextDarkness.h>
 
 #include <cstring>
 #include <string>
@@ -323,10 +324,12 @@ void JsonSettingsIO::serializeSettings(const CrossPointSettings& s, JsonDocument
   doc["readerTapZoneLayout"] = s.readerTapZoneLayout;
   doc["readerTapZoneSplitStart"] = s.readerTapZoneSplitStart;
   doc["readerTapZoneSplitEnd"] = s.readerTapZoneSplitEnd;
-  doc["controlCenterHiddenTiles"] = s.controlCenterHiddenTiles;
-  doc["controlCenterSession"] = s.controlCenterSession;
-  doc["controlCenterDarkMode"] = s.controlCenterDarkMode;
-  doc["controlCenterOrientation"] = s.controlCenterOrientation;
+  doc["controlCenterTiles"] = s.controlCenterTiles;
+  doc["ccSession"] = s.controlCenterSession;
+  {
+    JsonArray saved = doc["ccSaved"].to<JsonArray>();
+    for (const uint8_t v : s.controlCenterSaved) saved.add(v);
+  }
   doc["readerShortPressHome"] = s.readerShortPressHome;
   doc["readerLongPressHome"] = s.readerLongPressHome;
   doc["readerDoubleTapHome"] = s.readerDoubleTapHome;
@@ -574,14 +577,30 @@ bool JsonSettingsIO::loadSettings(CrossPointSettings& s, const JsonDocument& doc
   // Range-checked where they are read (CrossPointSettings::tapZoneSplits).
   s.readerTapZoneSplitStart = doc["readerTapZoneSplitStart"] | (uint8_t)33;
   s.readerTapZoneSplitEnd = doc["readerTapZoneSplitEnd"] | (uint8_t)67;
-  s.controlCenterHiddenTiles =
-      (doc["controlCenterHiddenTiles"] | (uint8_t)0) & static_cast<uint8_t>((1u << S::CC_TILE_COUNT) - 1);
-  s.controlCenterSession =
-      (doc["controlCenterSession"] | (uint8_t)0) & static_cast<uint8_t>((1u << S::CC_TILE_COUNT) - 1);
-  s.controlCenterDarkMode =
-      clamp(doc["controlCenterDarkMode"] | (uint8_t)S::DARK_MODE_OFF, S::DARK_MODE_COUNT, S::DARK_MODE_OFF);
-  s.controlCenterOrientation =
-      clamp(doc["controlCenterOrientation"] | (uint8_t)S::PORTRAIT, S::ORIENTATION_COUNT, S::PORTRAIT);
+  // Tiles shown. A file from the build that stored the hidden ones instead
+  // (controlCenterHiddenTiles, the first seven tiles) is read through it.
+  if (!doc["controlCenterTiles"].isNull()) {
+    s.controlCenterTiles = (doc["controlCenterTiles"] | S::CC_TILES_DEFAULT) & S::CC_TILES_ALL;
+  } else {
+    s.controlCenterTiles = S::CC_TILES_DEFAULT & ~static_cast<uint32_t>(doc["controlCenterHiddenTiles"] | (uint8_t)0);
+  }
+  // The Control Center session; a saved value out of range drops its field
+  // from the session rather than restoring it at the next cold boot.
+  s.controlCenterSession = (doc["ccSession"] | (uint16_t)0) & static_cast<uint16_t>((1u << S::CC_FIELD_COUNT) - 1);
+  {
+    static constexpr uint8_t kSavedMax[S::CC_FIELD_SAVED_COUNT] = {S::DARK_MODE_COUNT,  S::ORIENTATION_COUNT,      2, 2,
+                                                                   textDarkness::COUNT, S::REFRESH_FREQUENCY_COUNT};
+    JsonArrayConst saved = doc["ccSaved"].as<JsonArrayConst>();
+    for (uint8_t f = 0; f < S::CC_FIELD_SAVED_COUNT; f++) {
+      const uint8_t v = (saved && f < saved.size()) ? (saved[f] | (uint8_t)0xFF) : (uint8_t)0xFF;
+      if (v < kSavedMax[f]) {
+        s.controlCenterSaved[f] = v;
+      } else {
+        s.controlCenterSaved[f] = 0;
+        s.controlCenterSession &= static_cast<uint16_t>(~(1u << f));
+      }
+    }
+  }
   s.readerShortPressHome =
       clampAction(doc["readerShortPressHome"] | (uint8_t)S::READER_ACTION_BOOKMARK, S::READER_ACTION_BOOKMARK);
   s.readerLongPressHome =

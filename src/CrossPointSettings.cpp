@@ -14,6 +14,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <utility>
 
 #include "SettingsCompat.h"
 #include "fontIds.h"
@@ -1076,38 +1077,84 @@ bool CrossPointSettings::ensureReaderEscape() {
   return true;
 }
 
-void CrossPointSettings::noteControlCenterChange(const uint8_t tile) {
-  if (tile >= CC_TILE_COUNT || (controlCenterSession & (1u << tile))) return;
+uint8_t CrossPointSettings::* CrossPointSettings::controlCenterField(const uint8_t ccField) {
+  switch (ccField) {
+    case CC_FIELD_DARK_MODE:
+      return &CrossPointSettings::darkMode;
+    case CC_FIELD_ORIENTATION:
+      return &CrossPointSettings::orientation;
+    case CC_FIELD_BIONIC:
+      return &CrossPointSettings::bionicReading;
+    case CC_FIELD_STATUS_BAR:
+      return &CrossPointSettings::statusBarHidden;
+    case CC_FIELD_TEXT_DARKNESS:
+      return &CrossPointSettings::textDarkness;
+    case CC_FIELD_REFRESH_FREQUENCY:
+      return &CrossPointSettings::refreshFrequency;
+    default:
+      return nullptr;
+  }
+}
+
+void CrossPointSettings::noteControlCenterChange(const uint8_t ccField) {
+  if (ccField >= CC_FIELD_COUNT || controlCenterChanged(ccField)) return;
   // The first change this session: keep the value to go back to.
-  if (tile == CC_TILE_DARK) controlCenterDarkMode = darkMode;
-  if (tile == CC_TILE_ROTATE) controlCenterOrientation = orientation;
-  controlCenterSession |= static_cast<uint8_t>(1u << tile);
+  if (const auto field = controlCenterField(ccField)) controlCenterSaved[ccField] = this->*field;
+  controlCenterSession |= static_cast<uint16_t>(1u << ccField);
+}
+
+void CrossPointSettings::swapSideKeyActions() {
+  std::swap(readerShortPressSideUp, readerShortPressSideDown);
+  std::swap(readerLongPressSideUp, readerLongPressSideDown);
 }
 
 void CrossPointSettings::settingSetByUser(const uint8_t CrossPointSettings::* field) {
-  if (field == &CrossPointSettings::darkMode) controlCenterSession &= static_cast<uint8_t>(~(1u << CC_TILE_DARK));
-  if (field == &CrossPointSettings::orientation) {
-    controlCenterSession &= static_cast<uint8_t>(~(1u << CC_TILE_ROTATE));
+  for (uint8_t f = 0; f < CC_FIELD_SAVED_COUNT; f++) {
+    if (controlCenterField(f) == field) controlCenterSession &= static_cast<uint16_t>(~(1u << f));
   }
   if (field == &CrossPointSettings::disablePageTurnGestures) {
-    controlCenterSession &= static_cast<uint8_t>(~(1u << CC_TILE_TOUCH));
+    controlCenterSession &= static_cast<uint16_t>(~(1u << CC_FIELD_PAGE_TURN_PAUSE));
+  }
+  // A side key set from Settings keeps the current (possibly swapped) pair.
+  if (field == &CrossPointSettings::readerShortPressSideUp || field == &CrossPointSettings::readerShortPressSideDown ||
+      field == &CrossPointSettings::readerLongPressSideUp || field == &CrossPointSettings::readerLongPressSideDown) {
+    controlCenterSession &= static_cast<uint16_t>(~(1u << CC_FIELD_SIDE_KEYS_SWAPPED));
+  }
+}
+
+void CrossPointSettings::settingSetByUser(const uint8_t* fieldAddress) {
+  static constexpr uint8_t CrossPointSettings::* kTracked[] = {&CrossPointSettings::darkMode,
+                                                               &CrossPointSettings::orientation,
+                                                               &CrossPointSettings::bionicReading,
+                                                               &CrossPointSettings::statusBarHidden,
+                                                               &CrossPointSettings::textDarkness,
+                                                               &CrossPointSettings::refreshFrequency,
+                                                               &CrossPointSettings::disablePageTurnGestures,
+                                                               &CrossPointSettings::readerShortPressSideUp,
+                                                               &CrossPointSettings::readerShortPressSideDown,
+                                                               &CrossPointSettings::readerLongPressSideUp,
+                                                               &CrossPointSettings::readerLongPressSideDown};
+  for (const auto member : kTracked) {
+    if (&(this->*member) == fieldAddress) {
+      settingSetByUser(member);
+      return;
+    }
   }
 }
 
 bool CrossPointSettings::revertControlCenterSession() {
-  bool changed = false;
-  const auto restore = [&changed](uint8_t& field, const uint8_t value) {
-    if (field == value) return;
-    field = value;
-    changed = true;
-  };
-  if (controlCenterSession & (1u << CC_TILE_DARK)) restore(darkMode, controlCenterDarkMode);
-  if (controlCenterSession & (1u << CC_TILE_ROTATE)) restore(orientation, controlCenterOrientation);
-  // Pauses, with no Settings row of their own: always back on. (The reader's
+  bool changed = controlCenterSession != 0;
+  for (uint8_t f = 0; f < CC_FIELD_SAVED_COUNT; f++) {
+    if (!controlCenterChanged(f)) continue;
+    uint8_t& value = this->*controlCenterField(f);
+    if (value != controlCenterSaved[f]) value = controlCenterSaved[f];
+  }
+  if (controlCenterChanged(CC_FIELD_SIDE_KEYS_SWAPPED)) swapSideKeyActions();
+  // Pauses with no Settings row of their own: always back on. (The reader's
   // Disable Page-Turn Gestures action is the same session pause.)
-  restore(disablePageTurnGestures, 0);
-  restore(disableEdgeGestures, 0);
-  if (controlCenterSession != 0) changed = true;
+  if (disablePageTurnGestures || disableEdgeGestures) changed = true;
+  disablePageTurnGestures = 0;
+  disableEdgeGestures = 0;
   controlCenterSession = 0;
   return changed;
 }

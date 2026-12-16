@@ -1183,24 +1183,66 @@ class CrossPointSettings {
     CC_TILE_EDGE,
     CC_TILE_BLUETOOTH,
     CC_TILE_FONT_LAYOUT,
+    // Off by default from here on (CC_TILES_DEFAULT).
+    CC_TILE_KEEP_AWAKE,
+    CC_TILE_STATUS_BAR,
+    CC_TILE_AUTO_PAGE_TURN,
+    CC_TILE_BIONIC,
+    CC_TILE_SWAP_SIDE_KEYS,
+    CC_TILE_ROTATE_180,
+    CC_TILE_TEXT_DARKNESS,
+    CC_TILE_REFRESH_FREQUENCY,
+    CC_TILE_SCREENSHOT,
+    CC_TILE_SYNC,
+    CC_TILE_BOOKMARK,
     CC_TILE_COUNT
   };
-  uint8_t controlCenterHiddenTiles = 0;
-  bool controlCenterTileShown(const uint8_t tile) const { return !(controlCenterHiddenTiles & (1u << tile)); }
+  static constexpr uint32_t CC_TILES_ALL = (1u << CC_TILE_COUNT) - 1;
+  static constexpr uint32_t CC_TILES_DEFAULT = (1u << CC_TILE_KEEP_AWAKE) - 1;
+  // Bit per CC_TILE_*: the tiles the panel shows.
+  uint32_t controlCenterTiles = CC_TILES_DEFAULT;
+  bool controlCenterTileShown(const uint8_t tile) const { return controlCenterTiles & (1u << tile); }
+
   // Control Center changes last until the next cold boot (power on, restart,
   // crash), not a wake from sleep: then revertControlCenterSession() puts each
-  // tile's setting back to its Settings value. Settings and the web UI make
-  // permanent changes (settingSetByUser). Persisted so the session survives
-  // deep sleep, which reloads settings.json like a boot.
-  uint8_t controlCenterSession = 0;      // CC_TILE_* bits changed from the Control Center
-  uint8_t controlCenterDarkMode = 0;     // darkMode as Settings left it
-  uint8_t controlCenterOrientation = 0;  // orientation as Settings left it
-  // Call before the Control Center changes the tile's setting.
-  void noteControlCenterChange(uint8_t tile);
+  // setting back to its Settings value. Settings and the web UI make permanent
+  // changes (settingSetByUser). Persisted so the session survives deep sleep,
+  // which reloads settings.json like a boot.
+  //
+  // Fields with a value to go back to, in controlCenterSaved order. The bit
+  // numbers are persisted (ccSession): append only.
+  enum CC_SESSION_FIELD : uint8_t {
+    CC_FIELD_DARK_MODE = 0,
+    CC_FIELD_ORIENTATION,
+    CC_FIELD_BIONIC,
+    CC_FIELD_STATUS_BAR,
+    CC_FIELD_TEXT_DARKNESS,
+    CC_FIELD_REFRESH_FREQUENCY,
+    CC_FIELD_SAVED_COUNT,
+    // No saved value: the pauses go back to off, the swap back to unswapped.
+    CC_FIELD_PAGE_TURN_PAUSE = CC_FIELD_SAVED_COUNT,
+    CC_FIELD_EDGE_PAUSE,
+    CC_FIELD_SIDE_KEYS_SWAPPED,
+    CC_FIELD_COUNT
+  };
+  uint16_t controlCenterSession = 0;                      // CC_FIELD_* bits changed from the panel
+  uint8_t controlCenterSaved[CC_FIELD_SAVED_COUNT] = {};  // each field as Settings left it
+  // Keep Awake tile: no auto-sleep until the next sleep or boot. Never saved.
+  bool keepAwake = false;
+  // Call before the Control Center changes the field.
+  void noteControlCenterChange(uint8_t ccField);
+  bool controlCenterChanged(const uint8_t ccField) const { return controlCenterSession & (1u << ccField); }
+  // Swaps what Side up and Side down do in the reader (short and long press).
+  // From the panel it is temporary (CC_FIELD_SIDE_KEYS_SWAPPED).
+  void swapSideKeyActions();
   // A permanent change to a field from Settings or the web UI.
   void settingSetByUser(const uint8_t CrossPointSettings::* field);
+  // The same, for a field known by its address (the Reader Controls maps).
+  void settingSetByUser(const uint8_t* fieldAddress);
   // Cold boot: back to the Settings values. True when anything changed.
   bool revertControlCenterSession();
+  // The field behind a CC_FIELD_* with a saved value, nullptr for the others.
+  static uint8_t CrossPointSettings::* controlCenterField(uint8_t ccField);
   // The action for a READER_SWIPE_EDGE_* slot on THIS board. NONE for any other
   // slot and for a light action without a light. Back can never be lost: with
   // no edge holding it (an edit from the web UI, a hand-edited file), the left
