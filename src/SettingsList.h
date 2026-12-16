@@ -835,8 +835,9 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // the three Images rows and the three Text Anti-Aliasing rows (combined DynamicEnum + the two
 // hidden field rows each), textDarkness,
 // wifiTransmitPower, bootClockSync, bootSplashOnWake, gray16SleepCover, dateFormat, edgeLightGestures
-// the four edgeSwipe* rows and disableEdgeGestures, crossInkStatsSync
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 128;
+// the four edgeSwipe* rows and disableEdgeGestures, crossInkStatsSync, readingGuideLines,
+// vocabSaveMode, pluginHubPromptHidden
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 131;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT
