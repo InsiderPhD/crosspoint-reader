@@ -4,7 +4,47 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ---
 
-## Unreleased
+## 2.0.2-rc3 — Reader Controls maps, Edge Swipe Actions and Control Center buttons (2026-12-16, pre-release)
+
+### Reader Controls opens on a list of layers
+
+Settings → Controls → Reader Controls lists what this board has: **Taps** and **Swipes** (touch boards), **Buttons**, **Switch** (Picco), **Custom Combos** and **Hold Action Applies to Tap Zones** (touch boards). Each of the first three opens a picture of the device with every control's action written where the control is; tap or select one to change it (`GestureMapActivity`, `ReaderMapActivity`, `ReaderTapsActivity`, `ReaderSwipesActivity`, `ReaderButtonsActivity`). The escape guard still applies: a change that would leave no way to the book menu or Home is refused with a popup (`hasReaderEscape` / `ensureReaderEscape`). `ReaderGesturesActivity` and the per-button submenu are gone.
+
+- **Taps**: the zone layout (left / middle / right or top / middle / bottom) and each zone's tap. The dotted dividers can be dragged to resize the zones (`readerTapZoneSplitStart` / `readerTapZoneSplitEnd`, percent, at least 10 % per zone; `CrossPointSettings::tapZoneSplits`, read by `MappedInputManager::classifyZone`).
+- **Hold Action Applies to Tap Zones**: ON gives each zone its own hold action, picked on the Taps map; OFF keeps the single Hold Action (Look Up & Highlight and the other word modes). The word mode is kept in `readerHoldWordMode`, so switching back restores it.
+- **Swipes**: up, down, left and right, drawn as a cross. Defaults: up = previous page, down = next page, left and right = None. None now does nothing: an unbound swipe on the reading page is dropped instead of being injected as a side-key press. Settings files from before this build get their empty up/down slots filled from the side keys once (`readerSwipeNoneIsNone` marker). Swipes that start at a screen edge belong to Edge Swipe Actions; the reader's four edge slots are retired (the fields stay, read as None).
+- **Buttons**: one box per physical button, "Power / Press: Menu / Hold: Sleep", with a line to where the button is. Boxes sit inside the device outline on the button's side; on the X4 Back and Confirm move to the left column so the screen reads as a grid, and on the EEGO A4 Power moves to the left column clear of the side keys. Lines turn at right angles in the gap between the outline and the boxes, so none runs under a box. Up/Down/Left/Right move between rows by position. The X4 Pro home key also has Double (double press). Holds that are fixed (Power = Sleep, home key = book menu) are shown but not editable.
+- Chip labels on the Taps, Swipes and Edge Swipe Actions maps use the Buttons map's font size; a label too wide for its zone wraps onto two lines ("Tap:" over the action).
+
+### Edge Swipe Actions *(touch boards)*
+
+Settings → Controls → Edge Swipe Actions binds a swipe from each screen edge, on every screen including the reader: Back, Home, File Browser, Statistics, Control Center, light on/off, dark mode, full refresh or None. Defaults: left = Back, top = Control Center. Back can never be lost: with no edge set to Back the left edge acts as Back (`ensureEdgeBack`). Screens that track the finger (picture viewer, clip selector, the Control Center itself) ignore them (`Activity::blocksEdgeGestures`, renamed from `blocksEdgeLightDrag`).
+
+### Control Center
+
+- **Control Center Buttons** (Settings → Controls, boards with a light): Show / Hide for each tile (`controlCenterHiddenTiles`, one bit per `CC_TILE_*`, numbered the same on every board). The panel lays out only the tiles left on; with all hidden it has no tile row.
+- **New Edge tile** *(touch boards)* pauses Edge Swipe Actions (all but Back) and the edge light drag (`disableEdgeGestures`).
+- **Bluetooth tile** is always shown; outside the EPUB reader it is greyed out and ignores taps, since enabling the remote needs the reader's heap release.
+- **Changes from the Control Center last until a reboot.** Dark mode, Rotate, Page-Turn Gestures and Edge Gestures set from the panel survive sleep but go back to their Settings values on a cold boot (power on, restart, crash, flash); an internal silent restart keeps them (`controlCenterSession`, `revertControlCenterSession`, called after `SETTINGS.loadFromFile()` when `esp_reset_reason() != ESP_RST_DEEPSLEEP`). A change from Settings or the web UI is permanent (`settingSetByUser`). Bluetooth was already session-only.
+
+### Faster return Home
+
+- **Share Stats with CrossInk** (Statistics, off by default): keeps CrossInk's `global_stats.bin` / `stats_v5.bin` in step. When on, the mirror is written once at sleep instead of on every reader exit (`ReadingStatsStore::flushCrossInkMirror`); when off, CrossInk's files are neither written nor absorbed at boot.
+- Leaving a book rewrites `settings.json` only when the reading-speed estimate changed (`ReaderUtils::saveReadingSpeedIfChanged`), saving ~300 ms on the X3.
+
+### Also
+
+- The Control Center tile that opens a reader-only action (Rotate, Font & Layout, Bluetooth) hands it back to the reader, as before; the tile row's slots now map to tile ids (`slotTile`), so hidden tiles leave no gaps.
+- `FrontlightToggle.h` is included on every frontlight board (the EEGO A4 build failed without it).
+
+**Files changed**: `src/activities/settings/{GestureMapActivity,ReaderMapActivity,ReaderTapsActivity,ReaderSwipesActivity,ReaderButtonsActivity,EdgeSwipeActionsActivity,ControlCenterTilesActivity}.*` (new), `src/activities/settings/{ReaderControlsActivity,SettingsActivity}.*`, `src/activities/util/FrontlightPanelActivity.*`, `src/{CrossPointSettings,JsonSettingsIO,MappedInputManager,ReadingStatsStore}.*`, `src/SettingsList.h`, `src/activities/{Activity.h,ActivityManager.*}`, `src/activities/reader/{EpubReaderActivity,TxtReaderActivity,XtcReaderActivity}.*`, `src/activities/reader/ReaderUtils.h`, `src/network/CrossPointWebServer.cpp`, `src/main.cpp`, `lib/I18n/translations/english.yaml`.
+
+### Since 2.0.2-rc2, already committed
+
+- **Edge Swipe Light Control** *(touch + light boards, off by default)*: drag up or down the left edge for brightness, the right edge for warmth.
+- **PDF books from BookFusion** download as `Title.pdf` and convert to an EPUB on first open; the PDF converter drops running headers and footers, keeps ligature words whole and peaks at far less heap.
+- **Plugin Hub compatibility** and the **16-Level Text** tone fix, below.
+- Test runners for the font tone and 16-level text tests.
 
 ### Plugin Hub compatibility *(boards with plugin support)*
 
