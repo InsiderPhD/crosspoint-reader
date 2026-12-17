@@ -275,6 +275,9 @@ void SettingsActivity::onEnter() {
     displaySettings.insert(
         after, SettingInfo::Action(FrontlightScheduleEditActivity::titleId(), SettingAction::FrontlightSchedule));
   }
+#if FREEINK_DEVICE_EEGO_A4
+  displaySettings.push_back(SettingInfo::Action(StrId::STR_EEGO_A4_CALIBRATE_DISPLAY, SettingAction::CalibrateDisplay));
+#endif
 
   // Sleep Theme sits where the sleep settings start, above Seamless Sleep.
   {
@@ -676,6 +679,16 @@ void SettingsActivity::toggleCurrentSetting() {
         startActivityForResult(std::make_unique<FrontlightScheduleListActivity>(renderer, mappedInput),
                                [](const ActivityResult&) {});
         break;
+#if FREEINK_DEVICE_EEGO_A4
+      case SettingAction::CalibrateDisplay:
+        startActivityForResult(
+            std::make_unique<ConfirmationActivity>(renderer, mappedInput, tr(STR_EEGO_A4_CALIBRATE_DISPLAY),
+                                                   tr(STR_EEGO_A4_CALIBRATE_DISPLAY_PROMPT)),
+            [this](const ActivityResult& res) {
+              if (!res.isCancelled) calibrateDisplay();
+            });
+        break;
+#endif
       case SettingAction::None:
         // Do nothing
         break;
@@ -687,6 +700,25 @@ void SettingsActivity::toggleCurrentSetting() {
 
   SETTINGS.saveToFile();
 }
+
+#if FREEINK_DEVICE_EEGO_A4
+// Blocks the loop task for about 30 s. The render lock keeps every other paint off the panel until
+// the readings are done; the settings list repaints once it is released.
+void SettingsActivity::calibrateDisplay() {
+  RenderLock lock;
+  renderer.clearScreen();
+  GUI.drawPopup(renderer, tr(STR_EEGO_A4_CALIBRATING_DISPLAY));
+  const uint8_t median = display.calibrateVcom();
+  if (median) {
+    LOG_INF("SET", "Display calibration saved: VCOM 0x%02X", static_cast<unsigned>(median));
+  } else {
+    LOG_ERR("SET", "Display calibration failed; previous setting kept");
+  }
+  renderer.clearScreen();
+  GUI.drawPopup(renderer, median ? tr(STR_DONE) : tr(STR_EEGO_A4_CALIBRATE_DISPLAY_FAILED));
+  delay(1500);
+}
+#endif
 
 Rect SettingsActivity::listRect() const {
   const auto& metrics = UITheme::getInstance().getMetrics();

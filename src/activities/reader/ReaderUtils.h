@@ -274,6 +274,35 @@ inline void displayWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntil
   }
 }
 
+// displayWithRefreshCycle() for a page whose grey pass follows. On a panel that paints the B/W base
+// and the greys together (EEGO A4) the base is only handed to the driver. Returns true in that
+// case: nothing is on the panel until displayGrayBuffer(), or cleanupGrayscaleWithFrameBuffer()
+// when the grey pass is dropped, which paints the base alone.
+inline bool displayGrayBaseWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh) {
+  const bool scrub = pagesUntilFullRefresh <= 1;
+  if (!display.combinesGrayscaleBase() ||
+      !renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Overlay,
+                                     scrub ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH)) {
+    displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+    return false;
+  }
+  pagesUntilFullRefresh = scrub ? SETTINGS.getRefreshFrequency() : pagesUntilFullRefresh - 1;
+  return true;
+}
+
+// Held while a book page is painted (HalDisplay::setReaderRefresh). Not in dark mode: the readers
+// invert the framebuffer themselves, so the driver cannot tell, and it would drive the whole black
+// background at full length on every turn.
+struct ReaderRefreshScope {
+  ReaderRefreshScope() { display.setReaderRefresh(!SETTINGS.darkMode); }
+  ~ReaderRefreshScope() {
+    display.setOverlayFullTone(false);
+    display.setReaderRefresh(false);
+  }
+  ReaderRefreshScope(const ReaderRefreshScope&) = delete;
+  ReaderRefreshScope& operator=(const ReaderRefreshScope&) = delete;
+};
+
 // displayWithRefreshCycle() through the two-call split: the waveform is started and the
 // caller runs CPU-only work before renderer.completeDisplay(). Same cadence bookkeeping.
 inline void triggerWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh) {
@@ -307,6 +336,8 @@ template <typename RenderFn>
 void renderAntiAliased(GfxRenderer& renderer, RenderFn&& renderFn) {
   if (!renderer.storeBwBuffer()) {
     LOG_ERR("READER", "Failed to store BW buffer for anti-aliasing");
+    // The page may still be waiting in the driver for this pass (displayGrayBaseWithRefreshCycle).
+    if (display.combinesGrayscaleBase()) renderer.cleanupGrayscaleWithFrameBuffer();
     return;
   }
 

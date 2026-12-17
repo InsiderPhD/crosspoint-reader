@@ -1,4 +1,5 @@
 #pragma once
+#include <BoardConfig.h>
 #include <I18n.h>
 
 #include <functional>
@@ -50,6 +51,9 @@ enum class SettingAction {
   About,               // device diagnostics + support export
   ReleaseNotes,        // Feature Guide (tour of KatiePoint features)
   Battery,             // level + usage since the last charge
+#if FREEINK_DEVICE_EEGO_A4
+  CalibrateDisplay,  // measure this panel's drive voltage
+#endif
 };
 
 struct SettingInfo {
@@ -214,6 +218,9 @@ class SettingsActivity final : public Activity {
   void closeCategory();
   void activateSelected();
   void toggleCurrentSetting();
+#if FREEINK_DEVICE_EEGO_A4
+  void calibrateDisplay();
+#endif
   // Layout shared by render() and the tap hit-testing in loop().
   Rect listRect() const;
 

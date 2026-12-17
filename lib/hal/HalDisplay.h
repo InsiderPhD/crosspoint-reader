@@ -96,6 +96,46 @@ class HalDisplay {
   // the owed scrub instead.
   void setFastScrubSuspended(bool suspended) { _fastScrubSuspended = suspended; }
 
+  // --- EEGO A4 (UC8279C) ---
+  // These only reach the EEGO A4's driver. Other S3 panels' drivers also act on setReaderRefresh(),
+  // and would switch to a text waveform this firmware's readers do not drive.
+
+  // True when the panel takes a page's B/W base and its greys in one refresh: displayGrayscaleBase()
+  // then only hands the base over, and displayGrayBuffer() paints both.
+  bool combinesGrayscaleBase() const {
+    return FREEINK_DEVICE_EEGO_A4 && BoardConfig::isEegoA4() && grayscaleCapabilities().base == GrayscaleBase::Combined;
+  }
+  // A book page is being painted: black that stays black is driven again instead of held, so text
+  // does not lighten from page to page.
+  void setReaderRefresh([[maybe_unused]] bool reading) {
+#if FREEINK_DEVICE_EEGO_A4
+    einkDisplay.setReaderRefresh(reading);
+#endif
+  }
+  // Keep both grey levels of an overlay pass (pictures); text alone gets one, in one refresh.
+  void setOverlayFullTone([[maybe_unused]] bool fullTone) {
+#if FREEINK_DEVICE_EEGO_A4
+    einkDisplay.setOverlayFullTone(fullTone);
+#endif
+  }
+  // Measure this panel's drive voltage (VCOM) once, ~9 s. The driver uses the median of the last
+  // three readings, kept in NVS. Disturbs the image on screen, not the framebuffer: paint afterwards.
+  void refreshVcom() {
+#if FREEINK_DEVICE_EEGO_A4
+    einkDisplay.refreshVcom();
+    _lastRefreshMs = millis();
+#endif
+  }
+#if FREEINK_DEVICE_EEGO_A4
+  // Three fresh readings at once, ~30 s. Returns the new median, or 0 when a reading failed and the
+  // saved setting was kept. Paint afterwards either way.
+  uint8_t calibrateVcom() {
+    const uint8_t median = einkDisplay.calibrateVcom();
+    _lastRefreshMs = millis();
+    return median;
+  }
+#endif
+
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;
 

@@ -462,12 +462,15 @@ void TxtReaderActivity::renderPage() {
   renderLines();
   renderStatusBar();
 
+  const ReaderUtils::ReaderRefreshScope readerRefresh;
   if (SETTINGS.darkMode) renderer.invertScreen();
-  ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
 
   // Skip anti-aliasing in dark mode (AA LUT was computed for black-on-white)
   if (SETTINGS.textAntiAliasing && !SETTINGS.darkMode) {
+    ReaderUtils::displayGrayBaseWithRefreshCycle(renderer, pagesUntilFullRefresh);
     ReaderUtils::renderAntiAliased(renderer, [&renderLines]() { renderLines(); });
+  } else {
+    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
   }
   // scope destructor clears font cache via FontCacheManager
 }

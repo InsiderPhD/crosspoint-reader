@@ -82,6 +82,10 @@ class EpubReaderActivity final : public Activity {
   // Atomic for one reader on the render task: renderContents skips the grey pass when a turn
   // is already waiting (see "flipping does not wait for the grey").
   std::atomic<int8_t> queuedPageTurns{0};
+  // The page on the panel went out without its grey pass. Render task only. On the EEGO A4 the next
+  // page then paints its B/W base on its own: handed over with its greys it would follow a B/W
+  // screen, which the driver flashes clean, and skimming would end in a flash.
+  bool greyPassSkipped = false;
   // True while the current section is being built (build-while-you-read below). Set by
   // render() on the render task when it starts the build, cleared by the main task when the
   // build ends. loop() steps the build while it is set; main.cpp keeps the CPU at full

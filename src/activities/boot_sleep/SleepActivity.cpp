@@ -28,9 +28,15 @@ void SleepActivity::onEnter() {
   SleepThemeRenderer::ThemeInfo theme;
   const bool haveTheme = SleepThemeRenderer::inspect(SETTINGS.sleepTheme, theme);
 
+  // EEGO A4 on USB power: measure the panel's drive voltage before the sleep image goes up (the
+  // measurement lightens whatever is shown). Only then, as it adds about 9 s. It leaves the
+  // framebuffer alone, so an overlay still has its screen.
+  const bool measurePanel = FREEINK_DEVICE_EEGO_A4 && gpio.isUsbConnected();
+
   // An overlay paints onto the screen that is still in the framebuffer, so it
   // has to run before the popup below draws over it.
   if (haveTheme && theme.overlay) {
+    if (measurePanel) display.refreshVcom();
     return renderOverlayThemeSleepScreen();
   }
 
@@ -42,7 +48,8 @@ void SleepActivity::onEnter() {
   // greyscale theme clears to white on a FULL first, so it never needs this).
   // Off, there is no popup either: the page stays up for the half second the
   // theme takes to draw, then the sleep screen replaces it.
-  if (SETTINGS.sleepFullRefresh && !(haveTheme && theme.greyscale)) {
+  // The measurement above always gets one: nine seconds of a fading page need explaining.
+  if (measurePanel || (SETTINGS.sleepFullRefresh && !(haveTheme && theme.greyscale))) {
     display.requestResync(1);
     // Show popup with reader orientation only when going to sleep from reader
     if (APP_STATE.lastSleepFromReader) {
@@ -52,6 +59,7 @@ void SleepActivity::onEnter() {
     GUI.drawPopup(renderer, tr(STR_ENTERING_SLEEP));
     LOG_INF("SLP", "Popup shown in %lu ms", millis() - popupStart);
   }
+  if (measurePanel) display.refreshVcom();
 
   ReaderUtils::applyOrientation(renderer, SETTINGS.sleepScreenOrientation);
   if (haveTheme) {

@@ -4754,6 +4754,7 @@ bool EpubReaderActivity::presentGray16PlanesPage(Page& page, const int orientedM
 void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop, const int orientedMarginRight,
                                         const int orientedMarginBottom, const int orientedMarginLeft) {
   const auto t0 = millis();
+  const ReaderUtils::ReaderRefreshScope readerRefresh;
   // Text Darkness for this paint only -- the B/W frame, the gray strip/overlay
   // passes and the 16-level planes all run inside this call -- so menus and
   // every other screen keep their text as converted.
@@ -4875,6 +4876,8 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
       pageHasImages && imageGrayscaleWanted && !SETTINGS.darkMode && !renderer.areImagesSuppressed();
   const bool needsTextGrayscale = SETTINGS.textAntiAliasing && !SETTINGS.darkMode;
   const bool needsAnyGrayscale = needsTextGrayscale || needsImageGrayscale;
+  display.setOverlayFullTone(needsImageGrayscale);
+  const bool afterPlainPage = std::exchange(greyPassSkipped, false);
 
   // Absolute planes carry the whole page — background included — instead of
   // masking two intermediate levels over a separately displayed B/W base. That
@@ -4898,6 +4901,8 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
   const bool overlapBwWaveform = needsAnyGrayscale && grayCaps.stripUploads && gpio.deviceIsX3() &&
                                  !SETTINGS.fadingFix && !absoluteImageGrayscale && !needsImageGrayscale;
   bool bwRefreshPending = false;
+  // EEGO A4: the B/W page is with the driver, waiting for its greys (displayGrayBaseWithRefreshCycle).
+  bool greyBaseOwed = false;
 
   // What each grayscale plane pass has to draw. With text AA on that is the whole
   // page (glyphs carry the anti-aliasing); with it off only the images do, and
@@ -4999,7 +5004,7 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
       return;
     }
     pagesUntilFullRefresh = 1;
-  } else if (needsImageGrayscale) {
+  } else if (needsImageGrayscale && !display.combinesGrayscaleBase()) {
     // Double FAST_REFRESH with selective image blanking (pablohc's technique):
     // HALF_REFRESH sets particles too firmly for the grayscale LUT to adjust.
     // Instead, blank only the image area and do two fast refreshes.
@@ -5036,6 +5041,8 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
     if (overlapBwWaveform) {
       ReaderUtils::triggerWithRefreshCycle(renderer, pagesUntilFullRefresh);
       bwRefreshPending = true;
+    } else if (needsAnyGrayscale && grayCaps.stripUploads && !afterPlainPage) {
+      greyBaseOwed = ReaderUtils::displayGrayBaseWithRefreshCycle(renderer, pagesUntilFullRefresh);
     } else {
       ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
     }
@@ -5050,6 +5057,13 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
     renderer.completeDisplay();
     waveformWaitMs = millis() - tWait;
     bwRefreshPending = false;
+  };
+  // The grey pass is dropped: the B/W page must be on the panel on its own.
+  const auto skipGreyPass = [&]() {
+    finishBwRefresh();
+    if (greyBaseOwed) renderer.cleanupGrayscaleWithFrameBuffer();
+    greyBaseOwed = false;
+    greyPassSkipped = true;
   };
 
   // Tiled grayscale: render each plane band-by-band into a small scratch and
@@ -5066,7 +5080,7 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
   // on the X4 Pro), so they are dropped and the page stays plain. Witchhunt-reader's rule.
   if (needsAnyGrayscale && queuedPageTurns.load(std::memory_order_relaxed) != 0) {
     LOG_DBG("ERS", "Grey pass skipped: a page turn is waiting");
-    finishBwRefresh();
+    skipGreyPass();
     return;
   }
 
@@ -5088,7 +5102,7 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
       }
     }
     if (!scratch) {
-      finishBwRefresh();
+      skipGreyPass();
       LOG_ERR("ERS", "OOM: grayscale strip scratch (even %d bytes); skipping AA this page", gwBytes * 20);
     } else {
       if (stripRows != 80) {
@@ -5150,7 +5164,8 @@ void EpubReaderActivity::renderContents(Page& page, const int orientedMarginTop,
         // are dropped rather than committed; the cleanup then re-syncs controller RAM from the
         // intact B/W framebuffer, as it does after a complete pass.
         renderer.setRenderMode(GfxRenderer::BW);
-        renderer.cleanupGrayscaleWithFrameBuffer();
+        renderer.cleanupGrayscaleWithFrameBuffer();  // also paints a base still owed
+        greyPassSkipped = true;
         return;
       }
 
