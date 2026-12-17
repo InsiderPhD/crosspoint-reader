@@ -9,6 +9,9 @@
 #include <driver/rtc_io.h>
 #endif
 #include <esp_bt.h>
+#if FREEINK_DEVICE_PICCO
+#include <esp_rtc_time.h>
+#endif
 #include <esp_sleep.h>
 #include <esp_system.h>  // esp_restart()
 #include <soc/gpio_num.h>
@@ -18,6 +21,9 @@
 #include "HalFrontlight.h"
 #include "HalGPIO.h"
 #include "HalStorage.h"
+#if FREEINK_DEVICE_PICCO
+#include "PiccoBatteryLevel.h"
+#endif
 
 // GPIO13 (SPIWP) drives a battery-protection MOSFET on the X4 hardware.
 // HIGH (default) = battery connected; LOW = battery disconnected.
@@ -39,6 +45,13 @@ struct AbortedSleepRecord {
 
 static RTC_NOINIT_ATTR uint32_t abortedSleepMagic;
 static RTC_NOINIT_ATTR AbortedSleepRecord abortedSleepRecord;
+
+#if FREEINK_DEVICE_PICCO
+// NOINIT, not RTC_DATA_ATTR: the level must also survive silent restarts, which
+// reload RTC_DATA_ATTR from flash.
+static RTC_NOINIT_ATTR PiccoBatteryLevel piccoBatteryLevel;
+static portMUX_TYPE piccoBatteryLevelMux = portMUX_INITIALIZER_UNLOCKED;
+#endif
 
 HalPowerManager powerManager;  // Singleton instance
 
@@ -439,6 +452,21 @@ uint16_t HalPowerManager::getBatteryPercentage() const {
     return _batteryCachedPercent / 10;
   }
   _batteryLastPollMs = now;
+#if FREEINK_DEVICE_PICCO
+  const BatteryMonitor::Status sample = battery.readStatus();
+  // Sampled outside the lock (it is ADC and I2C work); the filter's fields must
+  // change together, and both the loop and render tasks come through here. The
+  // clock is read inside it so two callers cannot apply their times out of order.
+  portENTER_CRITICAL(&piccoBatteryLevelMux);
+  const uint16_t level = piccoBatteryLevel.update(sample, esp_rtc_get_time_us());
+  portEXIT_CRITICAL(&piccoBatteryLevelMux);
+  if (!_batteryAdcPollStarted || _batteryCachedPercent != 10 * level) {
+    LOG_INF("PWR", "Battery %u%% (reading %u%%, %u mV, charger %d)", level, sample.percentage, sample.millivolts,
+            sample.chargerStatus);
+  }
+  _batteryCachedPercent = 10 * level;
+  _batteryAdcPollStarted = true;
+#else
   const uint16_t percent = battery.readPercentage();
   if (!_batteryAdcPollStarted) {
     // Seed from the first sample. A flag rather than `cached == 0`, which
@@ -448,6 +476,7 @@ uint16_t HalPowerManager::getBatteryPercentage() const {
   } else {
     _batteryCachedPercent = (_batteryCachedPercent * 9 + percent * 10) / 10;
   }
+#endif
   return _batteryCachedPercent / 10;
 }
 
