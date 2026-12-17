@@ -44,6 +44,14 @@ every value (`stats.*`, `book.*`, `recent.*`, `sleep.image`, `time.*`, `device.*
   cover comes from images already cached on the SD card: the book's full cover if one has
   been made, otherwise the largest home-screen thumbnail, which looks soft when drawn much
   bigger than the home screen draws it.
+- `highlight.text`, `.chapter`, `.book` and `.author` are one of the five newest
+  highlights of the most recently read book that has any (the open book first, then the
+  recents list), picked at random each time the device sleeps; every element shows the
+  same one. The text is one paragraph (line breaks become spaces); a theme element shows
+  up to its first 191 bytes (the renderer's text limit) and at most 8 lines, so give it a
+  wrapping box with `data-max-lines`. All four are empty when no recent book has a
+  highlight: pair them with `data-hide-if-empty`. The store's `highlight` and
+  `highlight-dark` themes use them.
 - `sleep.image` is a random BMP from `/sleep` (or `/.sleep`, or `/sleep.bmp` on the card
   root): what the Custom sleep screen used to show.
 - `time.now` is the moment the device went to sleep. The screen doesn't change while it

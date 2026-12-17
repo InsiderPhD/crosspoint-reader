@@ -138,6 +138,13 @@ class ClippingStore {
   static bool hasForFilePath(const std::string& filePath, const std::string& bookType);
   // Saved-clipping count for this book from its file header only (nothing loaded); 0 if none.
   static uint16_t countForFilePath(const std::string& filePath, const std::string& bookType);
+  // One of the book's `poolSize` newest clips (by saved time, later in the file
+  // breaking ties), chosen by `seed`, with its text; the stored title/author
+  // come with it. Streams the file: only the chosen clip is kept, so this is
+  // safe at sleep time whatever the book's clip count. False when the book has
+  // no readable clip with text.
+  static bool pickRecentForFilePath(const std::string& filePath, const std::string& bookType, uint8_t poolSize,
+                                    uint32_t seed, Clipping& out, std::string& title, std::string& author);
   static void deleteForFilePath(const std::string& filePath, const std::string& bookType);
   // The book file was renamed or moved: re-key its clippings file and rewrite
   // the path in its header, keeping the stored title/author. Streams the

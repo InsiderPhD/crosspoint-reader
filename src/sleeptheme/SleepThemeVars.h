@@ -102,6 +102,10 @@ enum class Kind : uint8_t {
   X(BookStarted, "book.started", Timestamp, false)                              \
   X(BookFinished, "book.finished", Timestamp, false)                            \
   X(BookClippings, "book.clippings", Number, true)                              \
+  X(HighlightText, "highlight.text", Text, true)                                \
+  X(HighlightChapter, "highlight.chapter", Text, true)                          \
+  X(HighlightBook, "highlight.book", Text, true)                                \
+  X(HighlightAuthor, "highlight.author", Text, true)                            \
   X(BookCover, "book.cover", Image, false)                                      \
   X(SleepImage, "sleep.image", Image, false)                                    \
   X(TimeNow, "time.now", Timestamp, false)                                      \

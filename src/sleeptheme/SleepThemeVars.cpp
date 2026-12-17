@@ -16,6 +16,7 @@
 #include "CrossPointState.h"
 #include "ReadingStatsStore.h"
 #include "RecentBooksStore.h"
+#include "SleepHighlight.h"
 #include "SleepThemeExpr.h"
 #include "SleepThemePluginVars.h"
 #include "util/LibraryReadingStats.h"
@@ -132,6 +133,10 @@ struct FrameCache {
   bool recentsDone = false;
   uint8_t recentCount = 0;
   uint8_t recentIdx[RECENT_SLOTS] = {};  // indices into RECENT_BOOKS.getBooks()
+  // highlight.*: one random pick per frame, so every element shows the same clip.
+  bool highlightDone = false;
+  bool hasHighlight = false;
+  SleepHighlight::Highlight highlight;
 };
 std::unique_ptr<FrameCache> cache;
 
@@ -165,6 +170,16 @@ const ReadingStatsAnalytics::ReadingProfileSummary* profile() {
     cache->profile = ReadingStatsAnalytics::buildReadingProfileSummary();
   }
   return cache->profile.hasData ? &cache->profile : nullptr;
+}
+
+// Null when no frame is open or no recent book has a highlight.
+const SleepHighlight::Highlight* highlight() {
+  if (!cache) return nullptr;
+  if (!cache->highlightDone) {
+    cache->highlightDone = true;
+    cache->hasHighlight = SleepHighlight::pick(cache->highlight);
+  }
+  return cache->hasHighlight ? &cache->highlight : nullptr;
 }
 
 int64_t percentOf(const uint64_t part, const uint64_t whole) {
@@ -407,6 +422,18 @@ void text(const Id id, char* out, const size_t outSize) {
     case Id::BookTimeLeft:
       if (estimateBookTimeLeftMs(ms)) formatDuration(ms, out, outSize);
       return;
+    case Id::HighlightText:
+    case Id::HighlightChapter:
+    case Id::HighlightBook:
+    case Id::HighlightAuthor: {
+      const SleepHighlight::Highlight* h = highlight();
+      if (h == nullptr) return;
+      if (id == Id::HighlightText) copyText(h->text.c_str(), out, outSize);
+      if (id == Id::HighlightChapter) copyText(h->chapterTitle, out, outSize);
+      if (id == Id::HighlightBook) copyText(h->bookTitle.c_str(), out, outSize);
+      if (id == Id::HighlightAuthor) copyText(h->bookAuthor.c_str(), out, outSize);
+      return;
+    }
     case Id::DeviceContact:
       copyText(SETTINGS.returnContact, out, outSize);
       return;
@@ -770,7 +797,16 @@ bool expand(const char* tpl, char* out, const size_t outSize) {
         const char* fmt = colon ? colon + 1 : nullptr;
         const size_t fmtLen = colon ? static_cast<size_t>(end - fmt) : 0;
         Id id;
-        if (find(name, nameLen, id)) {
+        if (find(name, nameLen, id) && id == Id::HighlightText) {
+          // Straight into out, like a plugin's text: a highlight runs well past
+          // VALUE_LEN, and the element decides how much of it shows.
+          const size_t before = o;
+          text(id, out + o, outSize - o);
+          o += strlen(out + o);
+          if (o == before) allPresent = false;
+          p = end + 2;
+          continue;
+        } else if (find(name, nameLen, id)) {
           format(id, fmt, fmtLen, value, sizeof(value));
         } else if (SleepThemePluginVars::isPluginVar(name, nameLen)) {
           // Straight into out, not through value: a plugin's text may run past

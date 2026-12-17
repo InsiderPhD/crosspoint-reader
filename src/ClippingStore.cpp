@@ -887,6 +887,67 @@ uint16_t ClippingStore::countForFilePath(const std::string& filePath, const std:
   return readStoreHeader(storePath, header) ? visibleCount(header) : 0;
 }
 
+bool ClippingStore::pickRecentForFilePath(const std::string& filePath, const std::string& bookType,
+                                          const uint8_t poolSize, const uint32_t seed, Clipping& out,
+                                          std::string& title, std::string& author) {
+  // Stack, not a vector: 8 x 8 B candidates. Larger pools are clamped.
+  constexpr uint8_t MAX_POOL = 8;
+  struct Candidate {
+    uint32_t timestamp;
+    uint32_t position;
+  };
+  Candidate pool[MAX_POOL];
+  const uint8_t wanted = std::min<uint8_t>(std::max<uint8_t>(poolSize, 1), MAX_POOL);
+
+  std::string storePath = storeFilePathForBook(filePath, bookType);
+  if (!Storage.exists(storePath.c_str())) {
+    storePath = legacyStoreFilePathForBook(filePath, bookType);
+    if (!Storage.exists(storePath.c_str())) return false;
+  }
+  FsFile f;
+  StoreHeader h;
+  if (!openStore(storePath, f, h)) return false;
+
+  // Pass 1: record positions only (text skipped), keeping the newest few.
+  // A clip from before the clock was kept (seconds since boot) ranks as 0:
+  // older than any dated clip, ordered among its peers by file position.
+  uint8_t pooled = 0;
+  Clipping scratch;
+  const uint16_t count = visibleCount(h);
+  for (uint16_t i = 0; i < count; ++i) {
+    const uint32_t position = static_cast<uint32_t>(f.position());
+    if (!readRecord(f, h.origin, h.version, scratch, false)) break;  // keep what parsed
+    const uint32_t ts = TimeUtils::isClockValid(scratch.timestamp) ? scratch.timestamp : 0;
+    if (pooled < wanted) {
+      pool[pooled++] = {ts, position};
+      continue;
+    }
+    // Replace the oldest candidate; >= lets a later record win a tie.
+    uint8_t oldest = 0;
+    for (uint8_t k = 1; k < pooled; ++k) {
+      if (pool[k].timestamp < pool[oldest].timestamp ||
+          (pool[k].timestamp == pool[oldest].timestamp && pool[k].position < pool[oldest].position)) {
+        oldest = k;
+      }
+    }
+    if (ts >= pool[oldest].timestamp) pool[oldest] = {ts, position};
+  }
+
+  // Pass 2: read the chosen record with its text. An empty one (a sync stub)
+  // gives way to the next candidate.
+  bool found = false;
+  for (uint8_t tries = 0; tries < pooled && !found; ++tries) {
+    const Candidate& pick = pool[(seed + tries) % pooled];
+    out = Clipping{};
+    found = f.seekSet(pick.position) && readRecord(f, h.origin, h.version, out, true) && !out.text.empty();
+  }
+  f.close();
+  if (!found) return false;
+  title = std::move(h.title);
+  author = std::move(h.author);
+  return true;
+}
+
 void ClippingStore::deleteForFilePath(const std::string& filePath, const std::string& bookType) {
   const std::string path = storeFilePathForBook(filePath, bookType);
   if (Storage.exists(path.c_str())) {
