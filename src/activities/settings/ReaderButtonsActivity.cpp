@@ -21,12 +21,16 @@ namespace {
 // them; the X3 / X4 Pro keys one per side at 155-235.
 constexpr int16_t kStackedUpPos = 480;
 constexpr int16_t kStackedDownPos = 580;
+// The Picco's side keys sit lower: 100 px (of 800) further down than the X4's.
+constexpr int16_t kPiccoSideKeyShift = 125;
 constexpr int16_t kPairedSidePos = 245;
 constexpr int16_t kPowerSideC3Pos = 205;
 constexpr int16_t kPowerSideTouchPos = 120;
 constexpr int16_t kPowerTopX3Pos = 850;     // top-right corner
 constexpr int16_t kPowerTopOtherPos = 625;  // EEGO A4: around x=300 of 480
 constexpr int16_t kFrontPos[4] = {125, 375, 625, 875};
+// The slide switch: low on the left edge.
+constexpr int16_t kSlideSwitchPos = 850;
 
 // Nub drawn outside the outline where a button sits.
 constexpr int kNubDepth = 6;
@@ -97,9 +101,14 @@ void ReaderButtonsActivity::buildButtons() {
     add({StrId::STR_BTN_SIDE_RIGHT, Edge::Right, kPairedSidePos, &s.readerShortPressSideDown,
          &s.readerLongPressSideDown, nullptr, StrId::STR_NONE_OPT});
   } else {
-    add({StrId::STR_BTN_SIDE_UP, Edge::Right, kStackedUpPos, &s.readerShortPressSideUp, &s.readerLongPressSideUp,
-         nullptr, StrId::STR_NONE_OPT});
-    add({StrId::STR_BTN_SIDE_DOWN, Edge::Right, kStackedDownPos, &s.readerShortPressSideDown,
+#if FREEINK_DEVICE_PICCO
+    constexpr int16_t shift = kPiccoSideKeyShift;
+#else
+    constexpr int16_t shift = 0;
+#endif
+    add({StrId::STR_BTN_SIDE_UP, Edge::Right, kStackedUpPos + shift, &s.readerShortPressSideUp,
+         &s.readerLongPressSideUp, nullptr, StrId::STR_NONE_OPT});
+    add({StrId::STR_BTN_SIDE_DOWN, Edge::Right, kStackedDownPos + shift, &s.readerShortPressSideDown,
          &s.readerLongPressSideDown, nullptr, StrId::STR_NONE_OPT});
   }
 
@@ -122,8 +131,18 @@ void ReaderButtonsActivity::buildButtons() {
     add({StrId::STR_HOME_BUTTON, Edge::Bottom, 500, &s.readerShortPressHome, nullptr, &s.readerDoubleTapHome,
          StrId::STR_READER_ACTION_OPEN_MENU});
   }
+  // Slide switch (Picco): sets an on/off action by its position, so only the
+  // switchable actions are offered (CrossPointSettings::isSwitchableReaderAction).
+  if (gpio.hasToggleSwitch()) {
+    add({StrId::STR_SLIDE_SWITCH, Edge::Left, kSlideSwitchPos, &s.readerSlideSwitch, nullptr, nullptr,
+         StrId::STR_NONE_OPT, /*slide=*/true});
+  }
   entryCount = 0;
   for (uint8_t i = 0; i < buttonCount && entryCount < kMaxSlots; i++) {
+    if (buttons[i].slide) {
+      chips[entryCount++] = {i, Press::Switch};
+      continue;
+    }
     chips[entryCount++] = {i, Press::Short};
     if (entryCount < kMaxSlots) chips[entryCount++] = {i, Press::Long};
     if (buttons[i].doubleField && entryCount < kMaxSlots) chips[entryCount++] = {i, Press::Double};
@@ -135,6 +154,7 @@ uint8_t* ReaderButtonsActivity::fieldFor(const Chip& c) const {
   const Button& b = buttons[c.button];
   switch (c.press) {
     case Press::Short:
+    case Press::Switch:
       return b.shortField;
     case Press::Long:
       return b.longField;
@@ -191,6 +211,8 @@ void ReaderButtonsActivity::placed(const Button& b, Edge& edge, int& pos) const 
 
 const char* ReaderButtonsActivity::title() const { return tr(STR_READER_LAYER_BUTTONS); }
 
+const char* ReaderButtonsActivity::hint() const { return tr(STR_BUTTONS_MAP_HINT); }
+
 GestureMapActivity::Slot ReaderButtonsActivity::slot(const int) const {
   // Unused: render() lays the groups out itself.
   return {};
@@ -201,9 +223,21 @@ void ReaderButtonsActivity::rowParts(const int chip, const char*& press, const c
   const uint8_t* field = fieldFor(c);
   action = field ? ReaderControlsActivity::actionName(static_cast<CrossPointSettings::READER_ACTION>(*field))
                  : I18N.get(buttons[c.button].fixedLong);
-  press = c.press == Press::Short  ? tr(STR_GESTURE_PRESS)
-          : c.press == Press::Long ? tr(STR_GESTURE_HOLD)
-                                   : tr(STR_GESTURE_DOUBLE);
+  switch (c.press) {
+    case Press::Short:
+      press = tr(STR_GESTURE_PRESS);
+      return;
+    case Press::Long:
+      press = tr(STR_GESTURE_HOLD);
+      return;
+    case Press::Double:
+      press = tr(STR_GESTURE_DOUBLE);
+      return;
+    case Press::Switch:
+      press = tr(STR_ACTION);
+      return;
+  }
+  press = "";
 }
 
 const char* ReaderButtonsActivity::slotLabel(const int index) const {
@@ -219,6 +253,10 @@ void ReaderButtonsActivity::activateSlot(const int index) {
   const Chip& c = chips[index];
   uint8_t* field = fieldFor(c);
   if (!field) return;  // fixed hold
+  if (c.press == Press::Switch) {
+    pickAction(field, tr(STR_SLIDE_SWITCH), /*switchableOnly=*/true);
+    return;
+  }
   char heading[48];
   snprintf(heading, sizeof(heading), "%s %s", I18N.get(buttons[c.button].name),
            c.press == Press::Short  ? tr(STR_SHORT_PRESS)
@@ -227,7 +265,10 @@ void ReaderButtonsActivity::activateSlot(const int index) {
   pickAction(field, heading);
 }
 
-int ReaderButtonsActivity::rowsOf(const int button) const { return buttons[button].doubleField ? 3 : 2; }
+int ReaderButtonsActivity::rowsOf(const int button) const {
+  if (buttons[button].slide) return 1;
+  return buttons[button].doubleField ? 3 : 2;
+}
 
 int ReaderButtonsActivity::firstChipOf(const int button) const {
   int chip = 0;
@@ -236,6 +277,28 @@ int ReaderButtonsActivity::firstChipOf(const int button) const {
 }
 
 void ReaderButtonsActivity::layout(Layout& l) const {
+  // Full-width side groups first; only when a left one and a right one then
+  // overlap are the two columns split (half width each, so more rows wrap and
+  // the groups grow taller). The Picco's switch, low on the left, clears its
+  // right column, which keeps the width.
+  layoutPass(l, false);
+  for (int a = 0; a < buttonCount; a++) {
+    if (l.column[a] != Edge::Left) continue;
+    for (int b = 0; b < buttonCount; b++) {
+      if (l.column[b] != Edge::Right) continue;
+      const Rect& p = l.groups[a];
+      const Rect& q = l.groups[b];
+      const bool overlap = p.x < q.x + q.width && q.x < p.x + p.width && p.y < q.y + q.height + kGroupGap &&
+                           q.y < p.y + p.height + kGroupGap;
+      if (overlap) {
+        layoutPass(l, true);
+        return;
+      }
+    }
+  }
+}
+
+void ReaderButtonsActivity::layoutPass(Layout& l, const bool splitSides) const {
   const Rect outline = outlineRect();
   const int lineH = renderer.getLineHeight(kFont);
   l.rowH = lineH + 2 * kRowPadY;
@@ -246,7 +309,11 @@ void ReaderButtonsActivity::layout(Layout& l) const {
   l.area = Rect{outline.x + kInnerInset, outline.y + kInnerInset, std::max(0, outline.width - 2 * kInnerInset),
                 std::max(0, outline.height - 2 * kInnerInset)};
   // Wide enough for "Press: Previous page", leaving the middle of the device.
-  int sideW = std::min(l.area.width * 60 / 100, std::max(l.area.width * 45 / 100, 200));
+  // A lone column (no split) may take more: the device is drawn in the
+  // screen's shape, narrow in portrait, and wrapped rows make its groups too
+  // tall to fit one above another.
+  const int widest = splitSides ? 60 : 75;
+  int sideW = std::min(l.area.width * widest / 100, std::max(l.area.width * 45 / 100, 200));
 
   // Which column each group goes in: its button's edge, except that a full
   // front row (four buttons along one edge, the X4's) hands its first two
@@ -280,11 +347,13 @@ void ReaderButtonsActivity::layout(Layout& l) const {
     break;
   }
   // A lone top or bottom button with the side keys stacked on the right (the
-  // EEGO A4's Power): its box would sit on top of theirs, so it goes to the
-  // empty left column, routed round the inside of the outline like the above.
+  // EEGO A4's Power on top and home key below): its box would sit on top of
+  // theirs, so it goes to the empty left column, routed round the inside of
+  // the outline like the above. Both can go: the top one beside the first
+  // right group (outer lane), the bottom one beside the last (inner lane).
+  const bool leftWasEmpty = edgeCount[static_cast<int>(Edge::Left)] == 0;
   for (const Edge row : {Edge::Top, Edge::Bottom}) {
-    if (edgeCount[static_cast<int>(row)] != 1 || edgeCount[static_cast<int>(Edge::Left)] != 0 ||
-        edgeCount[static_cast<int>(Edge::Right)] == 0) {
+    if (edgeCount[static_cast<int>(row)] != 1 || !leftWasEmpty || edgeCount[static_cast<int>(Edge::Right)] == 0) {
       continue;
     }
     for (int i = 0; i < buttonCount; i++) {
@@ -294,11 +363,11 @@ void ReaderButtonsActivity::layout(Layout& l) const {
       l.laneFrom[i] = row;
     }
     edgeCount[static_cast<int>(row)] = 0;
-    edgeCount[static_cast<int>(Edge::Left)] = 1;
+    edgeCount[static_cast<int>(Edge::Left)]++;
   }
 
   // Both side columns in use: split the width between them, a gap apart.
-  if (edgeCount[static_cast<int>(Edge::Left)] > 0 && edgeCount[static_cast<int>(Edge::Right)] > 0) {
+  if (splitSides && edgeCount[static_cast<int>(Edge::Left)] > 0 && edgeCount[static_cast<int>(Edge::Right)] > 0) {
     sideW = std::min(sideW, (l.area.width - kGroupGap) / 2);
   }
   l.sideW = sideW;
@@ -312,6 +381,11 @@ void ReaderButtonsActivity::layout(Layout& l) const {
       w = std::min(sideW, (l.area.width - (n - 1) * kGroupGap) / n);
       if (n == 2) w = (l.area.width - kGroupGap) / 2;
     }
+#if FREEINK_DEVICE_PICCO
+    // The Picco's Power, alone at the top of the right edge, gets the device's
+    // whole width: half of the narrow portrait outline wraps every row.
+    if (buttons[i].name == StrId::STR_BTN_POWER && (col == Edge::Left || col == Edge::Right)) w = l.area.width;
+#endif
     // Wrap the group's rows when any of them would not fit on one line.
     l.wrapped[i] = false;
     const int first = firstChipOf(i);
@@ -350,11 +424,21 @@ void ReaderButtonsActivity::layout(Layout& l) const {
     });
     int lo = vertical ? l.area.y : l.area.x;
     int hi = vertical ? l.area.y + l.area.height : l.area.x + l.area.width;
-    if (vertical) {
-      // Side groups stay clear of the top and bottom rows of groups.
+    if (vertical && n > 0) {
+      // Side groups stay clear of the top and bottom rows of groups above or
+      // below them; a row group off to the other side (the X3's Power, top
+      // right) leaves this column its height.
+      int colX0 = l.groups[order[0]].x;
+      int colX1 = colX0 + l.groups[order[0]].width;
+      for (int k = 1; k < n; k++) {
+        colX0 = std::min(colX0, l.groups[order[k]].x);
+        colX1 = std::max(colX1, l.groups[order[k]].x + l.groups[order[k]].width);
+      }
       for (int i = 0; i < buttonCount; i++) {
-        if (l.column[i] == Edge::Top) lo = std::max(lo, l.groups[i].y + l.groups[i].height + kGroupGap);
-        if (l.column[i] == Edge::Bottom) hi = std::min(hi, l.groups[i].y - kGroupGap);
+        const Rect& g = l.groups[i];
+        if (g.x >= colX1 || g.x + g.width <= colX0) continue;
+        if (l.column[i] == Edge::Top) lo = std::max(lo, g.y + g.height + kGroupGap);
+        if (l.column[i] == Edge::Bottom) hi = std::min(hi, g.y - kGroupGap);
       }
     }
     int cursor = lo;
@@ -371,6 +455,15 @@ void ReaderButtonsActivity::layout(Layout& l) const {
       const int size = vertical ? g.height : g.width;
       at = std::min(at, cursor - size);
       cursor = at - kGroupGap;
+    }
+    // A column too tall for the space: keep its first group clear of the help
+    // text above the device and let the overflow run off the bottom instead.
+    if (n > 0) {
+      Rect& first = l.groups[order[0]];
+      const int deficit = lo - (vertical ? first.y : first.x);
+      if (deficit > 0) {
+        for (int k = 0; k < n; k++) (vertical ? l.groups[order[k]].y : l.groups[order[k]].x) += deficit;
+      }
     }
   };
   spread(Edge::Top);
@@ -449,9 +542,12 @@ void ReaderButtonsActivity::render(RenderLock&&) {
   renderer.clearScreen();
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, title());
   const int helpTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
-  const char* line = hint();
-  if (line && line[0])
-    GUI.drawHelpText(renderer, Rect{0, helpTop, pageWidth, renderer.getLineHeight(SMALL_FONT_ID)}, line);
+  const int hintLineH = renderer.getLineHeight(SMALL_FONT_ID);
+  const auto hintLines = wrapHint();
+  for (size_t i = 0; i < hintLines.size(); i++) {
+    GUI.drawHelpText(renderer, Rect{0, helpTop + static_cast<int>(i) * hintLineH, pageWidth, hintLineH},
+                     hintLines[i].c_str());
+  }
 
   Layout l;
   layout(l);

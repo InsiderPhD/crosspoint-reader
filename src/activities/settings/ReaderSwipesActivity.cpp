@@ -5,7 +5,6 @@
 
 #include "CrossPointSettings.h"
 #include "ReaderControlsActivity.h"
-#include "fontIds.h"
 
 namespace {
 using S = CrossPointSettings;
@@ -29,6 +28,8 @@ const char* actionLabel(const uint8_t action) {
 
 const char* ReaderSwipesActivity::title() const { return tr(STR_READER_LAYER_SWIPES); }
 
+const char* ReaderSwipesActivity::hint() const { return tr(STR_SWIPES_MAP_HINT); }
+
 GestureMapActivity::Slot ReaderSwipesActivity::slot(const int index) const {
   // Arrows out from the middle, each chip just past its arrowhead.
   switch (index) {
@@ -51,12 +52,4 @@ const char* ReaderSwipesActivity::slotLabel(const int index) const {
 void ReaderSwipesActivity::activateSlot(const int index) {
   const Direction& d = kDirections[index];
   pickAction(&SETTINGS.readerSwipeAction[d.swipe], I18N.get(d.title));
-}
-
-void ReaderSwipesActivity::drawBackdrop(const Rect& outline) const {
-  // The edges belong to Edge Swipe Actions; say so under the cross. The full
-  // screen width, not the outline's, so the line has room.
-  const int lineH = renderer.getLineHeight(SMALL_FONT_ID);
-  const int y = toY(outline, 910) - lineH / 2;
-  GUI.drawHelpText(renderer, Rect{0, y, renderer.getScreenWidth(), lineH}, tr(STR_SWIPES_EDGE_NOTE));
 }

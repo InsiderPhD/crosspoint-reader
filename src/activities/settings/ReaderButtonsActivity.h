@@ -12,7 +12,9 @@
  * its own side of the device, joined to it by a line: the button's name, then
  * a row per press (Press, Hold and, where the board has it, Double), the
  * selected one filled. A row opens the reader action picker; a fixed
- * hold (Power: Sleep, the home key: book menu) is shown but opens nothing. Positions come
+ * hold (Power: Sleep, the home key: book menu) is shown but opens nothing. A
+ * board with a slide switch has it on the left edge, near the bottom, with a
+ * single row: the on/off action its position sets. Positions come
  * from the same per-board facts the button hints use
  * (HalGPIO::sideKeysAreLeftRight, powerKeyOnTopEdge, hasHomeKey) and follow
  * the screen's orientation.
@@ -28,6 +30,7 @@ class ReaderButtonsActivity final : public ReaderMapActivity {
 
  protected:
   const char* title() const override;
+  const char* hint() const override;
   int slotCount() const override { return entryCount; }
   Slot slot(int index) const override;
   const char* slotLabel(int index) const override;
@@ -43,13 +46,16 @@ class ReaderButtonsActivity final : public ReaderMapActivity {
     uint8_t* longField;    // nullptr when the long press is fixed
     uint8_t* doubleField;  // nullptr when the board has no double press for it
     StrId fixedLong;       // label for a fixed long press
+    // The slide switch: one row (Press::Switch), its action in shortField.
+    bool slide = false;
   };
-  // Four front buttons, two side keys, Power, home key at most.
-  static constexpr int kMaxButtons = 8;
+  // Four front buttons, two side keys, Power, home key, slide switch at most.
+  static constexpr int kMaxButtons = 9;
   Button buttons[kMaxButtons] = {};
   uint8_t buttonCount = 0;
-  // One chip per press a button has: Press, Hold, Double.
-  enum class Press : uint8_t { Short, Long, Double };
+  // One chip per press a button has: Press, Hold, Double; the slide switch's
+  // one row.
+  enum class Press : uint8_t { Short, Long, Double, Switch };
   struct Chip {
     uint8_t button;
     Press press;
@@ -82,6 +88,8 @@ class ReaderButtonsActivity final : public ReaderMapActivity {
     int rowHeight(int button) const { return wrapped[button] ? 2 * lineH + 2 * kRowPadY : rowH; }
   };
   void layout(Layout& l) const;
+  // One layout; splitSides halves the side columns' width so both fit.
+  void layoutPass(Layout& l, bool splitSides) const;
   // The chip next to the focused one in a direction (0 up, 1 down, 2 left,
   // 3 right) on the last render's grid, or -1 for none.
   int neighbour(int direction) const;

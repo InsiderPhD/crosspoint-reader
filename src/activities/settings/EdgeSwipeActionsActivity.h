@@ -3,7 +3,7 @@
 #include "GestureMapActivity.h"
 
 /**
- * Settings > Controls > Edge Swipe Actions (touch boards): what a swipe in from
+ * Settings > Controls > Gestures (touch boards): what a swipe in from
  * each screen edge does on every screen (CrossPointSettings::edgeSwipeLeft and
  * friends), drawn as a map of the device with a chip on each edge. On a board
  * with a frontlight, chips along the left and right edges switch Edge Swipe
@@ -20,6 +20,7 @@ class EdgeSwipeActionsActivity final : public GestureMapActivity {
 
  protected:
   const char* title() const override;
+  const char* hint() const override;
   int slotCount() const override;
   Slot slot(int index) const override;
   const char* slotLabel(int index) const override;

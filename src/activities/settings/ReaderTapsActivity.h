@@ -6,11 +6,11 @@
 
 /**
  * Reader Controls > Taps (touch boards): the reading page's three tap zones on
- * a map of the device. A chip at the top switches the axis the zones are cut
+ * a map of the device, drawn in the screen's shape. A chip above it switches the axis the zones are cut
  * along (left/right or top/bottom), and the two dotted dividers can be dragged
- * to resize the zones. Each zone has a Tap chip and, while Hold Action Applies
- * to Tap Zones is on, a Hold chip; while it is off a Hold Action chip at the
- * bottom picks the word gesture a hold does instead. Fields:
+ * to resize the zones. Each zone has a Tap chip and, while Hold Zones
+ * is on, a Hold chip; that switch is a chip below the map, and
+ * while it is off a Hold Action chip under it picks the word gesture a hold does instead. Fields:
  * CrossPointSettings::readerTapZoneLayout, readerTapZoneSplitStart/End,
  * readerTap*, readerHold*, readerHoldMode / readerHoldWordMode.
  */
@@ -32,12 +32,13 @@ class ReaderTapsActivity final : public ReaderMapActivity {
   void drawBackdrop(const Rect& outline) const override;
 
  private:
-  enum class Chip : uint8_t { Zones, Tap, Hold, HoldMode };
+  enum class Chip : uint8_t { Zones, Tap, Hold, HoldZones, HoldMode };
   struct Entry {
     Chip chip;
     uint8_t zone;  // 0..2 for Tap/Hold
   };
-  // Zones, 3 taps, 3 holds or Hold Action. Rebuilt on entry.
+  // Zones, 3 taps, 3 holds, Hold Zones, Hold Action. Rebuilt on entry and
+  // when Hold Zones flips.
   Entry chips[8] = {};
   uint8_t entryCount = 0;
   void rebuildChips();

@@ -14,8 +14,9 @@
 namespace {
 using S = CrossPointSettings;
 
-// A touch this close to a divider (pixels across it) grabs it.
-constexpr int kGrabSlop = 16;
+// A touch this close to a divider (pixels across it) grabs it: about a
+// fingertip either side, as the line itself is 1 px.
+constexpr int kGrabSlop = 40;
 constexpr int kDash = 6;
 constexpr int kDashGap = 6;
 constexpr int kDividerInset = 4;
@@ -99,13 +100,18 @@ void ReaderTapsActivity::rebuildChips() {
     // actions do not apply, so their chips would be dead. Their values are kept.
     if (holds) chips[entryCount++] = {Chip::Hold, zone};
   }
+  chips[entryCount++] = {Chip::HoldZones, 0};
   if (!holds) chips[entryCount++] = {Chip::HoldMode, 0};
   if (focusedSlot >= entryCount) focusedSlot = entryCount - 1;
 }
 
 const char* ReaderTapsActivity::title() const { return tr(STR_READER_LAYER_TAPS); }
 
-const char* ReaderTapsActivity::hint() const { return tr(STR_TAPS_MAP_HINT); }
+// What a hold does depends on Hold Zones: off, a hold is the word gesture
+// (Hold Action); on, each zone's own action.
+const char* ReaderTapsActivity::hint() const {
+  return SETTINGS.holdZonesOn() ? tr(STR_TAPS_MAP_HINT) : tr(STR_TAPS_MAP_HINT_WORD_HOLD);
+}
 
 void ReaderTapsActivity::bounds(int16_t (&edges)[4]) const {
   int start;
@@ -161,13 +167,22 @@ void ReaderTapsActivity::loop() {
     if (inside) {
       int16_t edges[4];
       bounds(edges);
+      // The nearer divider wins: with the zones at their narrowest both can
+      // be within reach of one touch.
+      int8_t nearest = -1;
+      int nearestDist = kGrabSlop + 1;
       for (int8_t d = 0; d < 2; d++) {
         const int at = bands() ? toY(outline, edges[d + 1]) : toX(outline, edges[d + 1]);
-        const int across = bands() ? y : x;
-        if (std::abs(across - at) <= kGrabSlop) {
-          dragDivider = d;
-          return;
+        const int dist = std::abs((bands() ? y : x) - at);
+        if (dist < nearestDist) {
+          nearest = d;
+          nearestDist = dist;
         }
+      }
+      if (nearest >= 0) {
+        dragDivider = nearest;
+        requestUpdate();  // the grip thickens while held
+        return;
       }
     }
   }
@@ -179,9 +194,10 @@ GestureMapActivity::Slot ReaderTapsActivity::slot(const int index) const {
   const Entry& e = chips[index];
   switch (e.chip) {
     case Chip::Zones:
-      return {500, 70, Align::Center, Cue::None, 0, 0, 0, 0, 800};
+      return {0, 0, Align::Center, Cue::None, 0, 0, 0, 0, 0, Place::Above};
+    case Chip::HoldZones:
     case Chip::HoldMode:
-      return {500, 930, Align::Center, Cue::None, 0, 0, 0, 0, 800};
+      return {0, 0, Align::Center, Cue::None, 0, 0, 0, 0, 0, Place::Below};
     case Chip::Tap:
     case Chip::Hold:
       break;
@@ -189,17 +205,29 @@ GestureMapActivity::Slot ReaderTapsActivity::slot(const int index) const {
   int16_t edges[4];
   bounds(edges);
   const auto mid = static_cast<int16_t>((edges[e.zone] + edges[e.zone + 1]) / 2);
-  const auto span = static_cast<int16_t>(edges[e.zone + 1] - edges[e.zone]);
   const bool tap = e.chip == Chip::Tap;
+  using H = Slot::Half;
+  const bool holds = SETTINGS.holdZonesOn();
   if (bands()) {
-    // One band per zone: Tap on the left half, Hold on the right, a ring for the tap.
-    if (tap) return {290, mid, Align::Center, Cue::Tap, 45, mid, 0, 0, 420};
-    return {710, mid, Align::Center, Cue::None, 0, 0, 0, 0, 420};
+    // One band per zone, a ring for the tap at its left end and the zone's
+    // card (Tap, and Hold under it with Hold Zones on) in the middle, kept
+    // inside its band.
+    const int16_t top = edges[e.zone];
+    const int16_t bottom = edges[e.zone + 1];
+    if (tap) return {520, mid, Align::Center, Cue::Tap, 90, mid, 0, 0, 0, Place::Inside, top, bottom, H::None, true};
+    return {520, mid, Align::Center, Cue::None, 0, 0, 0, 0, 0, Place::Inside, top, bottom, H::None, true, true};
   }
-  // One column per zone: a ring, the Tap chip under it, the Hold chip lower.
-  const auto maxW = static_cast<int16_t>(std::max<int>(span - 20, 100));
-  if (tap) return {mid, 420, Align::Center, Cue::Tap, mid, 340, 0, 0, maxW};
-  return {mid, 580, Align::Center, Cue::None, 0, 0, 0, 0, maxW};
+  // One column per zone, too narrow for a card: each zone's card sits at its
+  // own height (left high, middle mid, right low) so neighbours never
+  // collide, centred on the zone and free to run past the device's edges. A
+  // ring above it marks the zone.
+  const auto cardY = static_cast<int16_t>(holds ? 230 + e.zone * 270 : 240 + e.zone * 260);
+  if (tap) {
+    return {
+        mid,           cardY, Align::Center, Cue::Tap, mid, static_cast<int16_t>(cardY - (holds ? 115 : 75)), 0, 0, 0,
+        Place::Inside, 0,     1000,          H::None,  true};
+  }
+  return {mid, cardY, Align::Center, Cue::None, 0, 0, 0, 0, 0, Place::Inside, 0, 1000, H::None, true, true};
 }
 
 const char* ReaderTapsActivity::slotLabel(const int index) const {
@@ -209,6 +237,10 @@ const char* ReaderTapsActivity::slotLabel(const int index) const {
     case Chip::Zones:
       snprintf(buf, sizeof(buf), "%s: %s", tr(STR_TAP_ZONES),
                bands() ? tr(STR_TAP_ZONES_TOP_BOTTOM) : tr(STR_TAP_ZONES_SIDES));
+      return buf;
+    case Chip::HoldZones:
+      snprintf(buf, sizeof(buf), "%s: %s", tr(STR_HOLD_ZONES),
+               SETTINGS.holdZonesOn() ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
       return buf;
     case Chip::HoldMode:
       snprintf(buf, sizeof(buf), "%s: %s", tr(STR_HOLD_ACTION), holdWordModeName());
@@ -231,6 +263,25 @@ void ReaderTapsActivity::activateSlot(const int index) {
       SETTINGS.readerTapZoneLayout = bands() ? S::TAP_ZONES_SIDES : S::TAP_ZONES_TOP_BOTTOM;
       isDirty = true;
       return;
+    case Chip::HoldZones: {
+      // On: a hold runs its zone's own action (a Hold chip per zone). Off: a
+      // hold is the Hold Action word gesture. Turning it off can take away
+      // the last way out of a book (a zone hold bound to the menu).
+      const bool wasOn = SETTINGS.holdZonesOn();
+      SETTINGS.setHoldZones(!wasOn);
+      if (SETTINGS.hasReaderEscape()) {
+        isDirty = true;
+        rebuildChips();
+        // Keep focus on this chip, which moved with the Hold chips.
+        for (uint8_t i = 0; i < entryCount; i++) {
+          if (chips[i].chip == Chip::HoldZones) focusedSlot = i;
+        }
+      } else {
+        SETTINGS.setHoldZones(wasOn);
+        escapeRefused = true;
+      }
+      return;
+    }
     case Chip::HoldMode:
       // Cycled in place through the word gestures.
       SETTINGS.cycleHoldWordMode();
@@ -266,7 +317,9 @@ void ReaderTapsActivity::drawBackdrop(const Rect& outline) const {
       for (int y = outline.y + kDividerInset; y < end; y += kDash + kDashGap) {
         renderer.fillRect(x, y, 1, std::min(kDash, end - y), true);
       }
-      renderer.fillRect(x - grip / 2, outline.y + outline.height / 2 - kGripLength / 2, grip, kGripLength, true);
+      // Low on the line, clear of the staggered chips.
+      const int gripY = toY(outline, 930);
+      renderer.fillRect(x - grip / 2, gripY - kGripLength / 2, grip, kGripLength, true);
     }
   }
 }

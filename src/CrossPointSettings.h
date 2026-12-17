@@ -1037,10 +1037,10 @@ class CrossPointSettings {
   // READER_HOLD_MODE: whether the three slots above apply at all.
   uint8_t readerHoldMode = READER_HOLD_LOOKUP_HIGHLIGHT;
   // The Hold Action (a word gesture, never Shortcut) a hold goes back to when
-  // "Hold Action Applies to Tap Zones" is switched off; remembered while the
+  // Hold Zones is switched off; remembered while the
   // zones' own hold actions are in use (readerHoldMode == Shortcut).
   uint8_t readerHoldWordMode = READER_HOLD_LOOKUP_HIGHLIGHT;
-  // "Hold Action Applies to Tap Zones": on, a hold runs its zone's own action.
+  // Hold Zones: on, a hold runs its zone's own action.
   bool holdZonesOn() const { return readerHoldMode == READER_HOLD_SHORTCUT; }
   uint8_t holdWordMode() const {
     const uint8_t mode = holdZonesOn() ? readerHoldWordMode : readerHoldMode;

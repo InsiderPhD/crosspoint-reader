@@ -70,6 +70,9 @@ void EdgeSwipeActionsActivity::onEnter() {
 
 const char* EdgeSwipeActionsActivity::title() const { return tr(STR_EDGE_SWIPE_ACTIONS); }
 
+// Only on touch boards, which are the only ones that open this map.
+const char* EdgeSwipeActionsActivity::hint() const { return tr(STR_EDGE_SWIPE_MAP_HINT); }
+
 int EdgeSwipeActionsActivity::slotCount() const {
   if (!halFrontlight.present()) return kEdgeCount;
   return kEdgeCount + (halFrontlight.hasWarmth() ? 2 : 1);

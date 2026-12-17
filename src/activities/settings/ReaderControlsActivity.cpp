@@ -1,17 +1,14 @@
 #include "ReaderControlsActivity.h"
 
 #include <GfxRenderer.h>
-#include <HalGPIO.h>
 #include <I18n.h>
 
 #include <cstdio>
 #include <memory>
 
 #include "MappedInputManager.h"
-#include "ReaderActionSelectActivity.h"
 #include "ReaderButtonsActivity.h"
 #include "ReaderComboListActivity.h"
-#include "ReaderMapActivity.h"
 #include "ReaderSwipesActivity.h"
 #include "ReaderTapsActivity.h"
 #include "components/UITheme.h"
@@ -26,14 +23,9 @@ void ReaderControlsActivity::onEnter() {
   layers[layerCount++] = Layer::Swipes;
 #endif
   layers[layerCount++] = Layer::Buttons;
-  if (gpio.hasToggleSwitch()) layers[layerCount++] = Layer::Switch;
   layers[layerCount++] = Layer::Combos;
-#if FREEINK_CAP_TOUCH
-  layers[layerCount++] = Layer::HoldZones;
-#endif
   selectedRow = 0;
   isDirty = false;
-  escapeRefused = false;
   requestUpdate();
 }
 
@@ -45,20 +37,14 @@ const char* ReaderControlsActivity::layerTitle(const Layer layer) const {
       return tr(STR_READER_LAYER_SWIPES);
     case Layer::Buttons:
       return tr(STR_READER_LAYER_BUTTONS);
-    case Layer::Switch:
-      return tr(STR_SLIDE_SWITCH);
     case Layer::Combos:
       return tr(STR_CUSTOM_COMBOS);
-    case Layer::HoldZones:
-      return tr(STR_HOLD_APPLIES_TO_ZONES);
   }
   return "";
 }
 
 const char* ReaderControlsActivity::layerValue(const Layer layer) const {
   switch (layer) {
-    case Layer::Switch:
-      return actionName(static_cast<CrossPointSettings::READER_ACTION>(SETTINGS.readerSlideSwitch));
     case Layer::Combos: {
       static char buf[16];
       uint8_t defined = 0;
@@ -69,8 +55,6 @@ const char* ReaderControlsActivity::layerValue(const Layer layer) const {
       snprintf(buf, sizeof(buf), tr(STR_COMBOS_SET_FORMAT), static_cast<unsigned>(defined));
       return buf;
     }
-    case Layer::HoldZones:
-      return SETTINGS.holdZonesOn() ? tr(STR_STATE_ON) : tr(STR_STATE_OFF);
     case Layer::Taps:
     case Layer::Swipes:
     case Layer::Buttons:
@@ -92,46 +76,10 @@ void ReaderControlsActivity::openLayer(const Layer layer) {
     case Layer::Buttons:
       startActivityForResult(std::make_unique<ReaderButtonsActivity>(renderer, mappedInput), repaint);
       return;
-    case Layer::Switch:
-      pickSwitchAction();
-      return;
     case Layer::Combos:
       startActivityForResult(std::make_unique<ReaderComboListActivity>(renderer, mappedInput), repaint);
       return;
-    case Layer::HoldZones: {
-      // On: a hold runs its zone's own action (Taps shows a Hold chip per
-      // zone). Off: a hold is the Hold Action word gesture. Turning it off can
-      // take away the last way out of a book (a zone hold bound to the menu).
-      const bool wasOn = SETTINGS.holdZonesOn();
-      SETTINGS.setHoldZones(!wasOn);
-      if (SETTINGS.hasReaderEscape()) {
-        isDirty = true;
-      } else {
-        SETTINGS.setHoldZones(wasOn);
-        escapeRefused = true;
-      }
-      requestUpdate();
-      return;
-    }
   }
-}
-
-void ReaderControlsActivity::pickSwitchAction() {
-  // The slide switch takes only on/off actions, which its position sets (see
-  // CrossPointSettings::isSwitchableReaderAction and main.cpp handleSlideSwitch).
-  startActivityForResult(std::make_unique<ReaderActionSelectActivity>(renderer, mappedInput, tr(STR_SLIDE_SWITCH),
-                                                                      SETTINGS.readerSlideSwitch,
-                                                                      /*switchableOnly=*/true),
-                         [this](const ActivityResult& result) {
-                           const auto* picked = std::get_if<ReaderActionResult>(&result.data);
-                           if (!picked || picked->action == SETTINGS.readerSlideSwitch) return;
-                           if (ReaderMapActivity::applyPick(&SETTINGS.readerSlideSwitch, picked->action)) {
-                             isDirty = true;
-                           } else {
-                             escapeRefused = true;
-                           }
-                           requestUpdate();
-                         });
 }
 
 void ReaderControlsActivity::loop() {
@@ -195,12 +143,6 @@ void ReaderControlsActivity::render(RenderLock&&) {
 
   const auto hints = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, hints.btn1, hints.btn2, hints.btn3, hints.btn4);
-
-  if (escapeRefused) {
-    // Stays up until the next repaint (the next input).
-    GUI.drawPopup(renderer, tr(STR_READER_ESCAPE_REQUIRED));
-    escapeRefused = false;
-  }
 
   if (SETTINGS.darkMode) renderer.invertScreen();
   renderer.displayBuffer();
