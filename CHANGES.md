@@ -4,7 +4,9 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ---
 
-## 2.0.2-rc3 — Reader Controls maps, Edge Swipe Actions and Control Center buttons (2026-12-16, pre-release)
+## 2.1.0-rc1 — Reader Controls maps, Gestures and Control Center tiles (2026-12-17, pre-release)
+
+Prepared as 2.0.2-rc3, which was never published; released as 2.1.0-rc1. The "Later in this release" section below supersedes earlier bullets where they disagree.
 
 ### Reader Controls opens on a list of layers
 
@@ -38,6 +40,17 @@ Settings → Controls → Edge Swipe Actions binds a swipe from each screen edge
 - `FrontlightToggle.h` is included on every frontlight board (the EEGO A4 build failed without it).
 
 **Files changed**: `src/activities/settings/{GestureMapActivity,ReaderMapActivity,ReaderTapsActivity,ReaderSwipesActivity,ReaderButtonsActivity,EdgeSwipeActionsActivity,ControlCenterTilesActivity}.*` (new), `src/activities/settings/{ReaderControlsActivity,SettingsActivity}.*`, `src/activities/util/FrontlightPanelActivity.*`, `src/{CrossPointSettings,JsonSettingsIO,MappedInputManager,ReadingStatsStore}.*`, `src/SettingsList.h`, `src/activities/{Activity.h,ActivityManager.*}`, `src/activities/reader/{EpubReaderActivity,TxtReaderActivity,XtcReaderActivity}.*`, `src/activities/reader/ReaderUtils.h`, `src/network/CrossPointWebServer.cpp`, `src/main.cpp`, `lib/I18n/translations/english.yaml`.
+
+### Later in this release
+
+- **More Control Center tiles** (`65c00a7f`): Keep Awake, Hide Status Bar, Auto Page Turn, Bionic, Swap Side Keys, Rotate 180, Text Darkness, Refresh Frequency, Screenshot, Sync Progress and Bookmark Page; the first seven are on by default. Tile visibility is now a shown-tiles bitmask (`controlCenterTiles`); older files are read through `controlCenterHiddenTiles`. The session tracks each changed field with its saved value (`ccSession` / `ccSaved`). Keep Awake holds off auto-sleep until the next sleep or boot.
+- **Control Center changes end at sleep** (`92b21358`), not only at a cold boot: a wake restores the Settings values. Only the internal silent restart keeps them.
+- **Clearer Reader Controls maps** (`5473e7fe`): the device is drawn in the screen's shape, chips size to their text, up to two lines of help text. Taps: a zone's Tap and Hold share one box, and Hold Zones / Hold Action move onto the map. Buttons: the Picco slide switch is on the map; groups no longer overlap on the Picco and EEGO A4, and on the X4 Pro the home key group moves to the left column clear of Power and the right key (`ReaderButtonsActivity::layout`, `moveRows`). Button labels are Up / Down / Left / Right / Home. Edge Swipe Actions is renamed **Gestures**.
+- **Highlight values for sleep themes** (`4a193884`): `highlight.text`, `.chapter`, `.book`, `.author`, one of the five newest highlights of the most recently read book with any, picked at random each sleep. The clippings file is streamed; only the chosen clip is kept.
+- **EEGO A4 display calibration** (`70a2040f`, from upstream #4813 / #4277): Settings → Display → Calibrate Display measures and saves the panel's drive voltage (also at sleep on USB power, +~9 s); smoothed-text and picture pages draw in one refresh; unchanged black is redriven each page turn (off in dark mode); image pages keep both grey levels. Fenced to the EEGO A4.
+- **Steady Picco battery percentage** (`0c03d853`): goes through the SDK's `BatteryEstimate` filter with history in RTC memory (32 bytes); the shown level only falls on battery and only climbs on the cable, a point at a time, unless 5+ points away. `test/run_picco_battery_level_test.sh`.
+- **freeink-sdk** moves to Free-Ink main as of 2026-12-16 (`3a3934a9`): EEGO A4 VCOM calibration history, waits that survive a missing BUSY signal, list labels readable beside a long value.
+- `SETTINGS_LIST_UNCONDITIONAL_COUNT` 128 → 131, silencing the "Settings list emitted 133 entries" boot warning.
 
 ### Since 2.0.2-rc2, already committed
 
