@@ -585,7 +585,7 @@ bool JsonSettingsIO::loadSettings(CrossPointSettings& s, const JsonDocument& doc
     s.controlCenterTiles = S::CC_TILES_DEFAULT & ~static_cast<uint32_t>(doc["controlCenterHiddenTiles"] | (uint8_t)0);
   }
   // The Control Center session; a saved value out of range drops its field
-  // from the session rather than restoring it at the next cold boot.
+  // from the session rather than restoring it at the next wake or boot.
   s.controlCenterSession = (doc["ccSession"] | (uint16_t)0) & static_cast<uint16_t>((1u << S::CC_FIELD_COUNT) - 1);
   {
     static constexpr uint8_t kSavedMax[S::CC_FIELD_SAVED_COUNT] = {S::DARK_MODE_COUNT,  S::ORIENTATION_COUNT,      2, 2,

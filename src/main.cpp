@@ -840,10 +840,12 @@ void setup() {
   // turn set the language.
   I18N.loadSettings();
   SETTINGS.loadFromFile();
-  // Control Center changes last until a cold boot: a wake from sleep or our
-  // own silent restart keeps them, anything else puts the Settings values back.
-  if (esp_reset_reason() != ESP_RST_DEEPSLEEP && !isSilentReboot && SETTINGS.revertControlCenterSession()) {
-    LOG_INF("MAIN", "Cold boot: Control Center changes reverted");
+  // Control Center changes last until the device sleeps: a wake from sleep (or
+  // any other boot) puts the Settings values back. Only our own silent restart
+  // (a WiFi activity's exit) keeps them, as it is not a sleep.
+  if (!isSilentReboot && SETTINGS.revertControlCenterSession()) {
+    LOG_INF("MAIN", "Control Center changes reverted (%s)",
+            esp_reset_reason() == ESP_RST_DEEPSLEEP ? "wake from sleep" : "boot");
     SETTINGS.saveToFile();
   }
   // Before the first paint, so a dark-mode boot isn't framed in white.

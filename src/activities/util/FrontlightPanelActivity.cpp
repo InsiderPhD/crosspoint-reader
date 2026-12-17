@@ -373,7 +373,7 @@ void FrontlightPanelActivity::toggleDarkMode() {
   {
     // render() reads and clears invertBeneath on the render task.
     RenderLock lock(*this);
-    // Lasts until a cold boot (CrossPointSettings::revertControlCenterSession).
+    // Lasts until the next sleep (CrossPointSettings::revertControlCenterSession).
     SETTINGS.noteControlCenterChange(S::CC_FIELD_DARK_MODE);
     // Arms the full refresh a polarity flip needs; the panel's own next paint
     // takes it, so the screen beneath flips cleanly in the same refresh.

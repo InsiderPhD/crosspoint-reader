@@ -1203,11 +1203,12 @@ class CrossPointSettings {
   uint32_t controlCenterTiles = CC_TILES_DEFAULT;
   bool controlCenterTileShown(const uint8_t tile) const { return controlCenterTiles & (1u << tile); }
 
-  // Control Center changes last until the next cold boot (power on, restart,
-  // crash), not a wake from sleep: then revertControlCenterSession() puts each
-  // setting back to its Settings value. Settings and the web UI make permanent
-  // changes (settingSetByUser). Persisted so the session survives deep sleep,
-  // which reloads settings.json like a boot.
+  // Control Center changes last until the device next sleeps (or powers off,
+  // restarts, crashes): on the wake, revertControlCenterSession() puts each
+  // setting back to its Settings value. Only a silent restart keeps them.
+  // Settings and the web UI make permanent changes (settingSetByUser).
+  // Persisted so the wake (which reloads settings.json like a boot) and a
+  // silent restart know what to put back.
   //
   // Fields with a value to go back to, in controlCenterSaved order. The bit
   // numbers are persisted (ccSession): append only.
@@ -1239,7 +1240,7 @@ class CrossPointSettings {
   void settingSetByUser(const uint8_t CrossPointSettings::* field);
   // The same, for a field known by its address (the Reader Controls maps).
   void settingSetByUser(const uint8_t* fieldAddress);
-  // Cold boot: back to the Settings values. True when anything changed.
+  // Wake or boot: back to the Settings values. True when anything changed.
   bool revertControlCenterSession();
   // The field behind a CC_FIELD_* with a saved value, nullptr for the others.
   static uint8_t CrossPointSettings::* controlCenterField(uint8_t ccField);
