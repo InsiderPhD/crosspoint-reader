@@ -88,8 +88,10 @@ class ReaderButtonsActivity final : public ReaderMapActivity {
     int rowHeight(int button) const { return wrapped[button] ? 2 * lineH + 2 * kRowPadY : rowH; }
   };
   void layout(Layout& l) const;
-  // One layout; splitSides halves the side columns' width so both fit.
-  void layoutPass(Layout& l, bool splitSides) const;
+  // One layout; splitSides halves the side columns' width so both fit, and
+  // moveRows sends a lone top or bottom group to the left column even when
+  // that column is in use (it would otherwise sit under a side column).
+  void layoutPass(Layout& l, bool splitSides, bool moveRows) const;
   // The chip next to the focused one in a direction (0 up, 1 down, 2 left,
   // 3 right) on the last render's grid, or -1 for none.
   int neighbour(int direction) const;

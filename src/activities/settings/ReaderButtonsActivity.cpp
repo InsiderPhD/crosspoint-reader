@@ -128,7 +128,7 @@ void ReaderButtonsActivity::buildButtons() {
   // Home key (X4 Pro pad): tap and double tap; its hold always opens the book
   // menu (CrossPointSettings::effectiveReaderLongPressHome).
   if (gpio.hasHomeKey()) {
-    add({StrId::STR_HOME_BUTTON, Edge::Bottom, 500, &s.readerShortPressHome, nullptr, &s.readerDoubleTapHome,
+    add({StrId::STR_HOME, Edge::Bottom, 500, &s.readerShortPressHome, nullptr, &s.readerDoubleTapHome,
          StrId::STR_READER_ACTION_OPEN_MENU});
   }
   // Slide switch (Picco): sets an on/off action by its position, so only the
@@ -281,24 +281,40 @@ void ReaderButtonsActivity::layout(Layout& l) const {
   // overlap are the two columns split (half width each, so more rows wrap and
   // the groups grow taller). The Picco's switch, low on the left, clears its
   // right column, which keeps the width.
-  layoutPass(l, false);
-  for (int a = 0; a < buttonCount; a++) {
-    if (l.column[a] != Edge::Left) continue;
-    for (int b = 0; b < buttonCount; b++) {
-      if (l.column[b] != Edge::Right) continue;
-      const Rect& p = l.groups[a];
-      const Rect& q = l.groups[b];
-      const bool overlap = p.x < q.x + q.width && q.x < p.x + p.width && p.y < q.y + q.height + kGroupGap &&
-                           q.y < p.y + p.height + kGroupGap;
-      if (overlap) {
-        layoutPass(l, true);
-        return;
+  //
+  // A top or bottom group that a side column still runs into (the X4 Pro's
+  // home bar, under Power and the right key) is then moved to the left column
+  // and the whole thing laid out again.
+  const auto overlap = [](const Rect& p, const Rect& q) {
+    return p.x < q.x + q.width && q.x < p.x + p.width && p.y < q.y + q.height + kGroupGap &&
+           q.y < p.y + p.height + kGroupGap;
+  };
+  const auto sidesOverlap = [this, &l, &overlap]() {
+    for (int a = 0; a < buttonCount; a++) {
+      if (l.column[a] != Edge::Left) continue;
+      for (int b = 0; b < buttonCount; b++) {
+        if (l.column[b] == Edge::Right && overlap(l.groups[a], l.groups[b])) return true;
       }
     }
+    return false;
+  };
+  const auto rowCollides = [this, &l, &overlap]() {
+    for (int a = 0; a < buttonCount; a++) {
+      if (l.column[a] != Edge::Top && l.column[a] != Edge::Bottom) continue;
+      for (int b = 0; b < buttonCount; b++) {
+        if (b != a && l.column[b] != l.column[a] && overlap(l.groups[a], l.groups[b])) return true;
+      }
+    }
+    return false;
+  };
+  for (const bool moveRows : {false, true}) {
+    layoutPass(l, false, moveRows);
+    if (sidesOverlap()) layoutPass(l, true, moveRows);
+    if (moveRows || !rowCollides()) return;
   }
 }
 
-void ReaderButtonsActivity::layoutPass(Layout& l, const bool splitSides) const {
+void ReaderButtonsActivity::layoutPass(Layout& l, const bool splitSides, const bool moveRows) const {
   const Rect outline = outlineRect();
   const int lineH = renderer.getLineHeight(kFont);
   l.rowH = lineH + 2 * kRowPadY;
@@ -351,9 +367,12 @@ void ReaderButtonsActivity::layoutPass(Layout& l, const bool splitSides) const {
   // theirs, so it goes to the empty left column, routed round the inside of
   // the outline like the above. Both can go: the top one beside the first
   // right group (outer lane), the bottom one beside the last (inner lane).
+  // With moveRows (see layout) it goes even when the left column is in use:
+  // the X4 Pro's home bar, which otherwise sits under its right column.
   const bool leftWasEmpty = edgeCount[static_cast<int>(Edge::Left)] == 0;
   for (const Edge row : {Edge::Top, Edge::Bottom}) {
-    if (edgeCount[static_cast<int>(row)] != 1 || !leftWasEmpty || edgeCount[static_cast<int>(Edge::Right)] == 0) {
+    if (edgeCount[static_cast<int>(row)] != 1 || !(leftWasEmpty || moveRows) ||
+        edgeCount[static_cast<int>(Edge::Right)] == 0) {
       continue;
     }
     for (int i = 0; i < buttonCount; i++) {
