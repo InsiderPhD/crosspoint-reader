@@ -59,4 +59,16 @@ void startSilentBootAttempt();
 // 8s default leaves headroom so preempt() never gives up with WiFi still up.
 void preempt(uint32_t maxWaitMs = 8000);
 
+// True while the silent boot task (above) still holds or may yet take the
+// radio. A foreground WiFi user that can wait (the reader's Sync on Open pull)
+// polls this instead of preempting, so it neither fights the task for the
+// radio nor cuts its clock sync short.
+bool isBootAttemptActive();
+
+// True once this boot's silent attempt was started (it may have finished).
+// False when it never ran: Sync Clock on Boot off, no saved network, or the
+// clock already synced. Lets Sync on Open tell "the boot attempt found no
+// network" (skip) apart from "nothing tried" (try, failing fast).
+bool bootAttemptStarted();
+
 }  // namespace WifiTimeSync

@@ -65,6 +65,10 @@ class KOReaderCredentialStore {
   // Push the open EPUB's progress when the device goes to sleep from the reader
   // (koreader.json "syncOnSleep", same key as CrossInk / CrossPoint #4531).
   bool syncOnSleep = false;
+  // Opening (or waking into) a book on this account: show the saved page at once, then
+  // fetch the server's position and offer to jump to it when another device
+  // saved a newer one (koreader.json "syncOnOpen"). See EpubReaderActivity::runOpenPull.
+  bool syncOnOpen = false;
   // New setups get Smart; a file saved before the setting existed keeps Ask.
   KOReaderSyncBehavior syncBehavior = KOReaderSyncBehavior::SMART;
   std::array<HttpHeader, KOREADER_MAX_CUSTOM_HEADERS> customHeaders;
@@ -137,6 +141,8 @@ class KOReaderCredentialStore {
   bool getSyncStats() const { return syncStats; }
   void setSyncOnSleep(bool enabled) { syncOnSleep = enabled; }
   bool getSyncOnSleep() const { return syncOnSleep; }
+  void setSyncOnOpen(bool enabled) { syncOnOpen = enabled; }
+  bool getSyncOnOpen() const { return syncOnOpen; }
 
   // Manual sync conflict resolution
   void setSyncBehavior(KOReaderSyncBehavior behavior);

@@ -239,6 +239,41 @@ bool BookFusionBookIdStore::saveCoverUrl(const char* epubPath, const char* cover
   return ok;
 }
 
+bool BookFusionBookIdStore::loadOpenDeclinedAt(const char* epubPath, char* out, const size_t maxLen) {
+  char sidecarPath[64];
+  buildSidecarPath(epubPath, sidecarPath, sizeof(sidecarPath));
+  if (!Storage.exists(sidecarPath)) return false;
+  String json = Storage.readFile(sidecarPath);
+  if (json.isEmpty()) return false;
+  JsonDocument doc;
+  if (JsonText::parse(doc, json) != DeserializationError::Ok) {
+    LOG_ERR("BFS", "Sidecar JSON parse error: %s", sidecarPath);
+    return false;
+  }
+  const char* declinedAt = doc["open_declined_at"] | "";
+  if (declinedAt[0] == '\0') return false;
+  strlcpy(out, declinedAt, maxLen);
+  return true;
+}
+
+bool BookFusionBookIdStore::saveOpenDeclinedAt(const char* epubPath, const char* updatedAt) {
+  if (updatedAt == nullptr || updatedAt[0] == '\0') return false;
+  char sidecarPath[64];
+  buildSidecarPath(epubPath, sidecarPath, sizeof(sidecarPath));
+  Storage.mkdir("/.crosspoint");
+  JsonDocument doc;
+  if (Storage.exists(sidecarPath)) {
+    String existing = Storage.readFile(sidecarPath);
+    if (!existing.isEmpty()) JsonText::parse(doc, existing);
+  }
+  doc["open_declined_at"] = updatedAt;
+  String json;
+  JsonText::write(doc, json);
+  const bool ok = Storage.writeFile(sidecarPath, json);
+  if (!ok) LOG_ERR("BFS", "Failed to save open_declined_at sidecar: %s", sidecarPath);
+  return ok;
+}
+
 bool BookFusionBookIdStore::saveLastSyncAt(const char* epubPath, const char* updatedAt, const bool pushedByThisDevice) {
   if (updatedAt == nullptr || updatedAt[0] == '\0') {
     return false;

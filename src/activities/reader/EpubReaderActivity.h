@@ -151,6 +151,9 @@ class EpubReaderActivity final : public Activity {
   void maybeAskHardcoverRating();
   // Set by onEnter for a "Sync Book" open; loop() runs the Sync action once.
   bool syncOnFirstPage = false;
+  // Set by onEnter when Sync on Open applies to this open; loop() runs the pull
+  // once the first page is up and the boot clock sync has let go of the radio.
+  bool openPullPending = false;
   // Set by onEnter; loop() starts the reading-stats session once the first page is up.
   bool statsSessionPending = false;
   // Remembers this book as the one to wake into, once a page has rendered.
@@ -351,6 +354,39 @@ class EpubReaderActivity final : public Activity {
   // unresponsive for a few seconds either way.
   // Returns false when the reader was torn down (epub reload failed -> Home).
   bool runAutosyncNow();
+  // Tight-heap boards (no-ops elsewhere): drop the chapter layout and the book
+  // metadata before a TLS session, and load the book back after it. The section
+  // reloads from its cache file on the next render. reload returns false when
+  // the book could not be loaded (the caller must leave the reader).
+  void releaseBookForTls();
+  bool reloadBookAfterTls(const std::string& epubPath);
+  // Sync on Open: one silent pull (KOReader / CrossPoint Sync or BookFusion)
+  // after the book opens (a wake into it included), then a "Jump to page X?"
+  // prompt when another device saved a newer position.
+  // A newer remote position, as the prompt shows it and its answer records it.
+  struct OpenPullRemote {
+    ProgressAutoSync::Provider provider = ProgressAutoSync::Provider::None;
+    int spine = 0;
+    int page = 0;          // in-chapter page; an estimate for BookFusion
+    float intra = 0.0f;    // BookFusion: fraction into the chapter, what the jump uses
+    int percent = 0;       // 0-100, for the prompt
+    char device[32] = {};  // KOReader device name; empty for BookFusion
+    float koPercentage = 0.0f;
+    int64_t koTimestamp = 0;
+    BookFusionPosition bf;  // the record, kept for the BookFusion baseline
+  };
+  enum class OpenPull : uint8_t {
+    Skipped,  // nothing released, nothing fetched
+    Nothing,  // fetched; nothing newer (or the fetch failed)
+    Ask,      // fetched a newer position: ask
+    Left,     // the book could not be reloaded; the reader is going Home
+  };
+  void runOpenPull();
+  // Flush, BLE down, book released; false when the heap still cannot take TLS.
+  bool beginOpenPullTls(std::optional<BleMemoryPause>& blePause);
+  OpenPull openPullKOReader(const std::string& epubPath, OpenPullRemote& out);
+  OpenPull openPullBookFusion(const std::string& epubPath, uint32_t bookId, OpenPullRemote& out);
+  void askJumpToRemote(const OpenPullRemote& remote);
   // Jump to a percentage of the book (0-100), mapping it to spine and page.
   void jumpToPercent(int percent);
   // Open the Go to Page popup, and jump to entry `index` of the page list.

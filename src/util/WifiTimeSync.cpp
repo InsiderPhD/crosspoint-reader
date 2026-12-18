@@ -18,6 +18,8 @@ namespace {
 //   sStopRequested  — written by preempt(), read by the task at its yield points
 volatile bool sBootActive = false;
 volatile bool sStopRequested = false;
+// Set (main task only) when this boot's silent task is created; never cleared.
+bool sBootAttemptStarted = false;
 
 // Wall-clock cap on the once-a-day Hardcover push that piggybacks on this
 // task's connection. Generous enough for a handful of books at ~1-2s each;
@@ -242,8 +244,14 @@ void WifiTimeSync::startSilentBootAttempt() {
   if (xTaskCreate(&silentBootTask, "WTSBoot", kBootTaskStackBytes, nullptr, 1, nullptr) != pdPASS) {
     sBootActive = false;
     LOG_ERR("WTS", "Failed to create silent boot NTP task");
+  } else {
+    sBootAttemptStarted = true;
   }
 }
+
+bool WifiTimeSync::isBootAttemptActive() { return sBootActive; }
+
+bool WifiTimeSync::bootAttemptStarted() { return sBootAttemptStarted; }
 
 void WifiTimeSync::preempt(const uint32_t maxWaitMs) {
   if (!sBootActive) return;  // Task already finished (or never started) — nothing to do.

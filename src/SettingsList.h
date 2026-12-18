@@ -520,6 +520,8 @@ inline void appendSystemSettings(SettingSink& v) {
                                   "bookfusionSyncHighlights", StrId::STR_BF_SYNC));
   v.push_back(SettingInfo::Toggle(StrId::STR_BF_SYNC_READING_TIME, &CrossPointSettings::bookfusionSyncReadingTime,
                                   "bookfusionSyncReadingTime", StrId::STR_BF_SYNC));
+  v.push_back(SettingInfo::Toggle(StrId::STR_SYNC_ON_OPEN, &CrossPointSettings::bookfusionSyncOnOpen,
+                                  "bookfusionSyncOnOpen", StrId::STR_BF_SYNC));
   v.push_back(SettingInfo::Enum(StrId::STR_FOLDER_VIEW, &CrossPointSettings::folderView,
                                 {StrId::STR_FOLDERS, StrId::STR_TAGS, StrId::STR_AUTHORS, StrId::STR_SERIES},
                                 "folderView", StrId::STR_CAT_DISPLAY));
@@ -832,12 +834,13 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // the serial log. Recount when adding or removing an entry.
 // includes tiltPageTurn, tiltNextPageOnly, tiltSensitivity, pluginsEnabled, opdsDownloadFolder,
 // textGray16, bookfusionFolder, bookfusionFileName, bookfusionSyncHighlights, bookfusionSyncReadingTime,
+// bookfusionSyncOnOpen,
 // the three Images rows and the three Text Anti-Aliasing rows (combined DynamicEnum + the two
 // hidden field rows each), textDarkness,
 // wifiTransmitPower, bootClockSync, bootSplashOnWake, gray16SleepCover, dateFormat, edgeLightGestures
 // the four edgeSwipe* rows and disableEdgeGestures, crossInkStatsSync, readingGuideLines,
 // vocabSaveMode, pluginHubPromptHidden
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 131;
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 132;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT

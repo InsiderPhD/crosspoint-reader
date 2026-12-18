@@ -1112,6 +1112,9 @@ void setup() {
     // If we rebooted from a panic, go to crash report screen to show the panic info
     activityManager.goToCrashReport();
   } else if (isSilentReboot && snapshotTarget == SILENT_REBOOT_TARGET_READER && !APP_STATE.openEpubPath.empty()) {
+    // Back from a sync's (or other WiFi use's) silent restart: the position was
+    // just settled, so Sync on Open would only fetch it again.
+    APP_STATE.skipOpenPull = true;
     activityManager.goToReader(APP_STATE.openEpubPath);
   } else if (isSilentReboot && snapshotTarget == SILENT_REBOOT_TARGET_SETTINGS) {
     // Back out of the WiFi rows and the user is where they left off, not on Home.

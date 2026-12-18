@@ -857,6 +857,10 @@ class CrossPointSettings {
   // reading-time delta is tracked. Off keeps either on the device only.
   uint8_t bookfusionSyncHighlights = 1;
   uint8_t bookfusionSyncReadingTime = 1;
+  // Sync on Open for BookFusion-linked books (the KOReader / CrossPoint Sync
+  // switch lives in koreader.json): show the saved page, then offer the
+  // server's position when it is newer. See EpubReaderActivity::runOpenPull.
+  uint8_t bookfusionSyncOnOpen = 0;
   // BLE bonded remote identity, so the firmware can auto-reconnect after reboot
   char bleBondedDeviceAddr[18] = "";
   char bleBondedDeviceName[32] = "";

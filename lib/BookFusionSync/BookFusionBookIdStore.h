@@ -64,6 +64,12 @@ class BookFusionBookIdStore {
   static bool loadLastSyncAt(const char* epubPath, char* out, size_t maxLen, bool* pushedByThisDevice = nullptr);
   static bool saveLastSyncAt(const char* epubPath, const char* updatedAt, bool pushedByThisDevice = false);
 
+  // Sync on Open: the server updated_at of a position the user was offered and
+  // declined ("open_declined_at"), so the same record is not offered again.
+  // Kept apart from last_sync_at, which a push's reply can overwrite.
+  static bool loadOpenDeclinedAt(const char* epubPath, char* out, size_t maxLen);
+  static bool saveOpenDeclinedAt(const char* epubPath, const char* updatedAt);
+
   // Load/save the BookFusion position associated with last_sync_at.
   static bool loadLastSyncedPosition(const char* epubPath, BookFusionStoredPosition& out);
   static bool saveLastSyncedPosition(const char* epubPath, const BookFusionStoredPosition& position);

@@ -24,7 +24,7 @@ class BookFusionSettingsActivity final : public Activity {
   void render(RenderLock&&) override;
   bool handlesDirectTouch() const override { return true; }
 
-  static constexpr int MENU_ITEMS = 7;
+  static constexpr int MENU_ITEMS = 8;
 
  private:
   ButtonNavigator buttonNavigator;

@@ -236,7 +236,23 @@ bool connectSilently() {
   } else {
     WiFi.begin(cred->ssid.c_str(), cred->password.c_str());
   }
-  for (int i = 0; i < kConnectMaxIters && WiFi.status() != WL_CONNECTED; ++i) {
+  // Stop early once the driver has ruled the network out (no such SSID, or the
+  // AP rejected us), after one more retry cycle of grace: the same verdict and
+  // grace as WifiTimeSync's silent boot join, which explains the choice. A
+  // present-but-slow AP never reports these, so it keeps the full budget.
+  constexpr uint32_t kVerdictGraceMs = 2000;
+  uint32_t firstVerdictMs = 0;
+  for (int i = 0; i < kConnectMaxIters; ++i) {
+    const wl_status_t status = WiFi.status();
+    if (status == WL_CONNECTED) break;
+    if (status == WL_NO_SSID_AVAIL || status == WL_CONNECT_FAILED) {
+      if (firstVerdictMs == 0) {
+        firstVerdictMs = millis();
+      } else if (millis() - firstVerdictMs > kVerdictGraceMs) {
+        LOG_INF("PAS", "'%s' not reachable (status=%d)", lastSsid.c_str(), static_cast<int>(status));
+        break;
+      }
+    }
     vTaskDelay(kConnectPollMs / portTICK_PERIOD_MS);
   }
   return WiFi.status() == WL_CONNECTED;
@@ -311,7 +327,7 @@ bool heapAllowsPush() {
   const size_t freeHeap = esp_get_free_heap_size();
   const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
   if (freeHeap < kMinFreeHeapAfterRelease) {
-    LOG_DBG("PAS", "Skipping push: only %u free after release, %u largest (need %u)", static_cast<unsigned>(freeHeap),
+    LOG_INF("PAS", "Skipping push: only %u free after release, %u largest (need %u)", static_cast<unsigned>(freeHeap),
             static_cast<unsigned>(largest), static_cast<unsigned>(kMinFreeHeapAfterRelease));
     return false;
   }
@@ -354,6 +370,41 @@ bool pushBlocking(const Payload& payload) {
     sBaselineSpine = payload.spineIndex;
   }
   return pushed;
+}
+
+KOReaderSyncClient::Error pullKOReaderBlocking(const std::string& documentHash, KOReaderProgress& out) {
+  if (documentHash.empty()) {
+    return KOReaderSyncClient::NO_CREDENTIALS;
+  }
+  if (!connectSilently()) {
+    LOG_INF("PAS", "Open pull: could not join the network");
+    teardownWifi();
+    HardcoverSync::resume();
+    return KOReaderSyncClient::NETWORK_ERROR;
+  }
+  const auto result = KOReaderSyncClient::getProgress(documentHash, out);
+  teardownWifi();
+  HardcoverSync::resume();
+  LOG_INF("PAS", "Open pull: %s", KOReaderSyncClient::errorString(result));
+  return result;
+}
+
+BookFusionSyncClient::Error pullBookFusionBlocking(const uint32_t bookId, BookFusionPosition& out) {
+  if (bookId == 0) {
+    return BookFusionSyncClient::NOT_FOUND;
+  }
+  if (!connectSilently()) {
+    LOG_INF("PAS", "Open pull: could not join the network");
+    teardownWifi();
+    HardcoverSync::resume();
+    return BookFusionSyncClient::NETWORK_ERROR;
+  }
+  const auto result = BookFusionSyncClient::getProgress(bookId, out);
+  BookFusionSyncClient::closeConnection();
+  teardownWifi();
+  HardcoverSync::resume();
+  LOG_INF("PAS", "Open pull (BookFusion): %s", BookFusionSyncClient::errorString(result));
+  return result;
 }
 
 namespace {

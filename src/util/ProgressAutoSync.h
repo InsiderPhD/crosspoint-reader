@@ -88,6 +88,16 @@ Trigger providerFor(const std::string& epubPath);
 // header comment; without that the TLS handshake will not fit.
 bool pushBlocking(const Payload& payload);
 
+// Sync on Open: the one pull on this path. Connect to the last-known network,
+// GET the server's KOReader position for documentHash into `out`, tear WiFi
+// down. Blocking, never draws, never moves the reader: the caller decides what
+// to do with the result (it asks first). Same precondition as pushBlocking —
+// the caller has released the section and Epub on a tight-heap board.
+// NETWORK_ERROR when the network could not be joined.
+KOReaderSyncClient::Error pullKOReaderBlocking(const std::string& documentHash, KOReaderProgress& out);
+// The same for a BookFusion-linked book: GET its reading position.
+BookFusionSyncClient::Error pullBookFusionBlocking(uint32_t bookId, BookFusionPosition& out);
+
 // Free heap after the caller's release step, below which the push is skipped
 // rather than risking an OOM. Diagnostics for the same are logged either way.
 bool heapAllowsPush();

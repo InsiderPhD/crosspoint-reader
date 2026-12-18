@@ -21,14 +21,15 @@ enum Row : int {
   ROW_FILE_NAME,
   ROW_SYNC_HIGHLIGHTS,
   ROW_SYNC_READING_TIME,
+  ROW_SYNC_ON_WAKE,
   ROW_REFRESH_DATA
 };
 static_assert(ROW_REFRESH_DATA + 1 == BookFusionSettingsActivity::MENU_ITEMS, "menuNames must cover every row");
 
 constexpr StrId menuNames[BookFusionSettingsActivity::MENU_ITEMS] = {
-    StrId::STR_BF_LINK_ACCOUNT,    StrId::STR_BF_UNLINK,          StrId::STR_BF_FOLDER,
-    StrId::STR_BF_FILE_NAME,       StrId::STR_BF_SYNC_HIGHLIGHTS, StrId::STR_BF_SYNC_READING_TIME,
-    StrId::STR_REFRESH_BF_METADATA};
+    StrId::STR_BF_LINK_ACCOUNT, StrId::STR_BF_UNLINK,          StrId::STR_BF_FOLDER,
+    StrId::STR_BF_FILE_NAME,    StrId::STR_BF_SYNC_HIGHLIGHTS, StrId::STR_BF_SYNC_READING_TIME,
+    StrId::STR_SYNC_ON_OPEN,    StrId::STR_REFRESH_BF_METADATA};
 
 // Value labels, in enum order (CrossPointSettings::BOOKFUSION_FOLDER / BOOKFUSION_FILE_NAME).
 constexpr StrId folderNames[CrossPointSettings::BOOKFUSION_FOLDER_COUNT] = {
@@ -127,6 +128,10 @@ void BookFusionSettingsActivity::handleSelection() {
       SETTINGS.bookfusionSyncReadingTime = SETTINGS.bookfusionSyncReadingTime ? 0 : 1;
       requestUpdate();
       return;
+    case ROW_SYNC_ON_WAKE:
+      SETTINGS.bookfusionSyncOnOpen = SETTINGS.bookfusionSyncOnOpen ? 0 : 1;
+      requestUpdate();
+      return;
     case ROW_REFRESH_DATA:
       // Re-downloads covers, shelves and positions for every BookFusion book
       // on the card. It confirms before touching the network.
@@ -171,6 +176,8 @@ void BookFusionSettingsActivity::render(RenderLock&&) {
             return std::string(SETTINGS.bookfusionSyncHighlights ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
           case ROW_SYNC_READING_TIME:
             return std::string(SETTINGS.bookfusionSyncReadingTime ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
+          case ROW_SYNC_ON_WAKE:
+            return std::string(SETTINGS.bookfusionSyncOnOpen ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
           case ROW_REFRESH_DATA:
             return "";
         }

@@ -27,6 +27,7 @@ enum Row : int {
   ROW_SYNC_CLIPPINGS,
   ROW_SYNC_STATS,
   ROW_SYNC_ON_SLEEP,
+  ROW_SYNC_ON_WAKE,
   ROW_SYNC_BEHAVIOR,
   ROW_SIGN_UP,
   ROW_AUTHENTICATE,
@@ -37,8 +38,9 @@ constexpr StrId menuNames[MENU_ITEMS] = {StrId::STR_USERNAME,          StrId::ST
                                          StrId::STR_CUSTOM_HEADER_1,   StrId::STR_CUSTOM_HEADER_2,
                                          StrId::STR_DOCUMENT_MATCHING, StrId::STR_KOSYNC_SEND_METADATA,
                                          StrId::STR_SYNC_CLIPPINGS,    StrId::STR_SYNC_READING_STATS,
-                                         StrId::STR_SYNC_ON_SLEEP,     StrId::STR_SYNC_BEHAVIOR,
-                                         StrId::STR_REGISTER,          StrId::STR_AUTHENTICATE};
+                                         StrId::STR_SYNC_ON_SLEEP,     StrId::STR_SYNC_ON_OPEN,
+                                         StrId::STR_SYNC_BEHAVIOR,     StrId::STR_REGISTER,
+                                         StrId::STR_AUTHENTICATE};
 
 const char* serverTypeLabel(const KOReaderServerType type) {
   switch (type) {
@@ -198,6 +200,10 @@ void KOReaderSettingsActivity::handleSelection() {
     KOREADER_STORE.setSyncOnSleep(!KOREADER_STORE.getSyncOnSleep());
     KOREADER_STORE.saveToFile();
     requestUpdate();
+  } else if (selectedIndex == ROW_SYNC_ON_WAKE) {
+    KOREADER_STORE.setSyncOnOpen(!KOREADER_STORE.getSyncOnOpen());
+    KOREADER_STORE.saveToFile();
+    requestUpdate();
   } else if (selectedIndex == ROW_DOCUMENT_MATCHING) {
     // Document Matching - toggle between Filename and Binary
     const auto current = KOREADER_STORE.getMatchMethod();
@@ -278,6 +284,8 @@ void KOReaderSettingsActivity::render(RenderLock&&) {
             return std::string(KOREADER_STORE.getSyncStats() ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
           case ROW_SYNC_ON_SLEEP:
             return std::string(KOREADER_STORE.getSyncOnSleep() ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
+          case ROW_SYNC_ON_WAKE:
+            return std::string(KOREADER_STORE.getSyncOnOpen() ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
           case ROW_SIGN_UP:
           case ROW_AUTHENTICATE:
             return KOREADER_STORE.hasCredentials() ? "" : std::string("[") + tr(STR_SET_CREDENTIALS_FIRST) + "]";

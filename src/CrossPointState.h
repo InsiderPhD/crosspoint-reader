@@ -94,6 +94,12 @@ class CrossPointState {
   // EpubReaderActivity::onEnter whatever book it opens.
   std::string pendingSyncPath;
 
+  // One-shot "don't run Sync on Open for this reader open". Set by main.cpp's
+  // silent-reboot reader route: that reopen follows a sync (or other WiFi use)
+  // that has just settled the position. Memory only; consumed by
+  // EpubReaderActivity::onEnter whatever book it opens.
+  bool skipOpenPull = false;
+
   // Returns true if idx was shown within the last checkCount picks.
   // Walks backwards from the most recently written slot.
   bool isRecentSleep(uint16_t idx, uint8_t checkCount) const;

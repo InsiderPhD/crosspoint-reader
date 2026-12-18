@@ -68,6 +68,7 @@
 #include "KOReaderSyncStateStore.h"
 #include "MappedInputManager.h"
 #include "NearbyBookPositionSyncActivity.h"
+#include "ProgressComparison.h"
 #include "ProgressMapper.h"
 #include "QrDisplayActivity.h"
 #include "ReaderUtils.h"
@@ -800,6 +801,7 @@ void EpubReaderActivity::onEnter() {
   // position. Seeding cachedSpineIndex/cachedChapterTotalPageCount reuses the progress-restore
   // rescale, so a clipping saved under a different layout still lands proportionally close.
   auto& pendingOpen = APP_STATE.pendingOpen;
+  const bool openedAtClipping = !pendingOpen.path.empty() && pendingOpen.path == epub->getPath();
   if (!pendingOpen.path.empty()) {
     if (pendingOpen.path == epub->getPath() && pendingOpen.spineIndex < epub->getSpineItemsCount()) {
       currentSpineIndex = pendingOpen.spineIndex;
@@ -816,6 +818,14 @@ void EpubReaderActivity::onEnter() {
   // request can never fire on a later open.
   syncOnFirstPage = !APP_STATE.pendingSyncPath.empty() && APP_STATE.pendingSyncPath == epub->getPath();
   APP_STATE.pendingSyncPath.clear();
+
+  // Sync on Open, for any open of the book (a wake into it included): the saved
+  // page renders first, loop() pulls the server's position after (runOpenPull).
+  // Not for a Sync Book open (it runs the full sync), an open at a clipping
+  // (that place was asked for), or the reopen after a sync's silent restart.
+  openPullPending = (KOREADER_STORE.getSyncOnOpen() || SETTINGS.bookfusionSyncOnOpen) && !syncOnFirstPage &&
+                    !openedAtClipping && !APP_STATE.skipOpenPull;
+  APP_STATE.skipOpenPull = false;
 
   // APP_STATE.openEpubPath and the recents entry are NOT written here: see
   // rememberBookOnceRendered(), which waits for the first rendered page.
@@ -1036,6 +1046,16 @@ void EpubReaderActivity::loop() {
   if (syncOnFirstPage && section && !RenderLock::peek()) {
     syncOnFirstPage = false;
     onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction::SYNC);
+    return;
+  }
+
+  // Sync on Open: the saved page is on screen and no render is in flight. Wait
+  // for the boot clock sync to let go of the radio rather than preempting it:
+  // its result is what says this boot can reach the network at all. Page turns
+  // keep working while it runs.
+  if (openPullPending && section && !RenderLock::peek() && !WifiTimeSync::isBootAttemptActive()) {
+    openPullPending = false;
+    runOpenPull();
     return;
   }
 
@@ -4338,20 +4358,333 @@ bool EpubReaderActivity::runAutosyncNow() {
   std::optional<BleMemoryPause> blePause;
   blePause.emplace();
 
-#if CROSSPOINT_TIGHT_HEAP
   const std::string epubPath = payload->epubPath;
+  releaseBookForTls();
 
+  if (ProgressAutoSync::heapAllowsPush()) {
+    ProgressAutoSync::pushBlocking(*payload);
+    // Bringing the BT controller up right after esp_wifi_stop() hard-freezes
+    // this chip if it happens too soon. Stamp the WiFi-off time so the BLE
+    // auto-restore honours BLE_WIFI_SETTLE_MS before re-enabling.
+    BluetoothHIDManager::getInstance().noteWifiActivity();
+  } else {
+    ProgressAutoSync::disarm();
+  }
+  payload.reset();
+
+  return reloadBookAfterTls(epubPath);
+}
+
+void EpubReaderActivity::runOpenPull() {
+  if (!epub) return;
+  const std::string epubPath = epub->getPath();
+  // The boot clock sync is this boot's evidence about the network. When it ran
+  // and still has no clock, the saved network was out of reach (away from home):
+  // skip, rather than hold the reader for another join. When it never ran
+  // (Sync Clock on Boot off — the RTC boards keep time without it) nothing says
+  // either way, so try: the join gives up ~2 s after the driver rules the
+  // network out (ProgressAutoSync's connectSilently).
+  if (!TimeUtils::wasTimeSyncedThisBoot() && WifiTimeSync::bootAttemptStarted()) {
+    LOG_INF("OPEN", "Sync on Open skipped: the boot clock sync found no network");
+    return;
+  }
+  // Same provider precedence as every other sync path: a BookFusion-linked book
+  // with a token goes to BookFusion, anything else to KOReader / CrossPoint Sync.
+  // Each has its own Sync on Open switch, in its own settings screen.
+  const auto trigger = ProgressAutoSync::providerFor(epubPath);
+  LOG_INF("OPEN", "Sync on Open: provider %d (KOReader switch %d, BookFusion switch %d)",
+          static_cast<int>(trigger.provider), KOREADER_STORE.getSyncOnOpen() ? 1 : 0, SETTINGS.bookfusionSyncOnOpen);
+  OpenPullRemote remote;
+  remote.provider = trigger.provider;
+  OpenPull outcome = OpenPull::Skipped;
+  if (trigger.provider == ProgressAutoSync::Provider::BookFusion && SETTINGS.bookfusionSyncOnOpen) {
+    outcome = openPullBookFusion(epubPath, trigger.bookId, remote);
+  } else if (trigger.provider == ProgressAutoSync::Provider::KOReader && KOREADER_STORE.getSyncOnOpen()) {
+    outcome = openPullKOReader(epubPath, remote);
+  }
+
+  switch (outcome) {
+    case OpenPull::Skipped:
+    case OpenPull::Left:
+      return;
+    case OpenPull::Ask:
+      askJumpToRemote(remote);  // redraws the page when it closes
+      return;
+    case OpenPull::Nothing:
+#if CROSSPOINT_TIGHT_HEAP
+      // The section went with the release: draw the same page back from its
+      // cache (a quiet redraw of what is already on the panel).
+      requestUpdate();
+#endif
+      return;
+  }
+}
+
+bool EpubReaderActivity::beginOpenPullTls(std::optional<BleMemoryPause>& blePause) {
+  {
+    // A wedge in the WiFi bring-up (loop WDT reboot) would skip onExit().
+    RenderLock lock(*this);
+    flushProgress();
+  }
+  // Same budget as an autosync push: BLE down on a tight board, the book
+  // released for the handshake (loaded back by reloadBookAfterTls). The page
+  // stays on the panel throughout; only input waits (a few seconds).
+  blePause.emplace();
+  releaseBookForTls();
+  return ProgressAutoSync::heapAllowsPush();
+}
+
+EpubReaderActivity::OpenPull EpubReaderActivity::openPullKOReader(const std::string& epubPath, OpenPullRemote& out) {
+  // The binary hash reads the EPUB off SD; it must run while the Epub is alive.
+  const std::string documentHash = KOREADER_STORE.getMatchMethod() == DocumentMatchMethod::FILENAME
+                                       ? KOReaderDocumentId::calculateFromFilename(epubPath)
+                                       : KOReaderDocumentId::calculate(epubPath);
+  if (documentHash.empty()) {
+    LOG_ERR("OPEN", "Sync on Open: no document hash");
+    return OpenPull::Skipped;
+  }
+
+  // Local position with paragraph precision, captured before the section goes.
+  const int currentPage = section ? section->currentPage : nextPageNumber;
+  const int totalPages = section ? section->pageCount : cachedChapterTotalPageCount;
+  CrossPointPosition localPos = koSyncLocalPosition(currentPage, totalPages);
+  localPos.hasResolvedSpineIndex = true;  // our own layout: spine and page are both trusted
+  localPos.hasMappedPage = true;
+  const KOReaderPosition localKoPos = ProgressMapper::toKOReader(epub, localPos);
+
+  int64_t lastSyncTs = 0;
+  const bool hasLastSyncTs = KOReaderSyncStateStore::loadLastSyncTimestamp(epubPath.c_str(), lastSyncTs);
+  KOReaderStoredPosition lastSynced;
+  const bool hasLastSynced = KOReaderSyncStateStore::loadLastSyncedPosition(epubPath.c_str(), lastSynced);
+
+  std::optional<BleMemoryPause> blePause;
+  KOReaderProgress remote;
+  KOReaderSyncClient::Error result = KOReaderSyncClient::LOW_MEMORY;
+  if (beginOpenPullTls(blePause)) {
+    result = ProgressAutoSync::pullKOReaderBlocking(documentHash, remote);
+    // See runAutosyncNow: the BLE auto-restore must wait out the WiFi settle time.
+    BluetoothHIDManager::getInstance().noteWifiActivity();
+  }
+  if (!reloadBookAfterTls(epubPath)) return OpenPull::Left;
+
+  if (result != KOReaderSyncClient::OK) {
+    if (result != KOReaderSyncClient::NOT_FOUND) {
+      LOG_INF("OPEN", "Sync on Open pull failed: %s", KOReaderSyncClient::errorString(result));
+    }
+    return OpenPull::Nothing;
+  }
+
+  // The record this device last pushed or pulled, read back: nothing new.
+  static constexpr float kSamePercent = 0.0005f;
+  if (hasLastSynced && std::fabs(remote.percentage - lastSynced.percentage) < kSamePercent) {
+    LOG_INF("OPEN", "KOReader remote %.4f is the last synced position: nothing new", remote.percentage);
+    return OpenPull::Nothing;
+  }
+  // With both timestamps, only a record saved after our last sync is newer (a
+  // declined prompt records the remote time, so it is not asked again).
+  // Without them only a position further on counts, as in the quick sync.
+  const bool comparable = hasLastSyncTs && remote.timestamp > 0;
+  if (comparable && remote.timestamp <= lastSyncTs) {
+    LOG_INF("OPEN", "KOReader remote ts=%lld not after last sync ts=%lld: nothing new",
+            static_cast<long long>(remote.timestamp), static_cast<long long>(lastSyncTs));
+    return OpenPull::Nothing;
+  }
+
+  CrossPointPosition remotePos = ProgressMapper::toCrossPoint(
+      epub, KOReaderPosition{remote.progress, remote.percentage}, currentSpineIndex, std::max(1, totalPages));
+  ProgressMapper::refinePageFromLayout(epub, renderer, remotePos);
+  if (!remotePos.hasMappedPage && remote.position.has_value()) {
+    if (auto rich = ProgressMapper::fromRichPosition(epub, *remote.position)) {
+      ProgressMapper::refinePageFromLayout(epub, renderer, *rich);
+      remotePos = *rich;
+    }
+  }
+  const ProgressComparison cmp = compareProgress(localPos, localKoPos.percentage, remotePos, remote.percentage);
+  LOG_INF("OPEN", "KOReader remote %.4f ts=%lld vs local %.4f last ts=%lld: comparison %d", remote.percentage,
+          static_cast<long long>(remote.timestamp), localKoPos.percentage, static_cast<long long>(lastSyncTs),
+          static_cast<int>(cmp));
+  if (cmp == ProgressComparison::Synchronized || (!comparable && cmp != ProgressComparison::RemoteAhead) ||
+      remotePos.spineIndex < 0 || remotePos.spineIndex >= epub->getSpineItemsCount()) {
+    return OpenPull::Nothing;
+  }
+
+  out.spine = remotePos.spineIndex;
+  out.page = std::max(0, remotePos.pageNumber);
+  out.percent = static_cast<int>(remote.percentage * 100.0f + 0.5f);
+  strlcpy(out.device, remote.device.c_str(), sizeof(out.device));
+  out.koPercentage = remote.percentage;
+  out.koTimestamp = remote.timestamp;
+  return OpenPull::Ask;
+}
+
+EpubReaderActivity::OpenPull EpubReaderActivity::openPullBookFusion(const std::string& epubPath, const uint32_t bookId,
+                                                                    OpenPullRemote& out) {
+  const int localSpine = currentSpineIndex;
+  const int currentPage = section ? section->currentPage : nextPageNumber;
+  const int totalPages = section ? section->pageCount : cachedChapterTotalPageCount;
+  // The server's updated_at as of this device's last push or pull. Our own
+  // push stores the server's reply time, so reading our own record back matches.
+  char lastSyncAt[40] = {};
+  const bool hasLastSyncAt = BookFusionBookIdStore::loadLastSyncAt(epubPath.c_str(), lastSyncAt, sizeof(lastSyncAt));
+
+  std::optional<BleMemoryPause> blePause;
+  BookFusionPosition remote;
+  BookFusionSyncClient::Error result = BookFusionSyncClient::NETWORK_ERROR;
+  if (beginOpenPullTls(blePause)) {
+    result = ProgressAutoSync::pullBookFusionBlocking(bookId, remote);
+    BluetoothHIDManager::getInstance().noteWifiActivity();
+  }
+  if (!reloadBookAfterTls(epubPath)) return OpenPull::Left;
+
+  if (result != BookFusionSyncClient::OK) {
+    if (result != BookFusionSyncClient::NOT_FOUND) {
+      LOG_INF("OPEN", "Sync on Open pull failed: %s", BookFusionSyncClient::errorString(result));
+    }
+    return OpenPull::Nothing;
+  }
+
+  int spine = 0;
+  float intra = 0.0f;
+  if (!resolveBookFusionPosition(epub, remote, spine, intra)) return OpenPull::Nothing;
+  // In-chapter page, estimated: the open chapter's real count, else the page
+  // cache's per-chapter estimate. Only for the comparison and the prompt; the
+  // jump itself goes by the fraction (pendingSpineProgress).
+  int chapterPages = 0;
+  if (spine == localSpine) {
+    chapterPages = totalPages;
+  } else if (spine < static_cast<int>(spinePageCountCache.size())) {
+    chapterPages = spinePageCountCache[spine];
+  }
+  const int page = chapterPages > 0 ? std::min(chapterPages - 1, static_cast<int>(intra * chapterPages)) : 0;
+  const bool same = spine == localSpine && page == currentPage;
+  const bool remoteAhead = spine > localSpine || (spine == localSpine && page > currentPage);
+  // BookFusion keeps the furthest position: a push from behind is ignored, and
+  // its reply carries the server's record, which pushBookFusion stores as this
+  // device's baseline (stamp and position both). So the baseline cannot say
+  // whether this device ever *applied* a position from elsewhere; only where it
+  // is can. A position ahead of this page is offered. One behind it is offered
+  // only when written after our last sync (another device went back).
+  const bool comparable = hasLastSyncAt && remote.updatedAt[0] != '\0';
+  const bool newerStamp = comparable && strcmp(remote.updatedAt, lastSyncAt) > 0;
+  char declinedAt[40] = {};
+  const bool declined = remote.updatedAt[0] != '\0' &&
+                        BookFusionBookIdStore::loadOpenDeclinedAt(epubPath.c_str(), declinedAt, sizeof(declinedAt)) &&
+                        strcmp(declinedAt, remote.updatedAt) == 0;
+  LOG_INF("OPEN", "BookFusion remote %.1f%% (%s) spine %d page %d vs local spine %d page %d, last sync %s%s",
+          remote.percentage, remote.updatedAt, spine, page, localSpine, currentPage, hasLastSyncAt ? lastSyncAt : "-",
+          declined ? ", declined before" : "");
+  if (same || declined || !(remoteAhead || newerStamp)) return OpenPull::Nothing;
+
+  out.spine = spine;
+  out.page = page;
+  out.intra = intra;
+  out.percent = static_cast<int>(remote.percentage + 0.5f);
+  out.bf = remote;
+  return OpenPull::Ask;
+}
+
+void EpubReaderActivity::askJumpToRemote(const OpenPullRemote& remote) {
+  char heading[48];
+  if (!spinePageCountCache.empty() && cachedTotalBookPages > 0) {
+    // The book page number the status bar would show there.
+    int bookPage = remote.page + 1;
+    for (int i = 0; i < remote.spine && i < static_cast<int>(spinePageCountCache.size()); i++) {
+      bookPage += spinePageCountCache[i];
+    }
+    snprintf(heading, sizeof(heading), tr(STR_JUMP_TO_PAGE_FORMAT), bookPage);
+  } else {
+    snprintf(heading, sizeof(heading), tr(STR_JUMP_TO_PERCENT_FORMAT), remote.percent);
+  }
+  char body[96];
+  if (remote.device[0] != '\0') {
+    snprintf(body, sizeof(body), tr(STR_NEWER_POSITION_FROM_FORMAT), remote.device, remote.percent);
+  } else {
+    snprintf(body, sizeof(body), tr(STR_NEWER_POSITION_FORMAT), remote.percent);
+  }
+
+  // Heap: one small dialog, two short strings and the OpenPullRemote copy in the
+  // result callback (~130 bytes), all gone when the dialog closes.
+  auto confirm = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, heading, body);
+  if (!confirm) {
+    LOG_ERR("OPEN", "OOM: jump-to-remote prompt");
+    requestUpdate();
+    return;
+  }
+  startActivityForResult(std::move(confirm), [this, remote](const ActivityResult& r) {
+    if (!epub) return;
+    const std::string bookPath = epub->getPath();
+    const char* path = bookPath.c_str();
+    const bool bookFusion = remote.provider == ProgressAutoSync::Provider::BookFusion;
+
+    if (r.isCancelled) {
+      // Stay here. Record that this remote position has been seen so the next
+      // wake does not ask about it again; the next push sends ours.
+      if (bookFusion) {
+        // Its own marker: last_sync_at may already hold this stamp (a push's
+        // reply), so it cannot record the refusal (openPullBookFusion).
+        if (remote.bf.updatedAt[0] != '\0') BookFusionBookIdStore::saveOpenDeclinedAt(path, remote.bf.updatedAt);
+      } else if (remote.koTimestamp > 0) {
+        KOReaderSyncStateStore::saveLastSyncTimestamp(path, remote.koTimestamp);
+      }
+      requestUpdate();
+      return;
+    }
+
+    // Same bookkeeping as each provider's manual pull, so the next sync sees
+    // this position as the synced one.
+    if (bookFusion) {
+      if (remote.bf.updatedAt[0] != '\0') BookFusionBookIdStore::saveLastSyncAt(path, remote.bf.updatedAt, false);
+      BookFusionBookIdStore::saveLastSyncedPosition(path, storedPositionFromBookFusion(remote.bf));
+    } else {
+      if (remote.koTimestamp > 0) {
+        KOReaderSyncStateStore::saveLastSyncTimestamp(path, remote.koTimestamp);
+      } else {
+        int64_t localTs = 0;
+        if (localEpochSeconds(localTs)) KOReaderSyncStateStore::saveLastSyncTimestamp(path, localTs);
+      }
+      KOReaderStoredPosition stored;
+      stored.percentage = remote.koPercentage;
+      stored.spineIndex = remote.spine;
+      stored.pageNumber = remote.page;
+      stored.totalPages = 0;
+      KOReaderSyncStateStore::saveLastSyncedPosition(path, stored);
+    }
+
+    {
+      RenderLock lock(*this);
+      currentSpineIndex = remote.spine;
+      cachedChapterTotalPageCount = 0;
+      pendingPageJump.reset();
+      if (bookFusion) {
+        // BookFusion names a fraction of the chapter, placed once it is laid
+        // out (as the BookFusion sync's own pull does).
+        nextPageNumber = 0;
+        pendingSpineProgress = remote.intra;
+        pendingPercentJump = true;
+      } else {
+        nextPageNumber = remote.page;
+        saveProgress(currentSpineIndex, nextPageNumber, 0);
+      }
+      section.reset();
+      pagesUntilFullRefresh = 1;  // a clean full refresh on the jump
+    }
+    requestUpdate();
+  });
+}
+
+void EpubReaderActivity::releaseBookForTls() {
+#if CROSSPOINT_TIGHT_HEAP
   // Release the chapter layout AND the book metadata before the TLS session,
   // exactly as the manual sync does. The wolfSSL handshake is far leaner than
   // the old mbedTLS one (no 2x16KB contiguous record pair, X25519 key share),
   // but the reader idles around 70KB free and the WiFi stack alone takes
   // ~40KB, so this insurance stays until the new headroom is measured
   // on-device with BLE up. The section reloads from its cache file on the
-  // next render; the Epub is reloaded below.
+  // next render; the Epub is reloaded by reloadBookAfterTls().
   //
-  // None of this applies to a PSRAM board, where the push runs with megabytes
-  // free — and holding onto the chapter there is what lets pageTurn() render
-  // the page *before* the push instead of after it.
+  // None of this applies to a PSRAM board, where the session runs with
+  // megabytes free — and holding onto the chapter there is what lets
+  // pageTurn() render the page *before* an autosync push instead of after it.
   {
     RenderLock lock(*this);
     if (section) {
@@ -4365,33 +4698,24 @@ bool EpubReaderActivity::runAutosyncNow() {
     fcm->clearCache();  // re-warms on the next render
   }
 #endif
+}
 
-  if (ProgressAutoSync::heapAllowsPush()) {
-    ProgressAutoSync::pushBlocking(*payload);
-    // Bringing the BT controller up right after esp_wifi_stop() hard-freezes
-    // this chip if it happens too soon. Stamp the WiFi-off time so the BLE
-    // auto-restore honours BLE_WIFI_SETTLE_MS before re-enabling.
-    BluetoothHIDManager::getInstance().noteWifiActivity();
-  } else {
-    ProgressAutoSync::disarm();
-  }
-  payload.reset();
-
+bool EpubReaderActivity::reloadBookAfterTls(const std::string& epubPath) {
 #if CROSSPOINT_TIGHT_HEAP
   // Reload the book metadata released above. Failing here leaves the reader
   // with no book, so bail to Home rather than rendering a half-dead activity.
-  {
-    RenderLock lock(*this);
-    epub = std::make_shared<Epub>(epubPath, "/.crosspoint");
-    // Framebuffer-leased inflate dictionary: this reload runs right after a WiFi/TLS
-    // session, when the heap is at its most fragmented (see ReaderActivity::loadEpub).
-    InflateScratchLease scratch(renderer.getFrameBuffer(), renderer.getBufferSize());
-    if (!epub->load(true, SETTINGS.embeddedStyle == 0)) {
-      LOG_ERR("PAS", "Failed to reload epub after autosync");
-      onGoHome();
-      return false;
-    }
+  RenderLock lock(*this);
+  epub = std::make_shared<Epub>(epubPath, "/.crosspoint");
+  // Framebuffer-leased inflate dictionary: this reload runs right after a WiFi/TLS
+  // session, when the heap is at its most fragmented (see ReaderActivity::loadEpub).
+  InflateScratchLease scratch(renderer.getFrameBuffer(), renderer.getBufferSize());
+  if (!epub->load(true, SETTINGS.embeddedStyle == 0)) {
+    LOG_ERR("PAS", "Failed to reload epub after a sync");
+    onGoHome();
+    return false;
   }
+#else
+  (void)epubPath;
 #endif
   return true;
 }
