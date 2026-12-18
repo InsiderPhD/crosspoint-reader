@@ -80,6 +80,11 @@ class Activity {
   // diverts bound swipes away from their usual button injection here, so a
   // reader that does not dispatch them (TXT) keeps every swipe working.
   virtual bool dispatchesReaderSwipes() const { return false; }
+  // Touch boards. True for a reading screen where a drag across the text is a
+  // highlight gesture (Hold Action = Look Up & Highlight). The main loop then
+  // drops plain mid-screen swipes there so the two cannot be confused; edge
+  // swipes still act (MappedInputManager::setPlainSwipesIgnored).
+  virtual bool dragsHighlight() const { return false; }
   // X4 Pro only. True for overlays that close themselves on a home-key tap
   // (the light panel): main.cpp then skips its global tap-is-Go-Home, which
   // would otherwise close the book underneath as well.

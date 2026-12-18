@@ -14,6 +14,11 @@
 namespace {
 using ButtonIndex = uint8_t;
 
+#if FREEINK_DEVICE_PICCO
+// Swipe up from this far above the bottom edge = Home (the Picco's home gesture).
+constexpr int PICCO_HOME_EDGE_PX = 60;
+#endif
+
 struct SideLayoutMap {
   ButtonIndex pageBack;
   ButtonIndex pageForward;
@@ -234,7 +239,9 @@ void MappedInputManager::processTouchInput() const {
     const bool edgeActionWins = edgeSwipeActions && bound < CrossPointSettings::READER_SWIPE_EDGE_LEFT &&
                                 edge < CrossPointSettings::READER_SWIPE_COUNT &&
                                 activeEdgeAction(edge) != CrossPointSettings::EDGE_ACTION_NONE;
-    if (bound < CrossPointSettings::READER_SWIPE_COUNT && !edgeActionWins) {
+    // While a drag on the text highlights, only an edge slot dispatches.
+    const bool plainIgnored = plainSwipesIgnored && bound < CrossPointSettings::READER_SWIPE_EDGE_LEFT;
+    if (bound < CrossPointSettings::READER_SWIPE_COUNT && !edgeActionWins && !plainIgnored) {
       LOG_INF("TIMING", "input: reader swipe slot %u", bound);  // GOHOME-TIMING
       readerSwipe = bound;
       return;
@@ -312,15 +319,21 @@ void MappedInputManager::processTouchInput() const {
   // fallback while that decoding is unverified. Reported exactly like a home-pad
   // tap, so the main loop's Home route and the readers' home-tap action apply.
   if (renderer != nullptr && abs(ldy) > abs(ldx) && ldy < 0) {
-    constexpr int BOTTOM_EDGE_PX = 60;
     const LogicalTouchPoint start = toLogicalPoint(nxs, nys);
-    if (start.y >= renderer->getScreenHeight() - BOTTOM_EDGE_PX) {
+    if (start.y >= renderer->getScreenHeight() - PICCO_HOME_EDGE_PX) {
       LOG_INF("TIMING", "input: bottom-edge swipe up -> Home");  // GOHOME-TIMING
       homeGesture = HomeKeyGesture::Tap;
       return;
     }
   }
 #endif
+
+  // Look Up & Highlight: a drag on the page is a highlight gesture, so a plain
+  // swipe has no meaning here. Edge swipes were handled above.
+  if (plainSwipesIgnored) {
+    LOG_DBG("INPUT", "Swipe logical=(%d,%d) -> plain swipe ignored, drag highlights", ldx, ldy);
+    return;
+  }
 
   // On the reading page every plain swipe is a Reader Controls slot: a bound
   // one was dispatched above, and an empty one does nothing. It is not passed
@@ -459,6 +472,24 @@ uint8_t MappedInputManager::activeEdgeAction(const uint8_t edge) const {
   const uint8_t action = SETTINGS.edgeSwipeAction(edge);
   if (edgeSwipeBackOnly && action != CrossPointSettings::EDGE_ACTION_BACK) return CrossPointSettings::EDGE_ACTION_NONE;
   return action;
+}
+
+bool MappedInputManager::isActiveEdgeSwipe(const int sx, const int sy, const int ex, const int ey) const {
+  using S = CrossPointSettings;
+  if (renderer == nullptr) return false;
+  const int screenW = renderer->getScreenWidth();
+  const int screenH = renderer->getScreenHeight();
+  const uint8_t edge = classifyEdgeSwipe(sx, sy, ex, ey, screenW, screenH);
+  if (edge < S::READER_SWIPE_COUNT) {
+    // The same two consumers processTouchInput() hands an edge swipe to.
+    if (readerSwipeBindings && SETTINGS.effectiveReaderSwipeAction(edge) != S::READER_ACTION_NONE) return true;
+    if (edgeSwipeActions && activeEdgeAction(edge) != S::EDGE_ACTION_NONE) return true;
+  }
+#if FREEINK_DEVICE_PICCO
+  // The bottom-edge swipe up that is the Picco's Home.
+  if (abs(ey - sy) > abs(ex - sx) && ey < sy && sy >= screenH - PICCO_HOME_EDGE_PX) return true;
+#endif
+  return false;
 }
 
 uint8_t MappedInputManager::classifyEdgeSwipe(const int sx, const int sy, const int ex, const int ey, const int screenW,

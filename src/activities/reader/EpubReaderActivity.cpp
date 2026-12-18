@@ -2666,6 +2666,10 @@ bool EpubReaderActivity::startClipSelection(const int anchorX, const int anchorY
   return true;
 }
 
+bool EpubReaderActivity::dragsHighlight() const {
+  return SETTINGS.readerHoldMode == CrossPointSettings::READER_HOLD_LOOKUP_HIGHLIGHT;
+}
+
 #if FREEINK_CAP_TOUCH
 void EpubReaderActivity::askHoldAction(const int holdX, const int holdY) {
   // Rows in display order. Delete Highlight is listed only for a hold on a
@@ -2780,11 +2784,14 @@ bool EpubReaderActivity::handleDragClip() {
   if (dx * dx + dy * dy < kDragStartPx * kDragStartPx) return false;
 
   // One try per contact: whichever way it goes, the rest of this contact is
-  // either the selector's drag or an ordinary swipe.
+  // either the selector's drag or a swipe.
   dragClip = DragClip::Spent;
-  // Off the text (a margin, a picture, blank space) it stays a swipe and its
-  // lift turns the page as before. On a word the selector adopts the live
-  // contact; its ownsSwipes() keeps the lift from being injected as a swipe.
+  // A pull in from an edge that has an action stays an edge swipe even when it
+  // starts on a word near the margin: edge swipes (Back among them) always work.
+  if (mappedInput.isActiveEdgeSwipe(dragClipStartX, dragClipStartY, lx, ly)) return false;
+  // Off the text (a margin, a picture, blank space) it is a plain swipe, which
+  // does nothing in this mode (dragsHighlight). On a word the selector adopts
+  // the live contact; its ownsSwipes() keeps the lift from being injected.
   return startClipSelection(dragClipStartX, dragClipStartY, /*forLookup=*/false, /*liveContact=*/true,
                             /*selectMode=*/false, /*dragEntry=*/true);
 }

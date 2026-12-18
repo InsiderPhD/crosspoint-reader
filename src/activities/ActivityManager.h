@@ -142,6 +142,7 @@ class ActivityManager {
   bool ownsSwipes() const;
   bool blocksEdgeGestures() const;
   bool dispatchesReaderSwipes() const;
+  bool dragsHighlight() const;
   bool handlesHomeTap() const;
   // Screens whose status-bar strip opens the light panel on a tap (Home, the
   // file browser, the library, Settings), as upstream CrossPoint does.

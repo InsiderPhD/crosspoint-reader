@@ -1654,6 +1654,9 @@ void loop() {
   mappedInputManager.setConfirmSwipeIgnored(onReadingScreen);
   mappedInputManager.setPageSwipesIgnored(onReadingScreen && SETTINGS.disablePageTurnGestures);
   mappedInputManager.setReaderSwipeBindings(onReadingScreen && activityManager.dispatchesReaderSwipes());
+  // Look Up & Highlight: a drag on the text highlights, so plain swipes are off
+  // on the reading page. Edge swipes are untouched (Back must stay reachable).
+  mappedInputManager.setPlainSwipesIgnored(onReadingScreen && activityManager.dragsHighlight());
   // Edge Swipe Actions (Back included) everywhere but the screens that track
   // the finger themselves and the light panel.
   mappedInputManager.setEdgeSwipeActions(!activityManager.blocksEdgeGestures());

@@ -404,6 +404,8 @@ bool ActivityManager::dispatchesReaderSwipes() const {
   return currentActivity && currentActivity->dispatchesReaderSwipes();
 }
 
+bool ActivityManager::dragsHighlight() const { return currentActivity && currentActivity->dragsHighlight(); }
+
 bool ActivityManager::handlesHomeTap() const { return currentActivity && currentActivity->handlesHomeTap(); }
 
 bool ActivityManager::statusBarOpensLightPanel() const {
