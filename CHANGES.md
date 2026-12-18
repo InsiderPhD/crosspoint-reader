@@ -4,6 +4,18 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ---
 
+## 2.1.0-rc2 — Sync on Open (2026-12-18, pre-release)
+
+- **Sync on Open**: a switch in each sync service's settings, off by default — Sync Server → Sync on Open (`koreader.json` `syncOnOpen`) and BookFusion → Sync on Open (`bookfusionSyncOnOpen`). Opening a book, or waking into one, shows the saved page straight away; then (once the boot clock sync has released the radio, on a wake) the reader pulls the book's position from its service (`EpubReaderActivity::runOpenPull`, `ProgressAutoSync::pullKOReaderBlocking` / `pullBookFusionBlocking`) and, when another device saved a newer one, asks "Jump to page X?". KOReader: newer means a later server `timestamp` than this device's last sync, or further on when there is none. BookFusion: any position ahead of this page, or one behind it written after the last sync; BookFusion keeps the furthest position and a push from behind gets the server's record back (stored as this device's baseline), so the baseline cannot tell. Not run for a Sync Book open, an open at a clipping, or the reopen after a sync's silent restart (`CrossPointState::skipOpenPull`). Skipped when the boot clock sync ran and could not reach the network; when it never ran (Sync Clock on Boot off) the pull tries, and the join now gives up ~2 s after the driver rules the network out (`connectSilently`, which autosync shares). Declining is remembered per remote record (KOReader: the last-sync timestamp; BookFusion: `open_declined_at` in the book's sidecar), so the same position is not asked about again. Each decision logs at info level (`[OPEN]`). On the C3 boards the pull releases the book for the TLS session like autosync, so keys wait a few seconds while it runs.
+
+- **Look Up & Highlight turns plain swipes off** *(touch boards)*: with that Hold Action a drag on the text is a highlight, so a mid-screen swipe on the reading page now does nothing instead of turning the page only when it happened to start off the text (`Activity::dragsHighlight`, `MappedInputManager::setPlainSwipesIgnored`). Taps and the side keys turn pages. Edge swipes always work: a pull in from an edge with an action stays an edge swipe even when it starts on a word near the margin (`MappedInputManager::isActiveEdgeSwipe`, checked by `EpubReaderActivity::handleDragClip`).
+
+- `SETTINGS_LIST_UNCONDITIONAL_COUNT` 131 → 132 (`bookfusionSyncOnOpen`).
+
+**Files changed**: `src/activities/reader/EpubReaderActivity.*`, `src/util/{ProgressAutoSync,WifiTimeSync}.*`, `src/activities/settings/{KOReaderSettingsActivity,BookFusionSettingsActivity}.*`, `lib/BookFusionSync/BookFusionBookIdStore.*`, `lib/KOReaderSync/KOReaderCredentialStore.h`, `src/{CrossPointSettings.h,CrossPointState.h,JsonSettingsIO.cpp,SettingsList.h,main.cpp}`, `src/MappedInputManager.*`, `src/activities/{Activity.h,ActivityManager.*}`, `lib/I18n/translations/english.yaml`.
+
+---
+
 ## 2.1.0-rc1 — Reader Controls maps, Gestures and Control Center tiles (2026-12-17, pre-release)
 
 Prepared as 2.0.2-rc3, which was never published; released as 2.1.0-rc1. The "Later in this release" section below supersedes earlier bullets where they disagree.
